@@ -1,53 +1,51 @@
 name: Mobile Android APK
 
-# Checks closed testing hourly. Each new beta gets one versioned prerelease.
-# Unchanged checks publish nothing.
 on:
-  schedule:
-    # Avoid minute zero, when GitHub scheduled jobs are busiest.
-    - cron: "23 * * * *"
   workflow_dispatch:
+    inputs:
+      variant:
+        description: "Build type (debug or release)"
+        type: choice
+        default: debug
+        options:
+          - debug
+          - release
 
 permissions:
   contents: read
 
-concurrency:
-  group: mobile-android-apk
-  cancel-in-progress: false
-
 jobs:
-  mirror:
-    name: Mirror beta APK
-    if: github.repository == 'pingdotgg/t3code'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      PACKAGE_NAME: com.t3tools.t3code
+  build-android:
+    name: Build Romulus Android APK (${{ inputs.variant }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
-      - id: credentials
-        name: Check for Play credentials
-        env:
-          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-        run: |
-          if [ -n "$GOOGLE_PLAY_SERVICE_ACCOUNT_JSON" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "GOOGLE_PLAY_SERVICE_ACCOUNT_JSON is not available; skipping APK mirror."
-          fi
-
-      - name: Checkout
-        if: steps.credentials.outputs.present == 'true'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
-          sparse-checkout: .github/scripts
-
-      - name: Mirror the newest APK
-        if: steps.credentials.outputs.present == 'true'
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: ./.github/actions/setup-ci-deps
+      - name: Privacy audit
+        run: node scripts/audit-privacy.ts
+      - name: Prebuild Android project
+        working-directory: apps/mobile
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-        run: node .github/scripts/mirror-play-apk.cjs
+          APP_VARIANT: production
+        run: pnpm exec expo prebuild --platform android --clean --no-install
+      - name: Assemble Android APK
+        working-directory: apps/mobile/android
+        run: |
+          chmod +x gradlew
+          if [[ "${{ inputs.variant }}" == "release" ]]; then
+            ./gradlew assembleRelease
+          else
+            ./gradlew assembleDebug
+          fi
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: romulus-android-${{ inputs.variant }}-apk
+          path: apps/mobile/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
