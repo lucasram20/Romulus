@@ -4,7 +4,15 @@ All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/
 
 ## Romulus Release Builds - v0.1.15 (04/12/26)
 
-### `rom` CLI Command, `Rom` Wordmark, `rom.json` & Full Codebase `t3` → `rom` Cleanup
+### Published Release: [`v0.1.15`](https://github.com/lucasram20/Romulus/releases/tag/v0.1.15) — `rom` CLI Command, `Rom` Wordmark, `rom.json` & Full Codebase `t3` → `rom` Cleanup
+
+- **GitHub Actions Release Run:** [#47341105366](https://github.com/lucasram20/Romulus/actions/runs/47341105366) (7/7 jobs passed, gated by `Privacy Audit Gate` with 0 telemetry violations).
+- **Published Artifacts (`SHA256SUMS` + update feeds verified):**
+  - **Windows (x64):** `Romulus-Setup-0.1.15-x64.exe` (209.31 MB) + `.blockmap` + `latest.yml`
+  - **macOS (Apple Silicon):** `Romulus-0.1.15-arm64.dmg` (222.63 MB), `Romulus-0.1.15-arm64.zip` (215.73 MB) + `.blockmap` + `latest-mac.yml`
+  - **Linux (x64):** `Romulus-x86_64.AppImage` (238.45 MB), `Romulus-0.1.15-amd64.deb` (200.14 MB) + `latest-linux.yml`
+  - **Android (arm64):** `Romulus-0.1.15-android-arm64.apk` (102.98 MB)
+  - **iOS (arm64 Unsigned Sideload IPA):** `Romulus-0.1.15-ios-unsigned.ipa` (44.62 MB)
 
 - **Sidebar & App Header Wordmark (`Code` → `Rom`)**: Updated the brand wordmark beside the Romulus pixel-face logo from `Code` to `Rom` across the web sidebar (`apps/web/src/components/sidebar/SidebarChrome.tsx`), standalone pages (`apps/web/src/components/ui/standalone-page.tsx`), and mobile compact header (`apps/mobile/src/components/CompactBrandTitle.tsx`).
 - **CLI Command & Home Directory (`t3` → `rom`, `~/.rom` default)**:
