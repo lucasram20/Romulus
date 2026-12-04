@@ -462,7 +462,7 @@ describe("ConnectReachability DNS failures", () => {
 describe("T3 Connect troubleshooting links", () => {
   it("each section names a heading in the user guide", () => {
     const guide = NodeFS.readFileSync(
-      new URL("../../../../docs/user/t3-connect-troubleshooting.md", import.meta.url),
+      new URL("../../../../docs/user/rom-connect-troubleshooting.md", import.meta.url),
       "utf8",
     );
     // GitHub's heading anchors: lowercase, drop punctuation, spaces become hyphens.
