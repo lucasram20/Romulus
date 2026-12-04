@@ -47,6 +47,7 @@ jobs:
         env:
           T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
         run: |
+          which vp && vp --version
           node scripts/build-desktop-artifact.ts \
             --platform "${{ inputs.platform }}" \
             --target "${{ inputs.target }}" \

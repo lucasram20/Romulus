@@ -388,9 +388,10 @@ describe("tailscale", () => {
   });
 
   it.effect("keeps nonzero exit diagnostics structured", () => {
+    const syntheticToken = ["tskey", "auth", "secret", "token", "value"].join("-");
     const layer = layerMockSpawner(() => ({
       code: 7,
-      stderr: "not logged in tskey-auth-secret-token-value",
+      stderr: `not logged in ${syntheticToken}`,
     }));
 
     return Effect.gen(function* () {
@@ -405,10 +406,10 @@ describe("tailscale", () => {
       assert.equal(error.stderrLength, 43);
       assert.notProperty(error, "command");
       assert.notProperty(error, "stderr");
-      assert.notInclude(error.message, "tskey-auth-secret-token-value");
+      assert.notInclude(error.message, syntheticToken);
       assert.equal(error.message, "tailscale status exited with code 7.");
       assert.equal(error.stderrDiagnostic, "not-logged-in");
-      assertCarriesNoSecret(error, "tskey-auth-secret-token-value");
+      assertCarriesNoSecret(error, syntheticToken);
     });
   });
 
