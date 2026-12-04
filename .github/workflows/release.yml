@@ -288,7 +288,7 @@ jobs:
             ### Included Artifacts
             - **Windows (x64):** `Romulus-Setup-${{ needs.privacy-audit.outputs.version }}-x64.exe` (NSIS installer)
             - **macOS (Apple Silicon):** `Romulus-${{ needs.privacy-audit.outputs.version }}-arm64.dmg` & `.zip`
-            - **Linux (x64):** `Romulus-x64.AppImage` & `.deb`
+            - **Linux (x64):** `Romulus-x86_64.AppImage` & `Romulus-${{ needs.privacy-audit.outputs.version }}-amd64.deb`
             - **Android (arm64):** `Romulus-${{ needs.privacy-audit.outputs.version }}-android-arm64.apk`
             - **iOS (unsigned sideload IPA):** `Romulus-${{ needs.privacy-audit.outputs.version }}-ios-unsigned.ipa` (sideload with AltStore, SideStore, TrollStore, or Sideloadly)
             - **Integrity:** `SHA256SUMS`

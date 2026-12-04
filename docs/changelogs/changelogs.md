@@ -4,17 +4,25 @@ All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/
 
 ## Romulus Release Builds - (04/12/26)
 
-### Cross-Platform Release Pipelines & Artifacts
+### Published Release: [`v0.1.13`](https://github.com/lucasram20/Romulus/releases/tag/v0.1.13)
 
-- **Windows (`Setup.exe`)**: Configured `scripts/build-desktop-artifact.ts` NSIS packaging and `.github/workflows/release-desktop.yml` on `windows-latest` to produce `Romulus-Setup-<version>-x64.exe` (plus `latest.yml` and `.blockmap`).
-- **macOS (`.dmg` & `.zip`)**: Configured `macos-latest` builds producing `Romulus-<version>-arm64.dmg` and `.zip`, with updated Romulus twin-scroll silhouette DMG installer backgrounds (`apps/desktop/resources/dmg/dmg-background-{latest,nightly}.svg`) and rebranded macOS usage descriptions.
-- **Linux (`.AppImage` & `.deb`)**: Configured `ubuntu-latest` builds with required packaging dependencies (`libsecret-1-dev`, `pkg-config`, `imagemagick`, `rpm`) producing `Romulus-x64.AppImage` and `.deb` with `/usr/share/doc/romulus/copyright` and `com.lucasram20.romulus.metainfo.xml`.
-- **Mobile — Android (`.apk`) & iOS (`.ipa`)**: Added `build-mobile-android` (`ubuntu-latest`, Gradle release APK signed for direct installation as `Romulus-<version>-android-arm64.apk`) and `build-mobile-ios` (`macos-latest`, Xcode unsigned device build packaged as `Romulus-<version>-ios-unsigned.ipa`) to `.github/workflows/release.yml`, replaced leftover T3 widget/status-bar vector marks, disabled upstream Expo OTA update checks (`u.expo.dev`), and added an automated `no-upstream-expo-ota` rule to `scripts/audit-privacy.ts`.
-- **Release Publishing & Verification**: Wired `publish` job in `.github/workflows/release.yml` to verify `audit:privacy`, generate `SHA256SUMS`, and publish desktop + mobile artifacts to `https://github.com/lucasram20/Romulus/releases`.
+- **GitHub Actions Release Run:** [#47307536238](https://github.com/lucasram20/Romulus/actions/runs/47307536238) (7/7 jobs passed, zero Node.js 20 deprecation warnings, gated by `Privacy Audit Gate` with 0 telemetry violations).
+- **Windows (x64 — NSIS Installer):** `Romulus-Setup-0.1.13-x64.exe` (209.84 MB) + `.blockmap` + `latest.yml` — built natively on `windows-latest` with Romulus product branding and `romulus-windows.ico` wired to the app, installer, uninstaller, header, and Start Menu shortcut.
+- **macOS (Apple Silicon — DMG & ZIP):** `Romulus-0.1.13-arm64.dmg` (225.98 MB), `Romulus-0.1.13-arm64.zip` (218.14 MB) + `.blockmap` + `latest-mac.yml` — built on `macos-latest` with Romulus `.icns` volume/app icon, Romulus twin-scroll silhouette DMG installer backgrounds (`apps/desktop/resources/dmg/dmg-background-{latest,nightly}.svg`), and rebranded macOS usage descriptions.
+- **Linux (x64 — AppImage & Debian):** `Romulus-x86_64.AppImage` (239.51 MB), `Romulus-0.1.13-amd64.deb` (201.74 MB) + `latest-linux.yml` — built on `ubuntu-24.04` (GLIBC 2.39 compatibility ceiling) with `executableName: "romulus"`, `/usr/share/doc/romulus/copyright`, and `com.lucasram20.romulus.metainfo.xml`.
+- **Mobile — Android (arm64 Release APK):** `Romulus-0.1.13-android-arm64.apk` (104.97 MB) — built on `ubuntu-latest` with Gradle release signing, Romulus adaptive/notification icons, and Romulus status bar vector mark.
+- **Mobile — iOS (arm64 Unsigned Sideload IPA):** `Romulus-0.1.13-ios-unsigned.ipa` (46.52 MB) — built on `macos-latest` with Xcode Release device target, Romulus app/widget icons, and upstream Expo OTA update checks (`u.expo.dev`) disabled by default (enforced by `no-upstream-expo-ota` in `scripts/audit-privacy.ts`).
+- **Verification:** `SHA256SUMS` published alongside all release assets.
+
+### CI/CD Hardening, Branding Fixes & Security Hygiene
+
+- **Upgraded all GitHub Actions to Node.js 24 native versions**: migrated `.github/workflows/{ci,release,release-desktop,mobile-android-apk}.yml` to `actions/checkout@v7`, `actions/setup-node@v7`, `actions/setup-java@v6`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, and `softprops/action-gh-release@v3`, and replaced deprecated `android-actions/setup-android@v3` with the preinstalled runner `$ANDROID_HOME`.
+- **Fixed cross-platform release blockers**: repaired remaining Romulus icon imports (`apps/web/src/components/T3AppIcon.tsx`, `apps/mobile/src/components/brandAssets.ts`), fixed cached `vp` PATH conversion on Windows Git Bash via `cygpath -w` (`.github/actions/setup-ci-deps/action.yml`), pinned Linux packaging to `ubuntu-24.04` for GLIBC 2.39 compatibility, and raised `WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT` to `140` to accommodate native Windows `resources/server-compile-cache/` V8 bytecode cache files.
+- **Resolved GitHub Secret Scanning alerts (0 open alerts)**: dynamically assembled synthetic unit-test token fixtures in `apps/server/src/milestones/MilestoneEvents.test.ts`, `scripts/lib/dev-share.test.ts`, and `packages/tailscale/src/tailscale.test.ts` and resolved both historical alerts (`used_in_tests`).
 
 ### Documentation & Legal Attribution
 
-- **Updated `README.md`**: Added centered Romulus logo (`assets/logos/romulus-logo.png`), detailed rationale explaining why T3 Code's telemetry was stripped for privacy, full desktop/mobile release artifact table, and explicit **Open-Source License & Legal Compliance** section explaining our adherence to T3 Code's MIT License (`LICENSE`) while removing T3 Tools trademarks.
+- **Updated `README.md`**: Added centered Romulus logo (`assets/logos/romulus-logo.png`), detailed rationale explaining why T3 Code's telemetry was stripped for privacy, verified desktop/mobile release artifact table, and explicit **Open-Source License & Legal Compliance** section explaining our adherence to T3 Code's MIT License (`LICENSE`) while removing T3 Tools trademarks.
 
 ## [Unreleased] — Milestone 1: Zero Telemetry, Romulus Rebrand & GitHub-Hosted CI/CD
 

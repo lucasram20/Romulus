@@ -64,13 +64,13 @@ Local-only developer diagnostics remain completely intact:
 
 ## Release Builds
 
-Every tagged release (`v*`) or manual release dispatch runs on free GitHub-hosted Actions runners (`windows-latest`, `macos-latest`, `ubuntu-latest`) gated by `pnpm run audit:privacy` and publishes verified artifacts to [GitHub Releases](https://github.com/lucasram20/Romulus/releases):
+Every tagged release (`v*`) or manual release dispatch runs on free GitHub-hosted Actions runners (`windows-latest`, `macos-latest`, `ubuntu-24.04`, `ubuntu-latest`) gated by `pnpm run audit:privacy` and publishes verified artifacts to [GitHub Releases](https://github.com/lucasram20/Romulus/releases):
 
 | Platform                  | Target / Format           | Artifact                                                     |
 | ------------------------- | ------------------------- | ------------------------------------------------------------ |
 | **Windows (x64)**         | NSIS Installer            | `Romulus-Setup-<version>-x64.exe`                            |
 | **macOS (Apple Silicon)** | Disk Image & Archive      | `Romulus-<version>-arm64.dmg`, `Romulus-<version>-arm64.zip` |
-| **Linux (x64)**           | AppImage & Debian Package | `Romulus-x64.AppImage`, `Romulus-<version>-amd64.deb`        |
+| **Linux (x64)**           | AppImage & Debian Package | `Romulus-x86_64.AppImage`, `Romulus-<version>-amd64.deb`     |
 | **Android (arm64)**       | Signed Release APK        | `Romulus-<version>-android-arm64.apk`                        |
 | **iOS (arm64)**           | Unsigned Sideload IPA     | `Romulus-<version>-ios-unsigned.ipa`                         |
 | **Verification**          | SHA-256 Checksums         | `SHA256SUMS`                                                 |
