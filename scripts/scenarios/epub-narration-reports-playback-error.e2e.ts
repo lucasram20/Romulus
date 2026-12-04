@@ -2,7 +2,7 @@
 import { expect } from "e2e";
 import JSZip from "jszip";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 async function readAlongBook() {
   const sampleRate = 8_000;

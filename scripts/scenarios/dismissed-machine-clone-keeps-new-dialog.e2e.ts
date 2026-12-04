@@ -4,7 +4,7 @@ import * as NodeHttp from "node:http";
 import { expect } from "e2e";
 
 import { startSecondServer } from "./second-server.ts";
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 test(
   "A dismissed clone start leaves the next Add to another machine dialog open",

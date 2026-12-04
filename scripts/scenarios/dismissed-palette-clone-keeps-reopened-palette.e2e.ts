@@ -3,7 +3,7 @@
 import * as NodeHttp from "node:http";
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 test(
   "A clone reply leaves a newly opened command palette open",

@@ -5,7 +5,7 @@ import * as Schema from "effect/Schema";
 
 import { T3_HOME } from "../e2e.config.ts";
 import { SECOND_HOME, startSecondServer } from "./second-server.ts";
-import { environmentId, makeState, rpcClient, runPromise, test, WEB } from "./t3.ts";
+import { environmentId, makeState, rpcClient, runPromise, test, WEB } from "./rom.ts";
 
 const decodeCredential = Schema.decodeUnknownSync(Schema.Struct({ credential: Schema.String }));
 

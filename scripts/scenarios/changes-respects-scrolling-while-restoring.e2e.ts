@@ -3,7 +3,7 @@ import type { ReviewDiffPreviewInput } from "@t3tools/contracts";
 import { expect } from "e2e";
 import * as FileSystem from "effect/FileSystem";
 
-import { runPromise, test, WEB } from "./t3.ts";
+import { runPromise, test, WEB } from "./rom.ts";
 
 declare global {
   interface Window {

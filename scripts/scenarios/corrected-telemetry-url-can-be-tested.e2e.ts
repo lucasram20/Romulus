@@ -2,7 +2,7 @@
 import * as NodeHttp from "node:http";
 import { expect } from "e2e";
 
-import { environmentId, runPromise, test, WEB } from "./t3.ts";
+import { environmentId, runPromise, test, WEB } from "./rom.ts";
 
 test(
   "The corrected traces endpoint can be tested while the previous URL is still checking",
