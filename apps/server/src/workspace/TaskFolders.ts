@@ -25,7 +25,7 @@ import { flattenTemporaryWorktreeBranchName, isTemporaryWorktreeBranch } from "@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
+import { parseT3ProjectFile } from "@t3tools/shared/romProjectFile";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
