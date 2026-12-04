@@ -4,7 +4,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import { T3_HOME } from "../e2e.config.ts";
-import { runPromise, test, WEB } from "./t3.ts";
+import { runPromise, test, WEB } from "./rom.ts";
 
 const PREFIX = "Codex CLI command failed: ";
 const KEPT = `${PREFIX}${"The title model refused this request. ".repeat(10)}`.slice(0, 298);

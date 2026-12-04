@@ -1,6 +1,6 @@
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 test(
   "Find in thread matches the displayed line range of a file link",

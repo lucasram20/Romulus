@@ -1,6 +1,6 @@
 import { expect } from "e2e";
 
-import { IOS, test } from "./t3-mobile.ts";
+import { IOS, test } from "./rom-mobile.ts";
 
 test(
   "The terminal font size uses the German decimal separator",

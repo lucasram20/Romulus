@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { expect } from "e2e";
 
-import { environmentId, runPromise, test, WEB } from "./t3.ts";
+import { environmentId, runPromise, test, WEB } from "./rom.ts";
 
 test(
   "A thread link pasted after a list code example becomes a chip",

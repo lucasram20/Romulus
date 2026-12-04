@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
 import { T3_HOME } from "../e2e.config.ts";
-import { rpcClient, runPromise, test, WEB } from "./t3.ts";
+import { rpcClient, runPromise, test, WEB } from "./rom.ts";
 
 const FILE = `${T3_HOME}/workflows/notes.ts`;
 let workflowsEnabled: boolean | undefined;

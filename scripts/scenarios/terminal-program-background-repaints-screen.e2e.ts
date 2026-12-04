@@ -4,7 +4,7 @@ import { expect } from "e2e";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { runPromise, test, WEB } from "./t3.ts";
+import { runPromise, test, WEB } from "./rom.ts";
 
 // A raw-mode process prints rows, then on `b` sets the default background with OSC 11.
 const PROGRAM = String.raw`import { writeFileSync } from "node:fs";

@@ -1,6 +1,6 @@
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 test("Thread search starts snippets with a whole emoji", WEB, async ({ t3, app, screen }) => {
   const project = await t3.project("demo");

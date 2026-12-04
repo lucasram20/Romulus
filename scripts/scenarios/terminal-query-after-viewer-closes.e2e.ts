@@ -3,7 +3,7 @@ import { expect } from "e2e";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { runPromise, test, WEB } from "./t3.ts";
+import { runPromise, test, WEB } from "./rom.ts";
 
 const PROBE = String.raw`import { existsSync, writeFileSync } from "node:fs";
 const file = (name) => new URL(name, import.meta.url);

@@ -1,6 +1,6 @@
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 test("Agent tasks follows the German language setting", WEB, async ({ t3, app, screen }) => {
   await t3.project("demo");

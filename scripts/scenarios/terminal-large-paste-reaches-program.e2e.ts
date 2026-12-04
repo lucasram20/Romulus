@@ -4,7 +4,7 @@ import { expect } from "e2e";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { runPromise, test, WEB } from "./t3.ts";
+import { runPromise, test, WEB } from "./rom.ts";
 
 // A raw-mode program that turns on bracketed paste, logs every byte it receives to `received`,
 // and exits once the paste's closing marker arrives.
