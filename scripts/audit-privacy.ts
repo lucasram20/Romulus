@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics globalConsole:off
 import * as fs from "node:fs";
 import * as path from "node:path";
 

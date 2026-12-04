@@ -72,6 +72,7 @@ jobs:
           apps/server/src/provider/ModelManifest.test.ts
           apps/server/src/resourceTelemetry/
           apps/server/src/cloud/publicConfig.test.ts
+          apps/server/src/cloud/relayTracing.test.ts
           apps/server/src/cloud/traceRelayRequest.test.ts
           apps/server/src/cli/update.test.ts
 
