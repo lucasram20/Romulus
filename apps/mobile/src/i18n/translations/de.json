@@ -889,60 +889,6 @@
       }
     ]
   ],
-  "ea21c65daf87e2cb": "Gib einen Namen für diese Ansicht ein.",
-  "e904762129dd1de6": [
-    "Verwende höchstens ",
-    [
-      "max"
-    ],
-    " Zeichen."
-  ],
-  "171d2bd28d10fcc1": "Eine Ansicht mit diesem Namen existiert bereits.",
-  "e72bf3694ce42fdd": "ist gleich",
-  "128f0ff976464016": "ist ungleich",
-  "5b87f053a6eade85": "ist einer von",
-  "6423fe9168b2edb6": "beginnt mit",
-  "05c1655392b7b6f4": "existiert",
-  "6c14f01f5493a9d3": [
-    "Verwende höchstens ",
-    [
-      "max"
-    ],
-    " Filter."
-  ],
-  "bfb70041503745f6": [
-    "Filter ",
-    [
-      "number"
-    ],
-    " braucht einen Pfad unter body, headers oder query."
-  ],
-  "997200b2ed842ff1": [
-    "Filter ",
-    [
-      "number"
-    ],
-    " braucht einen Pfad unter body, headers oder query und mindestens einen Wert."
-  ],
-  "448bc0ed8f61f0f1": [
-    "Filter ",
-    [
-      "number"
-    ],
-    " braucht einen Pfad unter body, headers oder query und einen Wert."
-  ],
-  "56bee13ecd65205d": "Sicher gespeichert, dem Agenten nie angezeigt",
-  "8e204ff0a93b163a": "Nicht im Chat, sondern in einer privaten Datei, die die Befehle dieses Agenten 24 Stunden lang lesen können",
-  "a378af4be3c2c500": "Nicht im Chat, sondern in privaten Dateien, die die Befehle dieses Agenten 24 Stunden lang lesen können",
-  "a5d0450a81e31cfa": "Geheimnis einfügen",
-  "5b9acf8a434c232e": "Sicher gespeichert und privat gehalten",
-  "383ec0d25615ca90": [
-    "Verwende eine 1Password-Referenz wie ",
-    [
-      "example"
-    ],
-    "."
-  ],
   "449bdf8b5897d197": [
     [
       "count",
@@ -5321,6 +5267,60 @@
         ]
       }
     ]
+  ],
+  "ea21c65daf87e2cb": "Gib einen Namen für diese Ansicht ein.",
+  "e904762129dd1de6": [
+    "Verwende höchstens ",
+    [
+      "max"
+    ],
+    " Zeichen."
+  ],
+  "171d2bd28d10fcc1": "Eine Ansicht mit diesem Namen existiert bereits.",
+  "e72bf3694ce42fdd": "ist gleich",
+  "128f0ff976464016": "ist ungleich",
+  "5b87f053a6eade85": "ist einer von",
+  "6423fe9168b2edb6": "beginnt mit",
+  "05c1655392b7b6f4": "existiert",
+  "6c14f01f5493a9d3": [
+    "Verwende höchstens ",
+    [
+      "max"
+    ],
+    " Filter."
+  ],
+  "bfb70041503745f6": [
+    "Filter ",
+    [
+      "number"
+    ],
+    " braucht einen Pfad unter body, headers oder query."
+  ],
+  "997200b2ed842ff1": [
+    "Filter ",
+    [
+      "number"
+    ],
+    " braucht einen Pfad unter body, headers oder query und mindestens einen Wert."
+  ],
+  "448bc0ed8f61f0f1": [
+    "Filter ",
+    [
+      "number"
+    ],
+    " braucht einen Pfad unter body, headers oder query und einen Wert."
+  ],
+  "56bee13ecd65205d": "Sicher gespeichert, dem Agenten nie angezeigt",
+  "8e204ff0a93b163a": "Nicht im Chat, sondern in einer privaten Datei, die die Befehle dieses Agenten 24 Stunden lang lesen können",
+  "a378af4be3c2c500": "Nicht im Chat, sondern in privaten Dateien, die die Befehle dieses Agenten 24 Stunden lang lesen können",
+  "a5d0450a81e31cfa": "Geheimnis einfügen",
+  "5b9acf8a434c232e": "Sicher gespeichert und privat gehalten",
+  "383ec0d25615ca90": [
+    "Verwende eine 1Password-Referenz wie ",
+    [
+      "example"
+    ],
+    "."
   ],
   "5887433c45d03e78": "Thread kopiert",
   "f8dd92a3549f906f": "Thread konnte nicht kopiert werden",
@@ -9865,24 +9865,6 @@
   "0c5496d6943d29a2": "This link names a pull request Romulus cannot read.",
   "7e2a2a42f64ae9aa": "Dieser Link enthält keinen Prompt.",
   "301f05e07b3bf837": "This link names a repository Romulus cannot read.",
-  "f6dd82054d2c8b75": [
-    "Wenn du stoppst, sendet ",
-    [
-      "environment"
-    ],
-    " die Aufnahme an OpenRouter. OpenRouter wählt aus, wer dein Modell ausführt. T3 fordert keine Datenspeicherung an; dein OpenRouter-Konto erlaubt möglicherweise eine Speicherung aus Sicherheitsgründen."
-  ],
-  "3dddfb8a85fbfab9": [
-    "Wenn du stoppst, sendet ",
-    [
-      "environment"
-    ],
-    " deine Aufnahme und Vokabelhinweise, einschließlich Projektnamen, an ",
-    [
-      "provider"
-    ],
-    "."
-  ],
   "dd12e4956281f080": "Pull Request verknüpfen",
   "ed7f90b692b42cde": "Pull Requests verknüpfen",
   "766eecc1c2a407e8": "Verknüpfung eines Pull Requests aufheben",
@@ -9998,6 +9980,24 @@
   "80aef62df7099103": "Vorschau einer HTML-Seite anzeigen",
   "adc1435d48c7bf60": "HTML-Seite rendern",
   "badd5d18a9ce67c5": "Nachricht senden",
+  "f6dd82054d2c8b75": [
+    "Wenn du stoppst, sendet ",
+    [
+      "environment"
+    ],
+    " die Aufnahme an OpenRouter. OpenRouter wählt aus, wer dein Modell ausführt. T3 fordert keine Datenspeicherung an; dein OpenRouter-Konto erlaubt möglicherweise eine Speicherung aus Sicherheitsgründen."
+  ],
+  "3dddfb8a85fbfab9": [
+    "Wenn du stoppst, sendet ",
+    [
+      "environment"
+    ],
+    " deine Aufnahme und Vokabelhinweise, einschließlich Projektnamen, an ",
+    [
+      "provider"
+    ],
+    "."
+  ],
   "0a88f7770070aeed": [
     "Terminal ",
     [
@@ -11028,9 +11028,9 @@
       "v": "v"
     }
   ],
+  "08423c29da470aa7": "Nachricht senden",
   "53f8c86c48b6c357": "Zitat des Assistenten",
   "6c2de1d96da46394": "Zitat öffnen",
-  "08423c29da470aa7": "Nachricht senden",
   "0bb229440fb631b5": "Neue Aufgabe",
   "876f4159bfb0513b": "Tastatur ausblenden",
   "a0fc44bac27fef26": "Suchen",
@@ -17459,14 +17459,14 @@
   ],
   "ad3fe30b154b130f": "Threads",
   "e6535d88f90039cc": "Übernehmen",
-  "daf7725a67ee91fe": "Die t3.json des Repositorys verwenden oder rekursiv initialisieren.",
+  "f9dbe5ed9303c49f": "Use the repository's rom.json, or initialize recursively.",
   "4f2415e4e64f745b": "Rekursiv",
   "ce56f2b3158d3b23": "Auch verschachtelte Submodule initialisieren.",
   "6da640c1bb806b85": "Nur oberste Ebene",
   "8049865375899930": "Submodule überspringen, die innerhalb anderer Submodule deklariert sind.",
   "09df30a74c408235": "Überspringen",
   "e414418592c89ec9": "Submodule für ein Setup-Skript leer lassen.",
-  "750644884d474a34": "Die t3.json des Repositorys oder den aktuellen Checkout verwenden.",
+  "770e4c8067864d95": "Use the repository's rom.json, or the current checkout.",
   "83a00a8b00f571db": "Aktueller Checkout",
   "5d846b3658d199c0": "Neue Threads im bestehenden Arbeitsbereich starten.",
   "8026905e4e0749c4": "Jedem neuen Thread einen eigenen Checkout geben.",

@@ -211,9 +211,9 @@
       "types": "./src/projectSettings.ts",
       "import": "./src/projectSettings.ts"
     },
-    "./t3ProjectFile": {
-      "types": "./src/t3ProjectFile.ts",
-      "import": "./src/t3ProjectFile.ts"
+    "./romProjectFile": {
+      "types": "./src/romProjectFile.ts",
+      "import": "./src/romProjectFile.ts"
     },
     "./orchestrationTiming": {
       "types": "./src/orchestrationTiming.ts",
@@ -487,13 +487,13 @@
       "types": "./src/orchestrationV2Timeline.ts",
       "import": "./src/orchestrationV2Timeline.ts"
     },
-    "./t3McpToolPresentation": {
-      "types": "./src/t3McpToolPresentation.ts",
-      "import": "./src/t3McpToolPresentation.ts"
+    "./romMcpToolPresentation": {
+      "types": "./src/romMcpToolPresentation.ts",
+      "import": "./src/romMcpToolPresentation.ts"
     },
-    "./t3McpToolPresentationCopy": {
-      "types": "./src/t3McpToolPresentationCopy.ts",
-      "import": "./src/t3McpToolPresentationCopy.ts"
+    "./romMcpToolPresentationCopy": {
+      "types": "./src/romMcpToolPresentationCopy.ts",
+      "import": "./src/romMcpToolPresentationCopy.ts"
     },
     "./Array": {
       "types": "./src/Array.ts",

@@ -826,58 +826,6 @@
       }
     ]
   ],
-  "ea21c65daf87e2cb": "이 보기의 이름을 입력하세요.",
-  "e904762129dd1de6": [
-    [
-      "max"
-    ],
-    "자 이하로 입력하세요."
-  ],
-  "171d2bd28d10fcc1": "같은 이름의 보기가 이미 있습니다.",
-  "e72bf3694ce42fdd": "같음",
-  "128f0ff976464016": "같지 않음",
-  "5b87f053a6eade85": "다음 중 하나",
-  "6423fe9168b2edb6": "다음으로 시작",
-  "05c1655392b7b6f4": "존재함",
-  "6c14f01f5493a9d3": [
-    "필터는 최대 ",
-    [
-      "max"
-    ],
-    "개까지 사용할 수 있습니다."
-  ],
-  "bfb70041503745f6": [
-    "필터 ",
-    [
-      "number"
-    ],
-    "에는 body, headers 또는 query 아래의 경로가 필요합니다."
-  ],
-  "997200b2ed842ff1": [
-    "필터 ",
-    [
-      "number"
-    ],
-    "에는 body, headers 또는 query 아래의 경로와 값이 하나 이상 필요합니다."
-  ],
-  "448bc0ed8f61f0f1": [
-    "필터 ",
-    [
-      "number"
-    ],
-    "에는 body, headers 또는 query 아래의 경로와 값이 필요합니다."
-  ],
-  "56bee13ecd65205d": "안전하게 저장되며 에이전트에게 표시되지 않습니다",
-  "8e204ff0a93b163a": "채팅에 표시하지 않고, 이 에이전트의 명령이 24시간 동안 읽을 수 있는 비공개 파일에 보관됩니다",
-  "a378af4be3c2c500": "채팅에 표시하지 않고, 이 에이전트의 명령이 24시간 동안 읽을 수 있는 비공개 파일들에 보관됩니다",
-  "a5d0450a81e31cfa": "시크릿 붙여 넣기",
-  "5b9acf8a434c232e": "안전하게 저장되어 비공개로 유지됩니다",
-  "383ec0d25615ca90": [
-    [
-      "example"
-    ],
-    "과(와) 같은 1Password 참조를 사용하세요."
-  ],
   "449bdf8b5897d197": [
     [
       "count",
@@ -3868,6 +3816,58 @@
         ]
       }
     ]
+  ],
+  "ea21c65daf87e2cb": "이 보기의 이름을 입력하세요.",
+  "e904762129dd1de6": [
+    [
+      "max"
+    ],
+    "자 이하로 입력하세요."
+  ],
+  "171d2bd28d10fcc1": "같은 이름의 보기가 이미 있습니다.",
+  "e72bf3694ce42fdd": "같음",
+  "128f0ff976464016": "같지 않음",
+  "5b87f053a6eade85": "다음 중 하나",
+  "6423fe9168b2edb6": "다음으로 시작",
+  "05c1655392b7b6f4": "존재함",
+  "6c14f01f5493a9d3": [
+    "필터는 최대 ",
+    [
+      "max"
+    ],
+    "개까지 사용할 수 있습니다."
+  ],
+  "bfb70041503745f6": [
+    "필터 ",
+    [
+      "number"
+    ],
+    "에는 body, headers 또는 query 아래의 경로가 필요합니다."
+  ],
+  "997200b2ed842ff1": [
+    "필터 ",
+    [
+      "number"
+    ],
+    "에는 body, headers 또는 query 아래의 경로와 값이 하나 이상 필요합니다."
+  ],
+  "448bc0ed8f61f0f1": [
+    "필터 ",
+    [
+      "number"
+    ],
+    "에는 body, headers 또는 query 아래의 경로와 값이 필요합니다."
+  ],
+  "56bee13ecd65205d": "안전하게 저장되며 에이전트에게 표시되지 않습니다",
+  "8e204ff0a93b163a": "채팅에 표시하지 않고, 이 에이전트의 명령이 24시간 동안 읽을 수 있는 비공개 파일에 보관됩니다",
+  "a378af4be3c2c500": "채팅에 표시하지 않고, 이 에이전트의 명령이 24시간 동안 읽을 수 있는 비공개 파일들에 보관됩니다",
+  "a5d0450a81e31cfa": "시크릿 붙여 넣기",
+  "5b9acf8a434c232e": "안전하게 저장되어 비공개로 유지됩니다",
+  "383ec0d25615ca90": [
+    [
+      "example"
+    ],
+    "과(와) 같은 1Password 참조를 사용하세요."
   ],
   "5887433c45d03e78": "스레드 복사됨",
   "f8dd92a3549f906f": "스레드를 복사하지 못했습니다",
@@ -8200,24 +8200,6 @@
   "0c5496d6943d29a2": "This link names a pull request Romulus cannot read.",
   "7e2a2a42f64ae9aa": "이 링크에는 프롬프트가 없습니다.",
   "301f05e07b3bf837": "This link names a repository Romulus cannot read.",
-  "f6dd82054d2c8b75": [
-    "녹음을 멈추면 ",
-    [
-      "environment"
-    ],
-    "이(가) 녹음을 OpenRouter로 보냅니다. 모델을 실행할 곳은 OpenRouter가 정합니다. T3는 데이터 보존 안 함을 요청하지만, OpenRouter 계정 설정에 따라 안전 목적 보존이 허용될 수 있습니다."
-  ],
-  "3dddfb8a85fbfab9": [
-    "녹음을 멈추면 ",
-    [
-      "environment"
-    ],
-    "이(가) 녹음과 프로젝트 이름 등 어휘 힌트를 ",
-    [
-      "provider"
-    ],
-    "(으)로 보냅니다."
-  ],
   "dd12e4956281f080": "풀 리퀘스트 연결",
   "ed7f90b692b42cde": "풀 리퀘스트 연결",
   "766eecc1c2a407e8": "풀 리퀘스트 연결 해제",
@@ -8333,6 +8315,24 @@
   "80aef62df7099103": "HTML 페이지 미리 보기",
   "adc1435d48c7bf60": "HTML 페이지 렌더링",
   "badd5d18a9ce67c5": "메시지 보내기",
+  "f6dd82054d2c8b75": [
+    "녹음을 멈추면 ",
+    [
+      "environment"
+    ],
+    "이(가) 녹음을 OpenRouter로 보냅니다. 모델을 실행할 곳은 OpenRouter가 정합니다. T3는 데이터 보존 안 함을 요청하지만, OpenRouter 계정 설정에 따라 안전 목적 보존이 허용될 수 있습니다."
+  ],
+  "3dddfb8a85fbfab9": [
+    "녹음을 멈추면 ",
+    [
+      "environment"
+    ],
+    "이(가) 녹음과 프로젝트 이름 등 어휘 힌트를 ",
+    [
+      "provider"
+    ],
+    "(으)로 보냅니다."
+  ],
   "0a88f7770070aeed": [
     "터미널 ",
     [
@@ -10954,21 +10954,21 @@
   "bc8ab792af1d656f": "컴퓨터에서 실행:",
   "0ba14e4e920cfa00": "또는 데스크톱 앱 다운로드",
   "0e79b7a6508a6286": "그다음",
-  "363b9991fa23d36b": [
-    "이미 ",
+  "abb081f844fccbc7": [
+    "Skip the install if you already have ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "rom"
     },
-    "이(가) 있다면 설치를 건너뛰세요. 설치 후",
+    ". If",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "rom"
     },
-    "을(를) 찾을 수 없으면 설치 프로그램이 알려 주는 폴더를 PATH에 추가하세요."
+    " is not found after installing, add the folder the installer names to your PATH."
   ],
   "ba27e7c4e7a7e907": "단축키 파일을 열 수 없습니다",
   "36c667ef3056f8c7": "파일을 여는 중 알 수 없는 오류가 발생했습니다.",
@@ -11146,7 +11146,7 @@
     "’을(를) 가져오지 못했습니다."
   ],
   "4cd9e3c9e76dcc21": "작업을 가져오지 못했습니다.",
-  "3988622e7c9694b3": "가져오기",
+  "1011cbf4835897d1": "Import",
   "3245c3d5a462059a": [
     [
       "name"
@@ -12574,18 +12574,18 @@
   "f49a87f1d9610d58": "워크트리 스레드가 시작될 때와 해당 폴더가 복원될 때 실행됩니다",
   "98afc858aabb8604": "스레드의 워크트리가 제거될 때 실행됩니다",
   "7e8476e7306acabe": "이 프로젝트가 워크트리 명령을 실행하도록 허용할까요?",
-  "eb50e9faa38ad9eb": [
+  "bdf171d8b84bd9c9": [
     {
       "i": 1,
       "v": "v"
     },
-    "은(는) ",
+    " sets up worktree threads with its own commands from ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3.json"
+      "c": "rom.json"
     },
-    "의 자체 명령으로 워크트리 스레드를 준비합니다. 명령은 이 환경의 컴퓨터에서 내 권한으로, 에이전트 샌드박스 밖에서 실행됩니다. 명령 내용이 바뀔 때마다 다시 묻습니다."
+    ". They run on this environment's machine with your permissions, outside any agent sandbox. You are asked again whenever their text changes."
   ],
   "46807acd02a4ff72": "승인하고 계속",
   "720e66619feea1db": [
@@ -13563,8 +13563,8 @@
   "1b97c33e42a717f1": "초안의 환경을 사용할 수 없어 받아쓴 내용을 정리할 수 없습니다.",
   "1db011556ef33d67": "원본 받아쓰기 내용이 추가되었습니다.",
   "6efe47ed9a984825": "받아쓴 내용 정리 실패",
-  "148bdf408bc16284": "t3 명령을 사용할 수 없습니다.",
-  "1fd1fd941607f813": "t3 명령 상태를 불러오지 못했습니다.",
+  "1725e5b16e4c700e": "The rom command is unavailable.",
+  "5ebf1a2c25976d54": "Failed to load the rom command state.",
   "9b0bc9933df21dd0": "데스크톱 네트워크 액세스를 사용할 수 없습니다.",
   "cd762e21e23327b2": "데스크톱 서버 노출 상태를 불러오지 못했습니다.",
   "fdc822182cb2f080": "알려진 데스크톱 엔드포인트를 불러오지 못했습니다.",
@@ -19992,34 +19992,35 @@
     "을(를) 실행하세요."
   ],
   "9d9b9624c7bd95df": "기타 폴더",
-  "cf0f6af764c149e2": [
+  "efc398fcd5f3e445": [
+    "Added to ",
     {
       "i": 1,
       "v": "v"
     },
-    "에 추가했습니다.",
+    ". Open a new terminal to use",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "rom"
     },
-    "을(를) 사용하려면 새 터미널을 여세요."
+    "."
   ],
-  "aa11fcec9c893353": [
-    "어느 터미널에서나 ",
+  "94b9aa219db5a4ae": [
+    "Use ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "rom"
     },
-    "을(를) 사용합니다.",
+    " from any terminal. Adds one line to",
     " ",
     {
       "i": 2,
       "v": "v"
     },
-    "에 한 줄을 추가합니다."
+    "."
   ],
   "f5d986fad54b4670": "PATH에 추가",
   "7f5a37821edc1814": "허용됨",
@@ -23509,17 +23510,17 @@
     },
     ")"
   ],
-  "e2965944edd98775": "t3를 설치할 수 없습니다",
-  "53d25c6a8148e181": "t3를 제거할 수 없습니다",
-  "c5e4d388ae5d901d": "t3를 PATH에 추가할 수 없습니다",
-  "aebb7edbae97feaa": [
-    "Another t3 at ",
+  "903986a41f491101": "Could not install rom",
+  "f8663e7d68b6805a": "Could not remove rom",
+  "c6680c213e85cb3b": "Could not add rom to PATH",
+  "a31181610ae8645c": [
+    "Another rom at ",
     [
       "path"
     ],
     " runs first in a new terminal. Remove it to use Romulus's."
   ],
-  "e44e26abe7660262": "Run Romulus's CLI as `t3` from any terminal.",
+  "76f24579b4a49a1e": "Run Romulus's CLI as `rom` from any terminal.",
   "497204e7b2dfae2d": [
     [
       "path"
@@ -23542,14 +23543,15 @@
     ],
     "에 설치되었지만 아직 PATH에 없습니다."
   ],
-  "06d1d1d6663b2bf2": [
+  "50452b8d59724be9": [
+    "Installed at ",
     [
       "path"
     ],
-    "에 설치되었지만 아직 PATH에 없습니다. `t3`를 실행하려면 해당 폴더를 PATH에 추가하세요."
+    ", which is not on your PATH yet. Add its folder to your PATH to run `rom`."
   ],
-  "9fcba6ab75be131d": "제거",
-  "5a7141d30e272792": "설치",
+  "980e2d5b359d7d2f": "Remove",
+  "3c970cae4b74dc6c": "Install",
   "73076e4b1abe7154": "OpenRouter 모델",
   "3dd684fce2f7fd48": "받아쓰기 모델 검색",
   "d6a83a50104ff552": "이 변경 사항을 저장할 수 없습니다. 연결을 확인하고 다시 시도하세요.",
@@ -26110,10 +26112,10 @@
   "1b183aaa62d2de13": "이 프로젝트의 체크아웃 또는 워크트리에서 실행되는 명령입니다. 단축키를 지정할 수 있습니다.",
   "ad1f1aefc728e522": "체크아웃마다 작업이 다릅니다",
   "05cca2c86b13b183": "목록을 편집하려면 위에서 체크아웃을 하나만 선택하세요. 여기에서 작업을 추가하면 선택한 모든 체크아웃에 추가됩니다.",
-  "90e03ca401b2b7cc": "t3.json이 잘못되었습니다",
-  "29095c755b4a1320": "이 체크아웃에 t3.json이 있지만 구문 분석에 실패하여 선언된 모든 작업과 아이콘이 무시됩니다. JSON 구문과 아이콘 값을 확인하세요.",
+  "bcfa6c774d012b57": "rom.json is invalid",
+  "18c1267ddd580faa": "A rom.json exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
   "df4cf566c6d08a4b": "스크립트 가져오기",
-  "2aaeffe4fe3d29d7": "t3.json에서 가져오기",
+  "2e327a6bb3ce36f8": "Import from rom.json",
   "84f1752d64c3152e": "이 체크아웃에 선언된 작업을 편집하지 않고 바로 추가합니다.",
   "3b893da0373ab50e": "작업 추가",
   "7802c1a28d81ded4": "이 환경에서는 이 제공자를 사용할 수 없습니다.",
@@ -26140,7 +26142,7 @@
   "0f9de8001f153304": "자동(혼합)",
   "3ce0179b0a9e5c69": "사용 가능한 제공자가 없습니다",
   "aee9e20e0eff89be": "이 프로젝트의 새 스레드가 시작되는 위치입니다.",
-  "fe36b9c792852ca1": "새 스레드가 시작되는 위치입니다. 프로젝트와 프로젝트의 t3.json에서 재정의할 수 있습니다.",
+  "3d60d06f96ac9f8a": "Where new threads start. Projects and their rom.json can override it.",
   "7e8a1d4610743a59": "기본 작업 영역 기본값으로 재설정",
   "8a0d63098b57730b": "기본 작업 영역",
   "8c7ad7f810c97e18": "사용할 수 없음",
@@ -26171,7 +26173,7 @@
   "2d16a9e7dc76fa4f": "기본 풀 리퀘스트 병합 방법",
   "6654edf7c3238f59": "마지막 선택",
   "79f4de2e5f7f5a95": "이 프로젝트의 새 워크트리에서 Git 하위 모듈을 채우는 방법입니다.",
-  "f57d3bd76279358a": "새 워크트리에서 Git 하위 모듈을 채우는 방법입니다. 프로젝트와 프로젝트의 t3.json에서 재정의할 수 있습니다.",
+  "33fa751f56167c96": "How new worktrees populate git submodules. Projects and their rom.json can override it.",
   "cd0d6666e9f8a577": "워크트리 하위 모듈 기본값으로 재설정",
   "c6cf90f7bf8cd51f": "워크트리 하위 모듈",
   "2c2b437431e4cd1d": "사용 가능한 제공자가 없습니다",
@@ -26342,14 +26344,14 @@
     ],
     " 명령 승인"
   ],
-  "f206891e124c77b0": [
-    "이 프로젝트의 ",
+  "a01b68c4a812c718": [
+    "This project's ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3.json"
+      "c": "rom.json"
     },
-    "은 자체 명령으로 워크트리 스레드를 준비합니다. 명령은 이 환경의 컴퓨터에서 내 권한으로, 여기서 승인한 내용 그대로만 실행됩니다. 내용이 바뀐 명령은 다시 승인해야 합니다."
+    " sets up worktree threads with its own commands. They run on this environment's machine with your permissions, and only as approved here: a command whose text changes needs approval again."
   ],
   "8e73b883d41d4102": "끔",
   "f6a91589456cca50": "승인됨",
@@ -28001,7 +28003,7 @@
   "ef28651b439c7ef2": "이 기기에 저장됩니다. 변경하려면 모든 프로젝트를 선택하세요.",
   "4bec371d2bc40155": "선택한 환경마다 다름",
   "3e5dfaef8d5cc08a": "이 프로젝트에서 재정의됨",
-  "d8e7674da43f3186": "저장소의 t3.json에서 상속됨",
+  "883f86f3ead060c1": "Inherited from the repository's rom.json",
   "c4477849dc0359c1": "환경에서 상속됨",
   "84fa83b8efce4497": [
     [
@@ -28656,7 +28658,7 @@
   "97da9f198299a802": "균형 성능 배터리 절약 고급 git 가져오기 제공자 상태 새로 고침 호스트 전원 모니터 유휴 정책",
   "2daed4667c7dad3b": "기본 작업 영역 모드 초안 로컬 워크트리",
   "bc2c491bd598d957": "하위 모듈",
-  "8eebb69fcd317398": "git 하위 모듈 초기화 재귀 최상위 없음 워크트리 t3.json",
+  "adddce0e4bf68be0": "git submodule init recursive top-level none worktree rom.json t3.json",
   "1e665270ce85b8a5": "원격에서 시작",
   "67470327cb21eb7f": "새 워크트리 원격 시작 origin 최신 가져온 브랜치 로컬",
   "00c6864b8b2efc98": "프로젝트 추가 시작 위치",
@@ -28670,8 +28672,8 @@
   "d503b7b5c884e329": "생성된 스레드 제목 프롬프트 사용자 지정 스타일 이름 지정 이름 바꾸기 다시 생성",
   "4a586e2689f2d497": "정보 업데이트 확인 다운로드 설치 업그레이드 릴리스",
   "44d8a71d6a8af6ff": "릴리스 채널 안정 latest nightly 사전 릴리스",
-  "57e546f4a6e5972e": "t3 명령",
-  "53950e7deed2d40e": "CLI 터미널 셸 경로 설치 명령줄",
+  "82efa9db60cd2f9e": "rom command",
+  "7fefe99b87c5c064": "rom cli terminal shell path install command line",
   "91b2507cf21becbe": "모바일 앱",
   "9fd00997254ee3c0": "휴대폰 태블릿 iPhone iPad iOS Android App Store Google Play QR",
   "85f5f7c3376675f8": "시작 페이지",
@@ -28734,7 +28736,7 @@
   "e8e2f9a0ecbe0493": "풀 리퀘스트 PR 안내 검토 가이드 요약 관리자",
   "4d26c41ab19b17bb": "검토 가이드 지침",
   "2188f8c4a49df39f": "풀 리퀘스트 PR 안내 검토 가이드 기본 설정 취향 프롬프트 사용자 지정",
-  "461a015c5a76d153": "명령 스크립트 설정 실행 개발 서버 체크아웃 워크트리 t3.json 가져오기",
+  "bba0533171829fa7": "commands scripts setup run dev server checkout worktree rom.json t3.json import",
   "fa837fdbe5649031": "추적 폴더 멀티 저장소 작업 영역 code-workspace 다시 스캔 폴더 추가",
   "56530cce23d87a06": "환경 아이콘",
   "1101a5eddb2993e3": "머신 아이콘 사이드바 mac mini studio 노트북 데스크톱 서버 클라우드 vm",
