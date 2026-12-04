@@ -1,6 +1,8 @@
 //! One-shot KWin adapter. The installed executable, not Electron or the AppImage
 //! mount, is the identity authorized by KDE's desktop-entry permission check.
+#[cfg(target_os = "linux")]
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
 use std::{
     collections::HashMap,
     fs::OpenOptions,
@@ -10,18 +12,25 @@ use std::{
     sync::mpsc,
     time::Duration,
 };
+#[cfg(target_os = "linux")]
 use zbus::{
     blocking::{Connection, Proxy, connection::Builder},
     zvariant::{Fd, OwnedValue, Value},
 };
 
+#[cfg(target_os = "linux")]
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+#[cfg(target_os = "linux")]
 const SCREENSHOT: &str = "org.kde.KWin.ScreenShot2";
+#[cfg(target_os = "linux")]
 const MAX_BYTES: usize = 128 * 1024 * 1024;
+#[cfg(target_os = "linux")]
 const DEADLINE: Duration = Duration::from_secs(5);
 
+#[cfg(target_os = "linux")]
 mod feedback;
 
+#[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Window {
@@ -34,6 +43,7 @@ struct Window {
     client_bounds: Bounds,
 }
 
+#[cfg(target_os = "linux")]
 impl Window {
     fn matches_after_capture(&self, current: &Self) -> bool {
         self.id == current.id
@@ -47,6 +57,7 @@ impl Window {
 }
 
 /// Match the same leading CLI spinner accepted by the Wayland AT-SPI window matcher.
+#[cfg(target_os = "linux")]
 fn capture_title(title: &str) -> &str {
     let title = title.trim();
     let mut chars = title.chars();
@@ -63,6 +74,7 @@ fn capture_title(title: &str) -> &str {
     title
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 struct Bounds {
     x: i32,
@@ -71,11 +83,14 @@ struct Bounds {
     height: u32,
 }
 
+#[cfg(target_os = "linux")]
 const REPLY: &str = "/com/t3tools/KdeCapture";
 
 /// KWin's bus name and the channel of the script call in flight. `None` between calls.
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct ScriptReply(Option<(String, mpsc::SyncSender<String>)>);
+#[cfg(target_os = "linux")]
 #[zbus::interface(name = "com.t3tools.KdeCapture")]
 impl ScriptReply {
     fn reply(
@@ -103,6 +118,7 @@ impl ScriptReply {
 
 /// Serves the reply object from the start, so zbus waits for its method-call listener.
 /// A listener started after connecting can miss the first call from KWin.
+#[cfg(target_os = "linux")]
 fn connect(builder: Builder<'_>) -> zbus::Result<Connection> {
     builder
         .method_timeout(DEADLINE)
@@ -111,6 +127,7 @@ fn connect(builder: Builder<'_>) -> zbus::Result<Connection> {
 }
 
 /// Scripts exist only for this operation. Unload even when evaluation/callback fails.
+#[cfg(target_os = "linux")]
 fn script(connection: &Connection, directory: &Path, body: &str) -> Result<String> {
     let dbus = zbus::blocking::fdo::DBusProxy::new(connection)?;
     let owner = dbus.get_name_owner("org.kde.KWin".try_into()?)?.to_string();
@@ -164,6 +181,7 @@ fn script(connection: &Connection, directory: &Path, body: &str) -> Result<Strin
     result
 }
 
+#[cfg(target_os = "linux")]
 fn window(connection: &Connection, directory: &Path, id: Option<&str>) -> Result<Option<Window>> {
     let selector = match id {
         Some(id) => format!(
@@ -183,6 +201,7 @@ fn window(connection: &Connection, directory: &Path, id: Option<&str>) -> Result
     Ok(serde_json::from_str(&value)?)
 }
 
+#[cfg(target_os = "linux")]
 fn screenshot_proxy(connection: &Connection) -> zbus::Result<Proxy<'_>> {
     Proxy::new(
         connection,
@@ -193,6 +212,7 @@ fn screenshot_proxy(connection: &Connection) -> zbus::Result<Proxy<'_>> {
 }
 
 /// InvalidWindow follows the authorization check and cannot produce a screenshot.
+#[cfg(target_os = "linux")]
 fn check(connection: &Connection) -> Result<()> {
     let proxy = screenshot_proxy(connection)?;
     if proxy.get_property::<u32>("Version")? < 2 {
@@ -218,6 +238,7 @@ fn check(connection: &Connection) -> Result<()> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn uint(metadata: &HashMap<String, OwnedValue>, key: &str) -> Result<usize> {
     Ok(u32::try_from(
         metadata
@@ -227,6 +248,7 @@ fn uint(metadata: &HashMap<String, OwnedValue>, key: &str) -> Result<usize> {
 }
 
 /// KWin supplies Qt ARGB32/RGB32 or RGBA8888 pixels. Refuse unknown formats.
+#[cfg(target_os = "linux")]
 fn rgba(raw: &[u8], width: usize, height: usize, stride: usize, format: usize) -> Result<Vec<u8>> {
     let row = width
         .checked_mul(4)
@@ -272,10 +294,12 @@ fn rgba(raw: &[u8], width: usize, height: usize, stride: usize, format: usize) -
 }
 
 /// The desktop app rejects larger capture PNGs (`linuxCaptureSession.ts`).
+#[cfg(target_os = "linux")]
 const MAX_PNG_BYTES: usize = 32 * 1024 * 1024;
 
 /// Level 6 dominated capture time, so encode at the much faster level 2 and fall back
 /// to level 6 only when level 2's slightly larger output would be rejected.
+#[cfg(target_os = "linux")]
 fn encode_png(rgba: &[u8], width: u32, height: u32, limit: usize) -> Result<Vec<u8>> {
     for level in [2, 6] {
         let mut png = Vec::new();
@@ -291,6 +315,7 @@ fn encode_png(rgba: &[u8], width: u32, height: u32, limit: usize) -> Result<Vec<
     Err("Screenshot too large".into())
 }
 
+#[cfg(target_os = "linux")]
 fn capture(connection: &Connection, directory: &Path) -> Result<Option<Window>> {
     // Lack of scripting only loses identity/text; never guess which app was captured.
     let before = window(connection, directory, None).ok().flatten();
@@ -344,6 +369,7 @@ fn capture(connection: &Connection, directory: &Path) -> Result<Option<Window>> 
     Ok(identity)
 }
 
+#[cfg(target_os = "linux")]
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let connection = connect(Builder::session()?)?;
@@ -388,9 +414,10 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod transport_tests;
 
+#[cfg(target_os = "linux")]
 fn main() {
     if let Err(error) = run() {
         let _ = writeln!(std::io::stderr(), "{error}");
@@ -398,7 +425,13 @@ fn main() {
     }
 }
 
-#[cfg(test)]
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("t3-kde-snap-shot is only supported on Linux.");
+    std::process::exit(1);
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

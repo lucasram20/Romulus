@@ -1,0 +1,27 @@
+[package]
+name = "rom-vcs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+chrono.workspace = true
+dunce.workspace = true
+ignore.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+rom-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+similar.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+wiremock.workspace = true

@@ -1,0 +1,1348 @@
+{
+  "count": 268,
+  "streamCount": 34,
+  "unaryCount": 234,
+  "guardedCount": 74,
+  "methods": [
+    {
+      "tag": "agentFeedback.answerRequest",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "agentSessions.import",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "agentSessions.scan",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "assets.createUrl",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "assets.persistChatAttachments",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "attachments.createUploadUrl",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "attachments.delete",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "cloud.getRelayClientStatus",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "cloud.installRelayClient",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "device.action",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "device.close",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "device.configure",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "device.detail",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "device.easAccount",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "device.list",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "device.open",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "device.shutdown",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "device.simlockIdentity",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "device.testHost",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "filesystem.browse",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "filesystem.getMetadata",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "git.preparePullRequestThread",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "git.resolvePullRequest",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "git.runStackedAction",
+      "isStream": true,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "guestShare.create",
+      "isStream": false,
+      "clientGuardedScope": "access:write"
+    },
+    {
+      "tag": "issues.candidates",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "issues.comment",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "issues.comments",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "issues.create",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "issues.detail",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "issues.linkedThreads",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "issues.list",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "issues.react",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "issues.setState",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "issues.templates",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "issues.update",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "issueTrackers.bindProject",
+      "isStream": false,
+      "clientGuardedScope": "settings:write"
+    },
+    {
+      "tag": "issueTrackers.connect",
+      "isStream": false,
+      "clientGuardedScope": "settings:write"
+    },
+    {
+      "tag": "issueTrackers.list",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "mcpApps.callTool",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "mcpApps.readResource",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "mcpApps.toolInfo",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "mcpApps.updateModelContext",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.dispatchCommand",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.forceStopThread",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "orchestration.getArchivedShellSnapshot",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.getFullThreadDiff",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.getNativeChildWork",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.getOlderSettledThreads",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.getThreadFamily",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.getThreadLinkMetadata",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.getThreadProjection",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.getThreadTitles",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.getTurnDiff",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.getTurnItem",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.getWorkflowScript",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.getWorktreeThreadIds",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.launchThread",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.searchThread",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.searchThreads",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.searchThreadStream",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.stopWorkflow",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "orchestration.subscribeCommandOutput",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.subscribePromptSuggestion",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.subscribeShell",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "orchestration.subscribeThread",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "peerLinks.answerRequest",
+      "isStream": false,
+      "clientGuardedScope": "access:write"
+    },
+    {
+      "tag": "peerLinks.link",
+      "isStream": false,
+      "clientGuardedScope": "access:write"
+    },
+    {
+      "tag": "peerLinks.list",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "peerLinks.names",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "peerLinks.pairClient",
+      "isStream": false,
+      "clientGuardedScope": "access:write"
+    },
+    {
+      "tag": "peerLinks.pairLink",
+      "isStream": false,
+      "clientGuardedScope": "access:write"
+    },
+    {
+      "tag": "peerLinks.subscribeThread",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "peerLinks.threadHistoryPage",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "peerLinks.threadItem",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "peerLinks.unlink",
+      "isStream": false,
+      "clientGuardedScope": "access:write"
+    },
+    {
+      "tag": "preview.adjust",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "preview.clearProfile",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "preview.close",
+      "isStream": false,
+      "clientGuardedScope": "preview:operate"
+    },
+    {
+      "tag": "preview.list",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "preview.open",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "preview.reportProfiles",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "preview.reportStatus",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "preview.resize",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "preview.stopLocalServer",
+      "isStream": false,
+      "clientGuardedScope": "terminal:operate"
+    },
+    {
+      "tag": "projectClone.cancel",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "projectClone.retry",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "projectClone.start",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "projects.createFromThread",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "projects.createNew",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "projects.ensureScratch",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "projects.listEntries",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "projects.listIgnoredFiles",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "projects.mutate",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "projects.readFile",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "projects.searchContents",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "projects.searchEntries",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "projects.writeFile",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "provider.auth.cancel",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "provider.auth.complete",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "provider.auth.logout",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "provider.auth.removeMethod",
+      "isStream": false,
+      "clientGuardedScope": "providers:manage"
+    },
+    {
+      "tag": "provider.auth.respond",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "provider.auth.start",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "provider.auth.subscribe",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "provider.chatgpt.handoff.subscribe",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "provider.chatgpt.import-profile",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "provider.chatgpt.reconnect-profile",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "provider.consumeResetCredit",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "provider.install.cancel",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "provider.install.remove",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "provider.install.start",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "provider.install.subscribe",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "provider.mcpSignIn.complete",
+      "isStream": false,
+      "clientGuardedScope": "providers:manage"
+    },
+    {
+      "tag": "provider.mcpSignIn.start",
+      "isStream": false,
+      "clientGuardedScope": "providers:manage"
+    },
+    {
+      "tag": "provider.uploadFeedback",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.activity",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.changeBreakdown",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.checks",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.comment",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "pullRequests.detail",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.diffFileContents",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.filesViewed",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.filterOptions",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.generateReviewGuide",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "pullRequests.invalidate",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.labelCandidates",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.linkedThreads",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.list",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.listStats",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.preview",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.replyToThread",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "pullRequests.reportState",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.requestReviewers",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "pullRequests.reviewerCandidates",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.reviewGuide",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.routing",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.routingIdentity",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.runAction",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "pullRequests.setFilesViewed",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "pullRequests.setLabels",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "pullRequests.setReaction",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "pullRequests.setThreadResolution",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "pullRequests.stack",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.submitReview",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "pullRequests.subscribeLinkedThreadRefreshes",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.subscribeRefreshes",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.summary",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.threadComments",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "pullRequests.update",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "pullRequests.updateComment",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "review.getBranchCommits",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "review.getDiffFileContents",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "review.getDiffPreview",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "scheduledTasks.delete",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "scheduledTasks.getWebhookDelivery",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "scheduledTasks.listWebhookDeliveries",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "scheduledTasks.rotateWebhookToken",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "scheduledTasks.runNow",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "scheduledTasks.setEnabled",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "scheduledTasks.subscribe",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "scheduledTasks.upsert",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "secrets.answerRequest",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.acceptAcpRegistryUrlAuth",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.checkOtlpEndpoint",
+      "isStream": false,
+      "clientGuardedScope": "settings:write"
+    },
+    {
+      "tag": "server.checkSecretSource",
+      "isStream": false,
+      "clientGuardedScope": "settings:write"
+    },
+    {
+      "tag": "server.commitDesktopUpdate",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.deleteAcpRegistrySession",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.disableAcpRegistryProvider",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.discoverSourceControl",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.getConfig",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.getDatabaseStorage",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.getHostResources",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.getNpmRelease",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.getProcessDiagnostics",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.getProcessResourceHistory",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.getProviderRuntimeModeLimits",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.getResourceTelemetryHistory",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.getSettings",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.getStorageCleanupReport",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.getTraceDiagnostics",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.getUsageSummary",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.importAcpRegistrySession",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.listAcpRegistryProviders",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.listAcpRegistrySessions",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.listTextGeneratorModels",
+      "isStream": false,
+      "clientGuardedScope": "settings:write"
+    },
+    {
+      "tag": "server.logoutAcpRegistry",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.prepareAcpRegistryAgent",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.prepareTriage",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "server.probe",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.reclaimDatabaseSpace",
+      "isStream": false,
+      "clientGuardedScope": "environment:maintain"
+    },
+    {
+      "tag": "server.refreshProviders",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:read"
+    },
+    {
+      "tag": "server.refreshUsageRates",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.removeKeybinding",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.reportClientActivity",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.retryResourceTelemetry",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.runStorageCleanup",
+      "isStream": false,
+      "clientGuardedScope": "settings:write"
+    },
+    {
+      "tag": "server.searchAcpRegistry",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.setAcpRegistryProvider",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.signalProcess",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.uninstallAcpRegistryManagedBinary",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.updateProvider",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.updateServer",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.updateServerWithProgress",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.updateSettings",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "server.upsertKeybinding",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "shell.openInEditor",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "sourceControl.appAccess",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "sourceControl.cloneRepository",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "sourceControl.lookupRepository",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "sourceControl.publishRepository",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "sourceControl.signInCancel",
+      "isStream": false,
+      "clientGuardedScope": "settings:write"
+    },
+    {
+      "tag": "sourceControl.signInStart",
+      "isStream": false,
+      "clientGuardedScope": "settings:write"
+    },
+    {
+      "tag": "sourceControl.signInWait",
+      "isStream": false,
+      "clientGuardedScope": "settings:write"
+    },
+    {
+      "tag": "sourceControl.star",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "sourceControl.starred",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "subscribeAuthAccess",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "subscribeDeviceState",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "subscribeDiscoveredLocalServers",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "subscribeHtmlPreviewTheme",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "subscribePreviewEvents",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "subscribeProjectClones",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "subscribeResourceTelemetry",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "subscribeServerConfig",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "subscribeServerLifecycle",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "subscribeTerminalMetadata",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "subscribeVcsBranch",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "subscribeVcsStatus",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "subscribeWorktreeSetup",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "terminal.attach",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "terminal.clear",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "terminal.close",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "terminal.observe",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "terminal.open",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "terminal.resize",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "terminal.write",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "threadHandoff.adopt",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "threadHandoff.cancel",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "threadHandoff.options",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "threadHandoff.start",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "threads.moveWorkspace",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "tools.list",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "vcs.createRef",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "vcs.createWorktree",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "vcs.init",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "vcs.listRefs",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "vcs.pull",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "vcs.refreshBranch",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "vcs.refreshStatus",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "vcs.removeWorktree",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "vcs.switchRef",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "workflows.about",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "workflows.answer",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "workflows.cancel",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "workflows.counts",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "workflows.deleteDefinition",
+      "isStream": false,
+      "clientGuardedScope": "terminal:operate"
+    },
+    {
+      "tag": "workflows.get",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "workflows.getDefinition",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "workflows.resume",
+      "isStream": false,
+      "clientGuardedScope": "orchestration:operate"
+    },
+    {
+      "tag": "workflows.saveDefinition",
+      "isStream": false,
+      "clientGuardedScope": "terminal:operate"
+    },
+    {
+      "tag": "workflows.subscribe",
+      "isStream": true,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "workspace.addTaskFolderRepository",
+      "isStream": false,
+      "clientGuardedScope": "source-control:write"
+    },
+    {
+      "tag": "workspace.approveLayoutCommands",
+      "isStream": false,
+      "clientGuardedScope": "terminal:operate"
+    },
+    {
+      "tag": "workspace.layoutCommands",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "workspace.listFolders",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "workspace.scanFolders",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "workspace.taskFolder",
+      "isStream": false,
+      "clientGuardedScope": null
+    },
+    {
+      "tag": "worktreeSetup.cancel",
+      "isStream": false,
+      "clientGuardedScope": null
+    }
+  ]
+}

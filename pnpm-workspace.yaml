@@ -1,5 +1,7 @@
 packages:
   - apps/*
+  - "!apps/web-astro"
+  - "!apps/desktop-tauri"
   - evals
   - oxlint-plugin-rom
   - packages/*

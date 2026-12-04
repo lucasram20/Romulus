@@ -1,0 +1,17 @@
+{
+  "_tag": "Exit",
+  "requestId": "2",
+  "exit": {
+    "_tag": "Failure",
+    "cause": [
+      {
+        "_tag": "Fail",
+        "error": {
+          "_tag": "EnvironmentAuthorizationError",
+          "requiredScope": "settings:write",
+          "message": "Missing required scope settings:write"
+        }
+      }
+    ]
+  }
+}

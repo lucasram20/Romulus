@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT"
 publish = false
 
-[dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 bitflags = "2"
 wayland-backend = "0.3"
 png = "0.18"
@@ -18,14 +18,8 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 smithay-client-toolkit = { version = "0.19.2", default-features = false }
 rustix = { version = "1", features = ["event"] }
 
-[dev-dependencies]
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 wayland-server = "0.31"
 wayland-protocols = { version = "0.32", features = ["server", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["server"] }
 tempfile = "3"
-
-[profile.release]
-codegen-units = 1
-lto = "thin"
-panic = "abort"
-strip = true

@@ -1,0 +1,10 @@
+{
+  "_tag": "Request",
+  "id": 42,
+  "tag": "orchestration.v2.getShellSnapshot",
+  "payload": {
+    "includeArchived": false
+  },
+  "headers": [],
+  "discard": true
+}

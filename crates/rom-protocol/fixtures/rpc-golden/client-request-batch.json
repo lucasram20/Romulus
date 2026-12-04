@@ -1,0 +1,16 @@
+[
+  {
+    "_tag": "Request",
+    "id": "batch-1",
+    "tag": "server.getConfig",
+    "payload": {},
+    "headers": []
+  },
+  {
+    "_tag": "Ping"
+  },
+  {
+    "_tag": "Ack",
+    "requestId": "stream-9"
+  }
+]

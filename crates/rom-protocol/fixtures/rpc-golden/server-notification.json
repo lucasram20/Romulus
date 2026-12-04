@@ -1,0 +1,10 @@
+{
+  "_tag": "Request",
+  "id": "srv-notify-1",
+  "tag": "server.notify",
+  "payload": {
+    "event": "configUpdated"
+  },
+  "headers": [],
+  "isNotification": true
+}

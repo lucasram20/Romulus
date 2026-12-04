@@ -1,0 +1,148 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/rom-protocol",
+  "crates/rom-storage",
+  "crates/rom-orchestrator",
+  "crates/rom-providers",
+  "crates/rom-mcp",
+  "crates/rom-vcs",
+  "crates/rom-terminal",
+  "crates/rom-runtime",
+  "crates/rom-server",
+  "crates/rom-cli",
+  "native/resource-monitor",
+  "native/hyprland-snap-shot",
+  "native/kde-snap-shot",
+]
+
+[workspace.package]
+version = "0.2.0-nightly.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/lucasram20/Romulus"
+authors = ["Romulus Contributors"]
+
+[workspace.dependencies]
+# Internal workspace crates
+rom-protocol = { path = "crates/rom-protocol" }
+rom-storage = { path = "crates/rom-storage" }
+rom-orchestrator = { path = "crates/rom-orchestrator" }
+rom-providers = { path = "crates/rom-providers" }
+rom-mcp = { path = "crates/rom-mcp" }
+rom-vcs = { path = "crates/rom-vcs" }
+rom-terminal = { path = "crates/rom-terminal" }
+rom-runtime = { path = "crates/rom-runtime" }
+rom-server = { path = "crates/rom-server" }
+rom-cli = { path = "crates/rom-cli" }
+
+# Async & concurrency
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt", "io", "codec"] }
+futures = "0.3"
+futures-util = "0.3"
+async-trait = "0.1"
+async-stream = "0.3"
+parking_lot = "0.12"
+dashmap = "6"
+
+# HTTP / WebSocket / Server
+axum = { version = "0.8", features = ["ws", "multipart", "macros", "json"] }
+axum-extra = { version = "0.10", features = ["cookie", "typed-header"] }
+tower = { version = "0.5", features = ["util", "timeout", "limit"] }
+tower-http = { version = "0.6", features = [
+  "fs",
+  "cors",
+  "trace",
+  "set-header",
+  "compression-gzip",
+  "limit",
+] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+hyper = "1"
+http = "1"
+http-body-util = "0.1"
+reqwest = { version = "0.12", default-features = false, features = [
+  "json",
+  "rustls-tls",
+  "stream",
+  "multipart",
+  "cookies",
+] }
+url = { version = "2", features = ["serde"] }
+mime_guess = "2"
+
+# Serialization & core data types
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+toml = "0.8"
+bytes = "1"
+base64 = "0.22"
+hex = "0.4"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
+semver = { version = "1", features = ["serde"] }
+regex = "1"
+glob = "0.3"
+indexmap = { version = "2", features = ["serde"] }
+smallvec = "1"
+
+# Errors & observability (strictly local tracing)
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+
+# Storage
+rusqlite = { version = "0.35", features = [
+  "bundled",
+  "modern_sqlite",
+  "serde_json",
+  "backup",
+  "functions",
+] }
+
+# PTY & VCS & Filesystem
+portable-pty = "0.9"
+similar = { version = "2", features = ["unicode", "bytes", "inline"] }
+ignore = "0.4"
+walkdir = "2"
+dirs = "6"
+dunce = "1"
+notify = "8"
+which = "7"
+fs2 = "0.4"
+
+# Crypto, auth & OS keyring (rustls / pure Rust, zero OpenSSL)
+sha2 = "0.10"
+hmac = "0.12"
+rand = "0.9"
+subtle = "2"
+p256 = { version = "0.13", features = ["ecdsa", "jwk", "pkcs8"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+keyring = { version = "3.6", features = [
+  "apple-native",
+  "windows-native",
+  "sync-secret-service",
+  "crypto-rust",
+] }
+
+# Runtime services & CLI
+cron = "0.15"
+sysinfo = "0.39"
+if-addrs = "0.13"
+clap = { version = "4", features = ["derive", "env", "wrap_help"] }
+
+# Testing
+tempfile = "3"
+proptest = "1"
+wiremock = "0.6"
+pretty_assertions = "1"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+panic = "abort"
+strip = true

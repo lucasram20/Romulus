@@ -1,0 +1,38 @@
+[package]
+name = "rom-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+axum.workspace = true
+axum-extra.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+http.workspace = true
+mime_guess.workspace = true
+rom-mcp.workspace = true
+rom-orchestrator.workspace = true
+rom-protocol.workspace = true
+rom-providers.workspace = true
+rom-runtime.workspace = true
+rom-storage.workspace = true
+rom-terminal.workspace = true
+rom-vcs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+tempfile.workspace = true

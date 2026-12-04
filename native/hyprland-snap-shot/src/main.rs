@@ -1,13 +1,20 @@
+#[cfg(target_os = "linux")]
 mod capture;
+#[cfg(target_os = "linux")]
 mod feedback;
+#[cfg(target_os = "linux")]
 mod ipc;
+#[cfg(target_os = "linux")]
 mod protocols;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod transport_tests;
 
+#[cfg(target_os = "linux")]
 use std::{error::Error, io::Write, path::Path};
+#[cfg(target_os = "linux")]
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+#[cfg(target_os = "linux")]
 fn emit(value: serde_json::Value) -> Result<()> {
     println!("{value}");
     std::io::stdout().flush()?;
@@ -15,6 +22,7 @@ fn emit(value: serde_json::Value) -> Result<()> {
 }
 
 /// Metadata of the captured window, or none if it changed while the capture ran.
+#[cfg(target_os = "linux")]
 fn captured_metadata(captured: &ipc::Window, after: Vec<ipc::Window>) -> Option<serde_json::Value> {
     // Never pair text with a different/closed window or stale geometry.
     after
@@ -24,6 +32,7 @@ fn captured_metadata(captured: &ipc::Window, after: Vec<ipc::Window>) -> Option<
         .map(|_| captured.metadata())
 }
 
+#[cfg(target_os = "linux")]
 fn run() -> Result<()> {
     ipc::session_directory()?;
     let args: Vec<String> = std::env::args().collect();
@@ -47,6 +56,7 @@ fn run() -> Result<()> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");
@@ -54,7 +64,13 @@ fn main() {
     }
 }
 
-#[cfg(test)]
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("t3-hyprland-snap-shot is only supported on Linux.");
+    std::process::exit(1);
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use serde_json::{Value, json};

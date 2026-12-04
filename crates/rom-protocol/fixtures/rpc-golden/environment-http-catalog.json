@@ -1,0 +1,365 @@
+{
+  "count": 60,
+  "endpoints": [
+    {
+      "group": "auth",
+      "name": "approveConnectDevice",
+      "method": "POST",
+      "path": "/api/auth/connect-devices/approve"
+    },
+    {
+      "group": "auth",
+      "name": "browserSession",
+      "method": "POST",
+      "path": "/api/auth/browser-session"
+    },
+    {
+      "group": "auth",
+      "name": "pairingCredential",
+      "method": "POST",
+      "path": "/api/auth/pairing-token"
+    },
+    {
+      "group": "auth",
+      "name": "revokeClient",
+      "method": "POST",
+      "path": "/api/auth/clients/revoke"
+    },
+    {
+      "group": "auth",
+      "name": "revokeConnectDevice",
+      "method": "POST",
+      "path": "/api/auth/connect-devices/revoke"
+    },
+    {
+      "group": "auth",
+      "name": "revokeOtherClients",
+      "method": "POST",
+      "path": "/api/auth/clients/revoke-others"
+    },
+    {
+      "group": "auth",
+      "name": "revokePairingLink",
+      "method": "POST",
+      "path": "/api/auth/pairing-links/revoke"
+    },
+    {
+      "group": "auth",
+      "name": "session",
+      "method": "GET",
+      "path": "/api/auth/session"
+    },
+    {
+      "group": "auth",
+      "name": "token",
+      "method": "POST",
+      "path": "/oauth/token"
+    },
+    {
+      "group": "auth",
+      "name": "webSocketTicket",
+      "method": "POST",
+      "path": "/api/auth/websocket-ticket"
+    },
+    {
+      "group": "auth",
+      "name": "webSocketTicketFor",
+      "method": "POST",
+      "path": "/api/auth/websocket-ticket/:use"
+    },
+    {
+      "group": "connect",
+      "name": "checkReachability",
+      "method": "POST",
+      "path": "/api/connect/reachability"
+    },
+    {
+      "group": "connect",
+      "name": "health",
+      "method": "POST",
+      "path": "/api/t3-connect/health"
+    },
+    {
+      "group": "connect",
+      "name": "linkProof",
+      "method": "POST",
+      "path": "/api/connect/link-proof"
+    },
+    {
+      "group": "connect",
+      "name": "linkState",
+      "method": "GET",
+      "path": "/api/connect/link-state"
+    },
+    {
+      "group": "connect",
+      "name": "liveActivityPreference",
+      "method": "POST",
+      "path": "/api/connect/live-activity-preference"
+    },
+    {
+      "group": "connect",
+      "name": "preferences",
+      "method": "POST",
+      "path": "/api/connect/preferences"
+    },
+    {
+      "group": "connect",
+      "name": "relayConfig",
+      "method": "POST",
+      "path": "/api/connect/relay-config"
+    },
+    {
+      "group": "connect",
+      "name": "t3MintCredential",
+      "method": "POST",
+      "path": "/api/t3-connect/mint-credential"
+    },
+    {
+      "group": "connect",
+      "name": "unlink",
+      "method": "POST",
+      "path": "/api/connect/unlink"
+    },
+    {
+      "group": "mcpOAuth",
+      "name": "approval",
+      "method": "POST",
+      "path": "/oauth/mcp/approval"
+    },
+    {
+      "group": "mcpOAuth",
+      "name": "authorizationServer",
+      "method": "GET",
+      "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+      "group": "mcpOAuth",
+      "name": "authorize",
+      "method": "GET",
+      "path": "/oauth/mcp/authorize"
+    },
+    {
+      "group": "mcpOAuth",
+      "name": "decision",
+      "method": "POST",
+      "path": "/oauth/mcp/decision"
+    },
+    {
+      "group": "mcpOAuth",
+      "name": "mcpProtectedResource",
+      "method": "GET",
+      "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+      "group": "mcpOAuth",
+      "name": "protectedResource",
+      "method": "GET",
+      "path": "/.well-known/oauth-protected-resource"
+    },
+    {
+      "group": "mcpOAuth",
+      "name": "register",
+      "method": "POST",
+      "path": "/oauth/mcp/register"
+    },
+    {
+      "group": "mcpOAuth",
+      "name": "revoke",
+      "method": "POST",
+      "path": "/oauth/mcp/revoke"
+    },
+    {
+      "group": "mcpOAuth",
+      "name": "token",
+      "method": "POST",
+      "path": "/oauth/mcp/token"
+    },
+    {
+      "group": "metadata",
+      "name": "descriptor",
+      "method": "GET",
+      "path": "/.well-known/t3/environment"
+    },
+    {
+      "group": "orchestration",
+      "name": "shellSnapshot",
+      "method": "GET",
+      "path": "/api/orchestration/shell"
+    },
+    {
+      "group": "orchestration",
+      "name": "threadBoundedSnapshot",
+      "method": "GET",
+      "path": "/api/orchestration/threads/:threadId/bounded"
+    },
+    {
+      "group": "orchestration",
+      "name": "threadHistoryPage",
+      "method": "GET",
+      "path": "/api/orchestration/threads/:threadId/history"
+    },
+    {
+      "group": "orchestration",
+      "name": "threadSnapshot",
+      "method": "GET",
+      "path": "/api/orchestration/threads/:threadId"
+    },
+    {
+      "group": "orchestration",
+      "name": "threadTranscript",
+      "method": "GET",
+      "path": "/api/orchestration/threads/:threadId/transcript"
+    },
+    {
+      "group": "peerLink",
+      "name": "clientPairing",
+      "method": "POST",
+      "path": "/api/peer-link/client-pairing"
+    },
+    {
+      "group": "projects",
+      "name": "mutate",
+      "method": "POST",
+      "path": "/api/projects/mutate"
+    },
+    {
+      "group": "projects",
+      "name": "snapshot",
+      "method": "GET",
+      "path": "/api/projects"
+    },
+    {
+      "group": "pullRequests",
+      "name": "diff",
+      "method": "POST",
+      "path": "/api/pull-requests/diff"
+    },
+    {
+      "group": "voice",
+      "name": "cancelModelDownload",
+      "method": "POST",
+      "path": "/api/voice/models/cancel"
+    },
+    {
+      "group": "voice",
+      "name": "cloudKeys",
+      "method": "GET",
+      "path": "/api/voice/cloud/keys"
+    },
+    {
+      "group": "voice",
+      "name": "cloudModels",
+      "method": "GET",
+      "path": "/api/voice/cloud/openrouter/models"
+    },
+    {
+      "group": "voice",
+      "name": "downloadModel",
+      "method": "POST",
+      "path": "/api/voice/models/download"
+    },
+    {
+      "group": "voice",
+      "name": "linkModels",
+      "method": "POST",
+      "path": "/api/voice/models/link"
+    },
+    {
+      "group": "voice",
+      "name": "models",
+      "method": "GET",
+      "path": "/api/voice/models"
+    },
+    {
+      "group": "voice",
+      "name": "postProcess",
+      "method": "POST",
+      "path": "/api/voice/post-process"
+    },
+    {
+      "group": "voice",
+      "name": "prepareModel",
+      "method": "POST",
+      "path": "/api/voice/models/prepare"
+    },
+    {
+      "group": "voice",
+      "name": "removeModel",
+      "method": "POST",
+      "path": "/api/voice/models/remove"
+    },
+    {
+      "group": "voice",
+      "name": "selectModel",
+      "method": "POST",
+      "path": "/api/voice/models/select"
+    },
+    {
+      "group": "voice",
+      "name": "setCloudKey",
+      "method": "POST",
+      "path": "/api/voice/cloud/:provider/key"
+    },
+    {
+      "group": "voice",
+      "name": "status",
+      "method": "GET",
+      "path": "/api/voice/status"
+    },
+    {
+      "group": "voice",
+      "name": "transcribe",
+      "method": "POST",
+      "path": "/api/voice/transcribe"
+    },
+    {
+      "group": "voice",
+      "name": "transcribeCloud",
+      "method": "POST",
+      "path": "/api/voice/cloud/:provider/transcribe"
+    },
+    {
+      "group": "voice",
+      "name": "unloadModel",
+      "method": "POST",
+      "path": "/api/voice/models/unload"
+    },
+    {
+      "group": "voice",
+      "name": "updateAcceleration",
+      "method": "POST",
+      "path": "/api/voice/acceleration"
+    },
+    {
+      "group": "voice",
+      "name": "updateModelUnloadTimeout",
+      "method": "POST",
+      "path": "/api/voice/model-unload-timeout"
+    },
+    {
+      "group": "webhooks",
+      "name": "webhookGet",
+      "method": "GET",
+      "path": "/api/hooks/:hookId/:token"
+    },
+    {
+      "group": "webhooks",
+      "name": "webhookPatch",
+      "method": "PATCH",
+      "path": "/api/hooks/:hookId/:token"
+    },
+    {
+      "group": "webhooks",
+      "name": "webhookPost",
+      "method": "POST",
+      "path": "/api/hooks/:hookId/:token"
+    },
+    {
+      "group": "webhooks",
+      "name": "webhookPut",
+      "method": "PUT",
+      "path": "/api/hooks/:hookId/:token"
+    }
+  ]
+}

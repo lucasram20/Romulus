@@ -1,0 +1,16 @@
+{
+  "_tag": "Exit",
+  "requestId": "3",
+  "exit": {
+    "_tag": "Failure",
+    "cause": [
+      {
+        "_tag": "Die",
+        "defect": {
+          "name": "Error",
+          "message": "Unexpected internal defect"
+        }
+      }
+    ]
+  }
+}

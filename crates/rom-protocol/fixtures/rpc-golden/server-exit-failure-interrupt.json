@@ -1,0 +1,13 @@
+{
+  "_tag": "Exit",
+  "requestId": "4",
+  "exit": {
+    "_tag": "Failure",
+    "cause": [
+      {
+        "_tag": "Interrupt",
+        "fiberId": 17
+      }
+    ]
+  }
+}

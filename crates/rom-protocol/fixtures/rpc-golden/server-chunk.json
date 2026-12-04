@@ -1,0 +1,15 @@
+{
+  "_tag": "Chunk",
+  "requestId": "stream-1",
+  "values": [
+    {
+      "sequence": 1,
+      "type": "heartbeat"
+    },
+    {
+      "sequence": 2,
+      "type": "delta",
+      "text": "hello"
+    }
+  ]
+}

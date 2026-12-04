@@ -5,7 +5,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 const REPO_ROOT = NodePath.resolve(import.meta.dirname, "..");
-const SCAN_DIRS = ["apps", "packages", "native"] as const;
+const SCAN_DIRS = ["apps", "packages", "native", "crates"] as const;
 const SKIP_DIRS = new Set([
   "node_modules",
   "dist",
@@ -19,6 +19,7 @@ const SKIP_DIRS = new Set([
 const TEXT_EXTENSIONS = new Set([
   ".ts",
   ".tsx",
+  ".astro",
   ".js",
   ".mjs",
   ".cjs",

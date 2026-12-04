@@ -42,6 +42,10 @@ artifacts/mobile-behavior/
 scripts/.e2e/
 .github/pr-assets/
 native/**/target/
+/target/
+crates/*/target/
+apps/desktop-tauri/src-tauri/target/
+apps/web-astro/.astro/
 node_modules/
 .alchemy/
 *.log
