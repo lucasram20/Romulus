@@ -1,6 +1,6 @@
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 test("A response fork gets its title in the app's language", WEB, async ({ t3, app, screen }) => {
   const project = await t3.project("demo");

@@ -1,6 +1,6 @@
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 test(
   "Sending a new thread's first message leaves the sidebar where it was",

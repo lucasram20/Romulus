@@ -5,7 +5,7 @@ import * as Path from "effect/Path";
 
 import { T3_HOME } from "../e2e.config.ts";
 import { run } from "./shell.ts";
-import { makeState, runPromise, test, WEB } from "./t3.ts";
+import { makeState, runPromise, test, WEB } from "./rom.ts";
 
 // Stand in for the Azure CLI upstream. The real tracker builds WIQL and decodes its rows.
 const azureCli = String.raw`#!/usr/bin/env node

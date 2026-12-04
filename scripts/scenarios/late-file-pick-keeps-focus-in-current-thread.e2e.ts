@@ -6,7 +6,7 @@ import {
   finishImageCompression,
   holdImageCompression,
 } from "./image-compression-hold.ts";
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 test(
   "An image chosen in the previous thread leaves focus where it is in the current thread",

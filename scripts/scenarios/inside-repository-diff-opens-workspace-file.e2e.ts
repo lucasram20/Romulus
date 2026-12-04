@@ -7,7 +7,7 @@ import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
 import { T3_HOME } from "../e2e.config.ts";
 import { run } from "./shell.ts";
-import { makeState, runPromise, test, WEB } from "./t3.ts";
+import { makeState, runPromise, test, WEB } from "./rom.ts";
 
 test(
   "A file inside the workspace opens in the right panel from a tracked repository diff",

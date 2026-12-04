@@ -4,7 +4,7 @@ import * as NodeHttp from "node:http";
 import { expect } from "e2e";
 
 import { SCENARIO_LINEAR_PORT } from "./start-app.ts";
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 // Connecting reads only the viewer, the workspace and its teams.
 const VIEWER = {

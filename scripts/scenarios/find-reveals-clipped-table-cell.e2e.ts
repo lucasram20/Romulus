@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 const MATCH = "quartzneedle";
 const columns = Array.from({ length: 16 }, (_, index) => `DiagnosticsColumn${index + 1}`);

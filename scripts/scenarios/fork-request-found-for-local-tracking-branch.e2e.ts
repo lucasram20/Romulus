@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 
 import { T3_HOME } from "../e2e.config.ts";
 import { run } from "./shell.ts";
-import { rpcClient, runPromise, test, WEB } from "./t3.ts";
+import { rpcClient, runPromise, test, WEB } from "./rom.ts";
 
 test(
   "A branch tracking a local branch finds its fork merge request",

@@ -3,7 +3,7 @@ import type { EnvironmentId, ProjectSearchEntriesInput } from "@t3tools/contract
 import { expect } from "e2e";
 import type { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 const CITED = "cited-note.txt";
 const PICKED = "picker-note.txt";

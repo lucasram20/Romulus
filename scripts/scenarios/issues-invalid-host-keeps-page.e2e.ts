@@ -1,6 +1,6 @@
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 test("An invalid host filter keeps the Issues page open", WEB, async ({ t3, app, browser }) => {
   await t3.project("demo");

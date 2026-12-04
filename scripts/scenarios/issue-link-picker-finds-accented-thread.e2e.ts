@@ -1,7 +1,7 @@
 import { expect } from "e2e";
 
 import { stubIssueDetail } from "./issue-link-picker-fixture.ts";
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 test(
   "The issue link picker finds a thread title without its accent",
