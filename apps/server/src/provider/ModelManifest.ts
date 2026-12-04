@@ -15,6 +15,7 @@ import * as Semaphore from "effect/Semaphore";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { ServerConfig } from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { hasValidClaudeManifestAdapters } from "./ClaudeModelManifest.ts";
@@ -26,7 +27,16 @@ import {
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 
 const MODEL_MANIFEST_URL =
-  "https://raw.githubusercontent.com/pingdotgg/t3code/main/apps/server/src/provider/model-manifest.json";
+  "https://raw.githubusercontent.com/lucasram20/Romulus/main/apps/server/src/provider/model-manifest.json";
+
+export const ROMULUS_REMOTE_MODEL_MANIFEST_ENV = "ROMULUS_REMOTE_MODEL_MANIFEST";
+
+export function isRemoteModelManifestEnabled(
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  const value = env[ROMULUS_REMOTE_MODEL_MANIFEST_ENV]?.trim().toLowerCase();
+  return value === "true" || value === "1";
+}
 
 const MANIFEST_TTL_MS = 60 * 60 * 1000;
 
@@ -212,6 +222,7 @@ export const make = Effect.gen(function* () {
   const config = yield* ServerConfig;
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const httpClient = yield* HttpClient.HttpClient;
+  const hostEnvironment = yield* HostProcess.Environment;
   const serviceScope = yield* Effect.scope;
 
   const cachePath = path.join(config.stateDir, "model-manifest.json");
@@ -247,6 +258,8 @@ export const make = Effect.gen(function* () {
       sinceMs !== null && now >= sinceMs && now - sinceMs < windowMs;
     if (!force && isWithin(fetchedAtMs, ttlMs)) return manifest;
     if (!force && isWithin(lastAttemptMs, MANIFEST_RETRY_MS)) return manifest;
+
+    if (!isRemoteModelManifestEnabled(hostEnvironment)) return manifest;
 
     const settings = yield* settingsService.getSettings.pipe(
       Effect.catchCause(() => Effect.succeed(null)),
