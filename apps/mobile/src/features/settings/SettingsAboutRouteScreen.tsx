@@ -35,6 +35,12 @@ export function SettingsAboutRouteScreen() {
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
         <AppSettingsSection />
+        <Text className="px-2 text-sm leading-normal text-foreground-muted">
+          <T>
+            Romulus is a privacy-hardened open-source fork with product telemetry, analytics, and
+            crash reporting stripped out.
+          </T>
+        </Text>
       </ScrollView>
     </SettingsScreen>
   );
@@ -136,7 +142,6 @@ function AppSettingsSection() {
         label={gt`Open source licenses`}
         target="SettingsOpenSourceLicenses"
       />
-      <SettingsRow icon="doc.text" label={gt`Legal`} fullScreenTarget="SettingsLegal" />
       {updateCheckAvailable ? (
         <Pressable
           accessibilityLabel={gt`Version ${{ version: versionLabel }}`}
