@@ -2944,6 +2944,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.dmg = {
       // Finder caches DMG backgrounds by volume name; give each installer its own.
       title: `${resolveDesktopProductName(version)} ${version} Installer`,
+      icon: "icon.icns",
       background: `dmg/dmg-background-${updateChannel}.png`,
       window: {
         width: 640,
@@ -2967,7 +2968,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.afterPack = path.join(repoRoot, "scripts/linux-after-pack.ts");
     buildConfig.linux = {
       target: target === "AppImage" ? [target, "deb"] : [target],
-      executableName: "t3code",
+      executableName: "romulus",
       icon: "icons",
       category: "Development",
       synopsis: "Zero-telemetry desktop GUI for coding agents",
@@ -3019,6 +3020,10 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.npmRebuild = false;
     buildConfig.nsis = {
       artifactName: "Romulus-Setup-${version}-${arch}.${ext}",
+      installerIcon: "icon.ico",
+      uninstallerIcon: "icon.ico",
+      installerHeaderIcon: "icon.ico",
+      shortcutName: resolveDesktopProductName(version),
       differentialPackage: true,
       include: "apps/desktop/resources/installer.nsh",
     };
@@ -3973,7 +3978,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
   const stagePackageJson: StagePackageJson = {
-    name: "t3code",
+    name: "romulus",
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,

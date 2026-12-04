@@ -33,7 +33,7 @@ jobs:
     env:
       NODE_OPTIONS: --max-old-space-size=6144
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: ./.github/actions/setup-ci-deps
       - name: Install Linux packaging system dependencies
@@ -56,7 +56,7 @@ jobs:
             --verbose
           ls -la release-out
       - name: Upload ${{ inputs.label }} artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: romulus-${{ inputs.label }}
           path: |
