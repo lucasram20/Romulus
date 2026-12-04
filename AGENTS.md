@@ -1,157 +1,152 @@
-# Romulus
+# Romulus (`dev-nightly` — Milestone 2)
 
-Romulus is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
+Romulus is a privacy-first, zero-telemetry open-source GUI and control plane for coding agents (Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and ACP agents including Mistral Vibe).
 
-You can think of Romulus as an open source "bring-your-own-subscription" alternative to apps like Claude Desktop, Codex App, Cursor Glass and Conductor.
+On the **`dev-nightly`** branch (Milestone 2), Romulus rewrites the desktop shell and backend into **Tauri v2 + pure Rust** (`crates/*`, `apps/desktop-tauri`) and ports the web frontend shell to **Astro + React** (`apps/web-astro`), while keeping **Android and iOS mobile (`apps/mobile`) unchanged on React Native / Expo + Kotlin / Swift** and 100% wire-compatible.
 
-## What makes Romulus special?
+Read the full Milestone 2 architecture and phased execution plan before starting work:
+[docs/specs/2026-12-04-romulus-milestone2-design.md](docs/specs/2026-12-04-romulus-milestone2-design.md).
 
-We have over 500,000 users who love Romulus. It's important we maintain the things they love as we continue to iterate on the product. Here's a brief list of the things we can never compromise on.
+---
 
-### 1. Open at the core
+## Core Principles
 
-Romulus is truly open. We share our roadmap, we share how we think about things, and of course we share all our code. A large number of our users run forks (our MIT license covers source code only, not Romulus's trademarks or branding; see [TRADEMARK.md](TRADEMARK.md)). We work in the open, and should strive to stay that way.
+1. **Zero telemetry & privacy first.** All outbound analytics, PostHog keys, Axiom trace exporters, `expo-observe`, remote agent feedback, and upstream phone-home URLs are permanently stripped. Local diagnostics (`server.trace.ndjson`, redacted local process monitor) stay strictly local. `pnpm run audit:privacy` must pass on every change.
+2. **Performance without compromise.** Milestone 2 targets `< 90 MB` idle RSS (excluding OS WebView baseline), `< 40 MB` desktop installers, `< 1.0 s` cold startup, and **zero bundled Node.js runtime** on desktop or in the native `rom` CLI. Avoid sending excess data over WebSockets, continuously repainting CSS animations, or heavy list re-renders.
+3. **Remote ready.** Single-origin HTTP/WebSocket (`rom-server`) works locally, over LAN, Tailscale, SSH tunnels, and relays. Keep `packages/contracts` (`WsRpcGroup` using `RpcSerialization.layerJson` over `/ws` + `EnvironmentHttpApi`) wire-compatible across Desktop, Web, and Mobile.
+4. **Simple, minimal systems.** Do not preserve complexity just because it already exists, and do not introduce speculative machinery. Understand the real constraint, honor the developer's intent, and build the smallest model that makes the correct behavior unsurprising.
+5. **Desktop-only Rust/Tauri rewrite; Mobile stays unchanged.** Tauri v2 + Rust targets **Windows, macOS, and Linux desktop** (+ standalone `rom` CLI/server & Astro web frontend) **only**. Do **not** port `apps/mobile` to Tauri Mobile or alter its React Native / Expo + Kotlin / Swift stack.
 
-### 2. Performance without compromise
+---
 
-Lots of apps have gotten bogged down with bad tech decisions and "slop". We have not, and we're proud of the performance of Romulus. We regularly audit for performance regressions, often caused by sending too much data over websockets, css animations causing gpu spikes, lists being hard to render, and more. Make sure all changes are considerate of performance impact.
+## Branching & Git Discipline
 
-### 3. Remote ready
+- **Always work on `dev-nightly` (or git worktrees branched from `dev-nightly`).**
+- **Never commit to `main`**, never force-push `main`, and never push to `upstream` (`remote.upstream.pushurl = no_push`).
+- **Never push `v*` release tags from `dev-nightly`** (those trigger stable `main` releases). Nightly builds use `nightly` prereleases or workflow artifacts only.
+- **Never open a PR** unless the user explicitly asks you to.
+- For markdown/docs-only commits, append `[skip ci]` to the commit subject so CI does not re-trigger unnecessarily.
+- Conventional commit titles in plain language, e.g. `feat(rom-protocol): implement Effect-RPC JSON frame codec`.
 
-The architecture of Romulus's websocket layer (`rom`) enables a lot of awesome remote features. These have become core to the product. Whether users are connecting directly over their local network, using Tailscale, or leaning in fully with T3 Connect (our tunnel solution, also in this repo), we need to make sure new features are properly supported.
-
-### 4. Multi-surface
-
-Romulus has 3 key app surfaces: **web**, **desktop**, and **mobile**.
-
-**Web** is kind of two surfaces, as we have the public facing "app.t3.codes" as well as locally hosting the web app through the `rom` command. Both need to be supported by all new features where reasonable.
-
-**Desktop** is the main surface most users install first. It's a full Electron app that bundles the server runner as well. The desktop app can also be used as the host server, allowing remote connections from app.t3.codes or the mobile app.
-
-**Mobile** is a React Native app for both iOS and Android, available on the App Store and Google Play. The mobile app allows for connecting to any Romulus server to control work remotely.
-
-## A note from Theo
-
-I like ambitious ideas, simple systems, and software that feels obvious. Do not preserve complexity just because it already exists. Do not introduce machinery because it looks architecturally impressive. Understand the real constraint, then fight for the smallest model that makes the correct behavior unsurprising.
-
-Channel both "measure twice, cut once" and "yagni". Fight scope creep. Try to honor the dev's intent in both a minimal and realistic fashion.
-
-The rest of this document is meant to help you navigate the codebase and make changes effectively. Think of these instructions less as "hard rules", more as "good defaults". The developer's preferences should be able to override anything here.
-
-Of note: Most Romulus contributions will come from Romulus itself, often controlled remotely. This means you should be careful about accessing data, killing dev servers, and other things that may damage the Romulus instance that the contributor is using.
+---
 
 ## Terminology
 
-- **you** = the agent reading this file. **we / us / maintainers** = Theo, Julius, and the people building Romulus. **user** = person driving coding agents in Romulus. **agent** = coding agent running inside Romulus.
+- **you** = the agent reading this file (including delegated subagents such as Mistral Vibe).
+- **user** = person driving coding agents in Romulus.
+- **agent** = coding agent running inside Romulus.
 - Domain terms (environment, project, thread, turn, provider, checkpoint, etc.): [00_glossary.md](docs/internals/00_glossary.md).
 
-## The three ways to hurt yourself
+---
 
-1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
-2. **Writing to the live install.** `~/.rom/userdata` is the developer's real Romulus database, in use while you work. Reading or copying from it is fine. Never start a server against it, never open it read-write, never clean it up.
-3. **Baking in origins.** Never set `VITE_HTTP_URL` or `VITE_WS_URL` for dev. Dev is single-origin and Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known`. Setting them bakes localhost into the bundle and silently breaks every remote browser.
+## The Three Ways to Hurt Yourself
 
-## Hit every surface
+1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or kill a PID matched by a broad name, path, or worktree string. Your own agent process may share this workspace path, and multiple dev servers may be running. Kill only a PID you captured at spawn, or after verifying the exact owning process/cwd.
+2. **Writing to the live install.** `~/.rom/userdata` (and legacy `~/.t3/userdata`) holds the developer's live Romulus database (`statev2.sqlite`). Reading or copying a fixture out of it is fine; never start a server against it, never open it read-write, and never clean it up.
+3. **Baking in origins.** Never set `VITE_HTTP_URL` or `VITE_WS_URL` in dev or production bundles. Serving must remain single-origin so LAN, Tailscale, and remote browsers never break.
 
-The most common defect in this repo is a change that works on the path you tested and is missing everywhere else. Before calling frontend work done, walk this list and say which entries applied:
+---
 
-- **Entry points.** Chat view, Settings, command palette, and keybindings. Fixing one is not fixing the feature.
-- **Clients.** Web, desktop (Electron shell/IPC), and mobile (React Native). Shared logic lives in `packages/client-runtime`.
-- **Providers.** Every provider adapter needs a decision, even if the decision is "not supported here".
-- **Agents.** Capabilities a user triggers should be service methods reachable by MCP tools and scheduled tasks, not inline handler code.
-- **Contracts.** Wire changes go in `packages/contracts` so server, web, mobile, and desktop follow.
-- **Reverse states.** Every way in needs a way out and a way to see it (snooze/unsnooze, close/reopen). A one-way door is a bug.
-- **Connection modes.** Local, remote/relay, and tunnel; multi-device and multi-environment.
-- **Languages.** Translate user-facing copy in `apps/{web,mobile}/src/i18n/translations` (`vp run i18n:generate` / `vp run i18n:check`) and `apps/marketing/src/i18n`. See [14_i18n.md](docs/internals/14_i18n.md).
-- **Docs.** Check whether the change makes existing guidance inaccurate. Follow [Documentation](#documentation).
+## Hit Every Surface
 
-## Dev servers and test data
+Before calling a change done, check every surface that applies:
 
-See [00_development.md](docs/operations/00_development.md) for setup, ports, seeding (`vp run migrate-dev-db`), and [reusable dev auth](docs/operations/00_development.md#reusable-dev-credential). Agent-specific rules:
+- **Entry points.** Chat view, Settings, command palette, and keybindings.
+- **Clients.** Desktop (**Tauri v2** via `window.desktopBridge`), Web (**Astro + React**), and Mobile (**React Native / Expo** wire compatibility). Shared client state lives in `packages/client-runtime`.
+- **Providers.** Every provider adapter needs an explicit decision (ACP v1/v2 including Mistral Vibe, Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, Kiro, Pi, Muse, fx, `Replay (dev)`).
+- **Agents & MCP.** User-triggerable capabilities should be backend service methods reachable via `crates/rom-mcp` tools (`delegate_task`, threads, worktrees, scheduled tasks, etc.), not inline UI handlers.
+- **Contracts & Wire Parity.** Any wire change goes in `packages/contracts` **and** `crates/rom-protocol` with golden JSON roundtrip tests so Rust server, Astro web, Tauri desktop, and React Native mobile stay in lockstep.
+- **Database Compatibility.** `crates/rom-storage` must stay read/write compatible with Milestone 1 `statev2.sqlite` (159-migration schema). Never make destructive schema changes that break in-place upgrades.
+- **Reverse states.** Every way in needs a way out and a way to inspect it (snooze/unsnooze, close/reopen, install/remove).
+- **Connection modes.** Local, LAN, Tailscale, SSH tunnel, peer links, and multi-environment.
+- **Languages.** Update user-facing copy and verify catalogs (`vp run -r i18n:check`). See [14_i18n.md](docs/internals/14_i18n.md).
 
-- **Worktree setup:** Wait while `.t3/setup-running` names a live PID; do not run `vp i` concurrently. If no `.t3/setup-*` marker exists, run `vp i` yourself.
-- **Process lifecycle:** Start dev servers, Metro, and builds from your own shell so they exit with your session—never detach with `systemd-run`, `nohup`, `setsid`, or `tmux` unless asked. Stop background tasks with your harness's own stop (`vp` does not forward SIGTERM to child Vite/server processes).
-- **Sharing (`vp run dev --share`):** Wait for `pairingUrl:` and hand the full URL to the user. Never wire `tailscale serve` by hand, open the URL yourself, or consume the user's one-time pairing link. Mint another with `node apps/server/src/bin.ts pair` if needed.
-- **Test data:** Always copy in (never symlink) and refresh `statev2.sqlite`, not `state.sqlite`. Bring `secrets` / `settings.json` only if the flow under test needs them.
-- **Extra checkouts:** Put `git worktree add` next to this worktree, not in `/tmp`, and remove it when done.
+---
+
+## Subagents & Worktree Hygiene
+
+- When coordinating parallel work in Romulus (e.g., via `delegate_task` with Mistral Vibe subagents), give each parallel worker `isolation: "worktree"` and disjoint crate/directory ownership.
+- Delegated subagents receive **no parent conversation history**: every delegated task brief must include the relevant spec sections, owned files/crates, forbidden paths, interface contracts, and exact verification commands.
+- Never poll running subagents in a loop; wait for completion wakeups, verify diffs and test output, and pass the Phase Exit Gate before merging into `dev-nightly`.
+- Place extra `git worktree add` checkouts next to this repo (not in `/tmp`) and remove them when merged.
+- Keep dev servers and build processes attached to your own shell (never detach via `nohup`/`setsid`/`tmux` unless asked).
+
+---
 
 ## Verifying
 
-- Before you push, run `vp run check:changed`. **Do not run repo-wide checks** (`vp check`, `vp run -r test`, `vp run -r typecheck`) unless asked—CI owns the full suite.
-- Iterate with `vp test run <files>` (add `-t "<name>"` for large files) and `vp run typecheck` (`effect-tsgo tsrs --noEmit`). Run `node -e` snippets from the owning package (`effect` does not resolve from repo root).
-- Follow [15_testing.md](docs/internals/15_testing.md) for what to test, bug-fix proof, draining async work (no sleeps/polling), web browser tests (`await using screen = await render(...)`), and real-app [Scenarios](docs/internals/15_testing.md#scenarios) (`vp run scenarios:prove`).
-- Give user-visible frontend changes one integrated pass in a real client: `test-rom-app` for web, `test-rom-mobile` for mobile (primary agent only; subagents do not launch dev servers). Inspect the rendered result and walk the flow as a user using the feature—checking layout, visual hierarchy, and ergonomics—and fix anything rough until you are satisfied before handing back. Use the free `Replay (dev)` provider unless the change depends on a real provider (then pick its cheapest model, e.g. Haiku or Luna). On mobile, run `vp run mobile:install <ios|android> [device-id]` before Metro rather than rebuilding from scratch.
+Always run verification commands and confirm real output before claiming success:
 
-## Evals
+- **Privacy guardrail (required on every phase/push):** `pnpm run audit:privacy` (must scan `apps/`, `packages/`, `native/`, `crates/` including `.rs`, `.toml`, `.astro`, `.ts`, `.tsx`).
+- **Rust workspace:**
+  - `cargo fmt --all -- --check`
+  - `cargo clippy --workspace --all-targets -- -D warnings`
+  - `cargo test --workspace` (or targeted `cargo test -p <crate>`)
+- **Frontend / TypeScript workspace:**
+  - `vp test run <files>` (add `-t "<name>"` for large files)
+  - `vp run typecheck`
+  - `pnpm --filter @t3tools/web-astro build` (once `apps/web-astro` is scaffolded)
+  - `vp run -r i18n:check` when UI copy changes
+- **Avoid unnecessary repo-wide full suites** during fast iteration; run targeted crate/file tests locally and verify full phase gates before pushing to `origin/dev-nightly`.
+- Give user-visible frontend changes an integrated pass in a real client (use `Replay (dev)` unless testing a real provider such as Mistral Vibe ACP).
 
-`evals/` checks how real models behave with Romulus's model-facing text: agent instructions, MCP tool descriptions and schemas, and generated titles. Before changing that text, read [evals/README.md](evals/README.md) and run the evals it names. When fixing a model behavior bug, add a case that fails before the fix.
+---
 
-## Pull requests
+## Where Code Lives (`dev-nightly`)
 
-- Never make a PR unless the developer explicitly asks you to do so.
-- `origin` is not always GitHub. Check `git remote get-url origin` before your first forge command and use that forge's CLI and skill. See [Forge mirror](docs/operations/00_development.md#forge-mirror-optional).
-- Conventional commit titles, plain language: `fix(web): new threads no longer spike CPU`.
-- Body: the problem in a sentence or two, then how you fixed it. End with the model and harness that did the work.
-- UI changes need before/after images; motion or timing needs a short video. Upload PR evidence to GitHub—never commit PR-only screenshots or assets.
-- One request is one PR. Split only when asked. Outside contributions follow [CONTRIBUTING.md](CONTRIBUTING.md#one-problem).
-- When babysitting: call `watch_pull_request` and end your turn. Do not poll or sleep. Verify each bot finding against the source, fix real ones, dismiss false positives with a written reason. Stay quiet when nothing is new; stop when bots are green on the latest commit.
+### Target Milestone 2 Architecture
 
-## Documentation
+- `crates/rom-protocol` — Effect-RPC JSON wire framing, 268 `WsRpcGroup` schemas, `EnvironmentHttpApi` DTOs, auth scopes, golden fixtures.
+- `crates/rom-storage` — `rusqlite` WAL database engine compatible with `statev2.sqlite` (159 migrations).
+- `crates/rom-orchestrator` — Pure deterministic `Orchestrator` → atomic `EventSink` → per-thread `EffectWorker`.
+- `crates/rom-providers` — `ProviderAdapter` trait, native ACP v1/v2 (Mistral Vibe + Registry), Claude/Codex/Cursor/etc. drivers, offline `model-manifest.json`.
+- `crates/rom-mcp` — Built-in MCP Streamable HTTP + stdio bridge exposing Romulus toolkits (`delegate_task`, threads, worktrees, preview, device, secrets).
+- `crates/rom-vcs` — Async Git, worktrees, `rom.json` (`t3.json` fallback), hidden-ref checkpoints, diffs, forge/issue HTTP clients (`reqwest` rustls).
+- `crates/rom-terminal` — Cross-platform PTY (`portable-pty`) + scrollback ring buffer.
+- `crates/rom-runtime` — Auth/pairing, keyring, peer links, SSH/Tailscale, cron/workflows, CSP-sandboxed assets, in-process Resource Monitor with CLI redaction, local NDJSON traces, device/speech bridges.
+- `crates/rom-server` — `axum` + `tokio-tungstenite` HTTP/WS server (embedded in-process in Tauri or standalone).
+- `crates/rom-cli` — Standalone native `rom` / `romulus` CLI (`clap`).
+- `apps/desktop-tauri` (`crates/rom-desktop`) — Tauri v2 desktop shell for Windows, macOS, and Linux.
+- `apps/web-astro` — Astro (`output: 'static'`) + `@astrojs/react` + Tailwind v4 frontend reusing React 19 UI components via `tauriDesktopBridge.ts`.
 
-Most code changes do not need an internal documentation change. Agents can read the code.
+### Shared & Preserved Packages
 
-- `docs/internals/` is for architectural decisions and their reasons, constraints that span components, and implementation traps that are hard to discover from the source. Before adding a paragraph, ask what a maintainer would get wrong without it. If reading the relevant code answers the question, leave it out.
-- Do not document every feature, enumerate fields, methods, constants, timeouts, or migration numbers, narrate control flow, maintain file catalogs, or append PR summaries. Anything that can drift will drift; types, tests, and code already record the implementation. The glossary defines shared vocabulary; it is not a feature index.
-- A local reason the code can't show goes in a short nearby code comment. Use an internal doc when the reasoning crosses boundaries or needs context the code cannot carry well. Link to the relevant source instead of copying it.
-- When a documented decision or constraint changes, rewrite or remove the affected text. Do not append another account of the new behavior. A new internal page needs a distinct, durable reason to exist.
-- `docs/user/` helps users accomplish tasks in the shipped product's voice, without implementation details or contributor tooling. Focus on what a feature does, how to start, and anything unintuitive—not descriptions of buttons, layouts, or UI tweaks.
-- `docs/operations/` holds maintainer setup, release, and debugging runbooks. Keep end-user server instructions in `docs/user/`.
+- `packages/contracts` — Canonical Effect/Schema wire contracts (`WsRpcGroup`, `DesktopBridge`, `EnvironmentHttpApi`).
+- `packages/client-runtime` — Connection and domain state shared by web, desktop, and mobile.
+- `packages/shared` — Shared runtime utilities (subpath exports, no barrel).
+- `apps/mobile` — React Native / Expo + Kotlin / Swift app for Android & iOS (**tech stack stays unchanged**).
+- `native/` — Existing Rust/C/Swift native helpers (`resource-monitor`, `hyprland-snap-shot`, `kde-snap-shot`, `browser-secret`, `apple-speech`, `libghostty-vt`).
+- `apps/desktop`, `apps/server`, `apps/web` — Milestone 1 Electron/Node/Vite baseline; retained on `dev-nightly` as reference until Phase 5 parity cutover.
 
-## Plans and work artifacts
+### Internal Docs by Area
 
-- Do not commit implementation plans, research notes, or agent scratch files (keep temporary material outside the worktree).
-- Track active maintainer work in its GitHub issue or project item; external proposals belong in Ideas discussions. A merged PR is the implementation record.
+Read the matching doc before changing code in that area:
 
-## Where code lives
+| Area                                         | Read first                                                                                                                   |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Milestone 2 Rust/Tauri/Astro spec            | [2026-12-04-romulus-milestone2-design.md](docs/specs/2026-12-04-romulus-milestone2-design.md)                                |
+| Architecture & orchestration invariants      | [00_glossary.md](docs/internals/00_glossary.md), [01_architecture.md](docs/internals/01_architecture.md)                     |
+| Providers & ACP                              | [03_providers.md](docs/internals/03_providers.md)                                                                            |
+| Auth, MCP, guest links, assets, security     | [04_environment-auth.md](docs/internals/04_environment-auth.md), [SECURITY.md](SECURITY.md)                                  |
+| Remote routes, peer links, previews          | [05_remote.md](docs/internals/05_remote.md)                                                                                  |
+| Rom Connect & relay                          | [06_rom-connect.md](docs/internals/06_rom-connect.md)                                                                        |
+| Updates & crash recovery                     | [07_server-updates.md](docs/internals/07_server-updates.md)                                                                  |
+| Privacy & local observability                | [08_product-analytics.md](docs/internals/08_product-analytics.md)                                                            |
+| Client connection & sync runtime             | [09_connection-runtime.md](docs/internals/09_connection-runtime.md)                                                          |
+| Web UI primitives, styles & React Compiler   | [10_web-ui.md](docs/internals/10_web-ui.md)                                                                                  |
+| Mobile layout & navigation (unchanged stack) | [11_mobile-layout.md](docs/internals/11_mobile-layout.md), [12_mobile-navigation.md](docs/internals/12_mobile-navigation.md) |
+| Translations & UI copy                       | [14_i18n.md](docs/internals/14_i18n.md)                                                                                      |
+| Writing & reviewing tests                    | [15_testing.md](docs/internals/15_testing.md)                                                                                |
+| Wire budgets & performance regressions       | [16_performance-regressions.md](docs/internals/16_performance-regressions.md)                                                |
 
-- `apps/server` - WebSocket, event-sourced orchestration (`Orchestrator` → `EventSink` → `EffectWorker`), providers, checkpointing. Read [02_effect-services.md](docs/internals/02_effect-services.md) and `.repos/effect/LLMS.md`.
-- `apps/web` - React/Vite UI. `apps/desktop` wraps it; `apps/mobile` is React Native; `apps/marketing` is the site.
-- `packages/contracts` - Effect/Schema wire contracts plus small derived helpers. No heavy runtime logic.
-- `packages/shared` - shared runtime utils, subpath exports, no barrel.
-- `packages/client-runtime` - client connection and domain state shared by web and mobile.
-- `.repos/` - vendored read-only references. Never edit or import from them (`vpr sync:repos` updates them; if sparse-checked-out, read via `git show origin/main:.repos/<path>`).
-
-### Internal docs by area
-
-Read the matching doc before changing code in that area; code review enforces them.
-
-| Area                                       | Read first                                                                                                                                                                                        |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Architecture & orchestration               | [00_glossary.md](docs/internals/00_glossary.md), [01_architecture.md](docs/internals/01_architecture.md)                                                                                          |
-| Server Effect services & errors            | [02_effect-services.md](docs/internals/02_effect-services.md)                                                                                                                                     |
-| Providers & ACP                            | [03_providers.md](docs/internals/03_providers.md)                                                                                                                                                 |
-| Auth, MCP, guest links, assets, security   | [04_environment-auth.md](docs/internals/04_environment-auth.md), [SECURITY.md](SECURITY.md)                                                                                                       |
-| Remote routes, peer links, previews        | [05_remote.md](docs/internals/05_remote.md)                                                                                                                                                       |
-| T3 Connect & relay                         | [06_rom-connect.md](docs/internals/06_rom-connect.md)                                                                                                                                             |
-| Server updates & crash recovery            | [07_server-updates.md](docs/internals/07_server-updates.md)                                                                                                                                       |
-| Telemetry & analytics                      | [08_product-analytics.md](docs/internals/08_product-analytics.md)                                                                                                                                 |
-| Client connection & sync runtime           | [09_connection-runtime.md](docs/internals/09_connection-runtime.md)                                                                                                                               |
-| Web UI primitives, styles & React Compiler | [10_web-ui.md](docs/internals/10_web-ui.md)                                                                                                                                                       |
-| Mobile layout, navigation & dev lifecycle  | [11_mobile-layout.md](docs/internals/11_mobile-layout.md), [12_mobile-navigation.md](docs/internals/12_mobile-navigation.md), [13_mobile-development.md](docs/internals/13_mobile-development.md) |
-| Translations & UI copy                     | [14_i18n.md](docs/internals/14_i18n.md)                                                                                                                                                           |
-| Writing & reviewing tests                  | [15_testing.md](docs/internals/15_testing.md)                                                                                                                                                     |
-| Wire budgets, server metrics & perf        | [16_performance-regressions.md](docs/internals/16_performance-regressions.md)                                                                                                                     |
-| Repo & package scripts                     | [17_scripts.md](docs/internals/17_scripts.md)                                                                                                                                                     |
+---
 
 ## Taste
 
-- Complexity belongs at the adapter boundary. Orchestration stays pure, UI stays dumb.
-- Client mutations use `createEnvironmentRpcCommand`, declare protected methods in `CLIENT_GUARDED_RPC_SCOPES`, and gate UI with `permissionAtom` (server stays authoritative). Keep raw RPC clients inside `rpc/`.
-- Server features are Effect services using `Effect.fn("Service.operation")` with thin transport handlers; see [02_effect-services.md](docs/internals/02_effect-services.md).
-- `apps/web/src/components/ui` exports own their look (`shadcn/no-restyle` enforces this); see [10_web-ui.md](docs/internals/10_web-ui.md).
-- Inferred types over annotations. `any` is the enemy.
-- Default to no comment. Write one only for a constraint, external quirk, or invariant the code can't show (1–4 lines max; `t3code/no-low-value-comments` enforces this).
-- React effects are only for synchronizing with external systems. Derive in render and act in handlers; any remaining effect states its reason via `// oxlint-disable-next-line t3code/no-unreasoned-state-sync -- <why>`.
-- No continuously repainting animations; they peg the GPU on high-refresh displays.
-- Security matters, but do not over-index on dev-mode or maintainer-only features. Read [SECURITY.md](SECURITY.md) before auditing or triaging reports.
-- If a rule here fights the task in front of you, say so loudly and get a human sign-off before breaking it.
+- **Pure core, isolated adapters.** Never put external I/O inside `rom-orchestrator` command decisions or inside SQLite transactions.
+- **Rust discipline.** Use `edition = "2024"`, typed errors (`thiserror`), `rustls` over OpenSSL, structured `tracing`, and zero `.unwrap()`/`.expect()` on external or wire inputs. Keep `cargo clippy --workspace -- -D warnings` clean.
+- **Tauri security.** Declare minimal permissions in `src-tauri/capabilities/`; never expose unrestricted shell execution to the WebView; keep `rom-server` authoritative for `CLIENT_GUARDED_RPC_SCOPES`.
+- **Frontend discipline.** `components/ui` exports own their look (`shadcn/no-restyle`); prefer inferred types over annotations (`any` is the enemy); no continuously repainting CSS animations; React effects only synchronize with external systems (state why with `// oxlint-disable-next-line t3code/no-unreasoned-state-sync -- <why>`).
+- **Comments.** Default to no comment; write one only for a non-obvious constraint, external quirk, or invariant (1–4 lines max).
+- **Licensing & branding.** Preserve MIT `LICENSE` verbatim, keep `"Rom"` wordmark, `rom` CLI, `com.lucasram20.romulus`, and `assets/logos/romulus-mark.png`.
+- If a rule here conflicts with the task in front of you, call it out clearly and get user sign-off before breaking it.

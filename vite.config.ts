@@ -189,6 +189,8 @@ export default defineConfig({
     ignorePatterns: [
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
       ".macroscope/ignore.md",
+      // Git symlink (mode 120000) to AGENTS.md; formatting appends a newline on Windows.
+      "CLAUDE.md",
       ".alchemy",
       "dist",
       "dist-electron",
