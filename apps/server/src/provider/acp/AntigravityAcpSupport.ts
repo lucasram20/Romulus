@@ -33,7 +33,7 @@ import {
 } from "@t3tools/provider-acp/server/clientPolicy";
 import type { AcpSessionModeState } from "@t3tools/provider-acp/server/runtimeModel";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
-import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
+import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/romMcpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
 import { TOOL_CALL, TOOL_SEARCH } from "../../mcp/McpToolExposure.ts";
 import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
@@ -86,7 +86,7 @@ export const antigravitySteersWithPrompt = (
   return parsed !== undefined && compareVersions(parsed, PROMPT_STEERING_RELEASE) >= 0;
 };
 
-/** Whether a runtime that reported its version serves T3 Code, not only allowlisted editors. */
+/** Whether a runtime that reported its version serves Romulus, not only allowlisted editors. */
 export const antigravityServesT3Code = (version: string) => {
   const parsed = parseAntigravityVersion(version);
   return parsed === undefined || compareVersions(parsed, OPEN_MODEL_ACCESS_RELEASE) >= 0;
@@ -128,7 +128,7 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
       cancelBehavior: "wait-for-prompt",
       // agy 1.5.22 advertises no mcpCapabilities but accepts the user's HTTP MCP servers.
       acceptsUnadvertisedHttpMcp: true,
-      clientInfo: { name: "t3-code", title: "T3 Code", version: packageJson.version },
+      clientInfo: { name: "t3-code", title: "Romulus", version: packageJson.version },
       sessionMeta: (initializeResult) =>
         antigravitySessionMeta(initializeResult, input.sessionSystemPromptAppend),
       clientCapabilities: {
