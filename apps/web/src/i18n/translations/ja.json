@@ -830,58 +830,6 @@
       }
     ]
   ],
-  "ea21c65daf87e2cb": "このビューの名前を入力してください。",
-  "e904762129dd1de6": [
-    [
-      "max"
-    ],
-    " 文字以内で入力してください。"
-  ],
-  "171d2bd28d10fcc1": "この名前のビューはすでに存在します。",
-  "e72bf3694ce42fdd": "等しい",
-  "128f0ff976464016": "等しくない",
-  "5b87f053a6eade85": "いずれかに一致",
-  "6423fe9168b2edb6": "で始まる",
-  "05c1655392b7b6f4": "存在する",
-  "6c14f01f5493a9d3": [
-    "フィルターは最大 ",
-    [
-      "max"
-    ],
-    " 個までです。"
-  ],
-  "bfb70041503745f6": [
-    "フィルター ",
-    [
-      "number"
-    ],
-    " には body、headers、query 配下のパスが必要です。"
-  ],
-  "997200b2ed842ff1": [
-    "フィルター ",
-    [
-      "number"
-    ],
-    " には body、headers、query 配下のパスと、少なくとも 1 つの値が必要です。"
-  ],
-  "448bc0ed8f61f0f1": [
-    "フィルター ",
-    [
-      "number"
-    ],
-    " には body、headers、query 配下のパスと値が必要です。"
-  ],
-  "56bee13ecd65205d": "安全に保存され、エージェントには表示されません",
-  "8e204ff0a93b163a": "チャットには表示せず、このエージェントのコマンドが 24 時間読み取れる非公開ファイルに保存します",
-  "a378af4be3c2c500": "チャットには表示せず、このエージェントのコマンドが 24 時間読み取れる非公開ファイルに保存します",
-  "a5d0450a81e31cfa": "シークレットを貼り付け",
-  "5b9acf8a434c232e": "安全に保存し、非公開にしました",
-  "383ec0d25615ca90": [
-    [
-      "example"
-    ],
-    " のような 1Password の参照を使用してください。"
-  ],
   "449bdf8b5897d197": [
     [
       "count",
@@ -3778,6 +3726,58 @@
         ]
       }
     ]
+  ],
+  "ea21c65daf87e2cb": "このビューの名前を入力してください。",
+  "e904762129dd1de6": [
+    [
+      "max"
+    ],
+    " 文字以内で入力してください。"
+  ],
+  "171d2bd28d10fcc1": "この名前のビューはすでに存在します。",
+  "e72bf3694ce42fdd": "等しい",
+  "128f0ff976464016": "等しくない",
+  "5b87f053a6eade85": "いずれかに一致",
+  "6423fe9168b2edb6": "で始まる",
+  "05c1655392b7b6f4": "存在する",
+  "6c14f01f5493a9d3": [
+    "フィルターは最大 ",
+    [
+      "max"
+    ],
+    " 個までです。"
+  ],
+  "bfb70041503745f6": [
+    "フィルター ",
+    [
+      "number"
+    ],
+    " には body、headers、query 配下のパスが必要です。"
+  ],
+  "997200b2ed842ff1": [
+    "フィルター ",
+    [
+      "number"
+    ],
+    " には body、headers、query 配下のパスと、少なくとも 1 つの値が必要です。"
+  ],
+  "448bc0ed8f61f0f1": [
+    "フィルター ",
+    [
+      "number"
+    ],
+    " には body、headers、query 配下のパスと値が必要です。"
+  ],
+  "56bee13ecd65205d": "安全に保存され、エージェントには表示されません",
+  "8e204ff0a93b163a": "チャットには表示せず、このエージェントのコマンドが 24 時間読み取れる非公開ファイルに保存します",
+  "a378af4be3c2c500": "チャットには表示せず、このエージェントのコマンドが 24 時間読み取れる非公開ファイルに保存します",
+  "a5d0450a81e31cfa": "シークレットを貼り付け",
+  "5b9acf8a434c232e": "安全に保存し、非公開にしました",
+  "383ec0d25615ca90": [
+    [
+      "example"
+    ],
+    " のような 1Password の参照を使用してください。"
   ],
   "5887433c45d03e78": "スレッドをコピーしました",
   "f8dd92a3549f906f": "スレッドをコピーできませんでした",
@@ -8081,24 +8081,6 @@
   "0c5496d6943d29a2": "This link names a pull request Romulus cannot read.",
   "7e2a2a42f64ae9aa": "このリンクにはプロンプトがありません。",
   "301f05e07b3bf837": "This link names a repository Romulus cannot read.",
-  "f6dd82054d2c8b75": [
-    "停止すると、",
-    [
-      "environment"
-    ],
-    " が録音を OpenRouter に送信します。モデルを実行する事業者は OpenRouter が選びます。T3 はデータを保持しないよう求めていますが、OpenRouter アカウントの設定によっては安全のための保持が許可されている場合があります。"
-  ],
-  "3dddfb8a85fbfab9": [
-    "停止すると、",
-    [
-      "environment"
-    ],
-    " が録音と、プロジェクト名を含む語彙のヒントを ",
-    [
-      "provider"
-    ],
-    " に送信します。"
-  ],
   "dd12e4956281f080": "プルリクエストをリンク",
   "ed7f90b692b42cde": "プルリクエストをリンク",
   "766eecc1c2a407e8": "プルリクエストのリンクを解除",
@@ -8214,6 +8196,24 @@
   "80aef62df7099103": "HTML ページをプレビュー",
   "adc1435d48c7bf60": "HTML ページをレンダリング",
   "badd5d18a9ce67c5": "メッセージを送信",
+  "f6dd82054d2c8b75": [
+    "停止すると、",
+    [
+      "environment"
+    ],
+    " が録音を OpenRouter に送信します。モデルを実行する事業者は OpenRouter が選びます。T3 はデータを保持しないよう求めていますが、OpenRouter アカウントの設定によっては安全のための保持が許可されている場合があります。"
+  ],
+  "3dddfb8a85fbfab9": [
+    "停止すると、",
+    [
+      "environment"
+    ],
+    " が録音と、プロジェクト名を含む語彙のヒントを ",
+    [
+      "provider"
+    ],
+    " に送信します。"
+  ],
   "0a88f7770070aeed": [
     "ターミナル ",
     [
@@ -10822,21 +10822,21 @@
   "bc8ab792af1d656f": "コンピューターで実行:",
   "0ba14e4e920cfa00": "またはデスクトップアプリをダウンロード",
   "0e79b7a6508a6286": "次に",
-  "363b9991fa23d36b": [
-    "すでに ",
+  "abb081f844fccbc7": [
+    "Skip the install if you already have ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "rom"
     },
-    " がある場合はインストールを省略できます。インストール後に",
+    ". If",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "rom"
     },
-    " が見つからない場合は、インストーラーが示すフォルダーを PATH に追加してください。"
+    " is not found after installing, add the folder the installer names to your PATH."
   ],
   "ba27e7c4e7a7e907": "キーボードショートカットのファイルを開けません",
   "36c667ef3056f8c7": "ファイルを開く際に不明なエラーが発生しました。",
@@ -11014,7 +11014,7 @@
     "」をインポートできませんでした。"
   ],
   "4cd9e3c9e76dcc21": "アクションをインポートできませんでした。",
-  "3988622e7c9694b3": "インポート",
+  "1011cbf4835897d1": "Import",
   "3245c3d5a462059a": [
     [
       "name"
@@ -12509,18 +12509,18 @@
   "f49a87f1d9610d58": "ワークツリースレッドの開始時と、そのフォルダーの復元時に実行されます",
   "98afc858aabb8604": "スレッドのワークツリーが削除されるときに実行されます",
   "7e8476e7306acabe": "このプロジェクトにワークツリーコマンドの実行を許可しますか？",
-  "eb50e9faa38ad9eb": [
+  "bdf171d8b84bd9c9": [
     {
       "i": 1,
       "v": "v"
     },
-    " は ",
+    " sets up worktree threads with its own commands from ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3.json"
+      "c": "rom.json"
     },
-    " にある独自のコマンドでワークツリースレッドを準備します。コマンドはこの環境のマシン上で、あなたの権限で、エージェントのサンドボックスの外で実行されます。コマンドの内容が変わるたびに、もう一度確認されます。"
+    ". They run on this environment's machine with your permissions, outside any agent sandbox. You are asked again whenever their text changes."
   ],
   "46807acd02a4ff72": "承認して続行",
   "720e66619feea1db": [
@@ -13486,8 +13486,8 @@
   "1b97c33e42a717f1": "下書きの環境を利用できないため、文字起こしを整形できません。",
   "1db011556ef33d67": "元の文字起こしを追加しました。",
   "6efe47ed9a984825": "文字起こしの整形に失敗しました",
-  "148bdf408bc16284": "t3 コマンドを利用できません。",
-  "1fd1fd941607f813": "t3 コマンドの状態を読み込めませんでした。",
+  "1725e5b16e4c700e": "The rom command is unavailable.",
+  "5ebf1a2c25976d54": "Failed to load the rom command state.",
   "9b0bc9933df21dd0": "デスクトップのネットワークアクセスを利用できません。",
   "cd762e21e23327b2": "デスクトップサーバーの公開状態を読み込めませんでした。",
   "fdc822182cb2f080": "公開されているデスクトップのエンドポイントを読み込めませんでした。",
@@ -19914,33 +19914,35 @@
     "を実行してください。"
   ],
   "9d9b9624c7bd95df": "その他のフォルダー",
-  "cf0f6af764c149e2": [
+  "efc398fcd5f3e445": [
+    "Added to ",
     {
       "i": 1,
       "v": "v"
     },
-    " に追加しました。",
+    ". Open a new terminal to use",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "rom"
     },
-    " を使うには新しいターミナルを開いてください。"
+    "."
   ],
-  "aa11fcec9c893353": [
+  "94b9aa219db5a4ae": [
+    "Use ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "rom"
     },
-    " をどのターミナルからでも使えるようにします。",
+    " from any terminal. Adds one line to",
     " ",
     {
       "i": 2,
       "v": "v"
     },
-    " に 1 行追加します。"
+    "."
   ],
   "f5d986fad54b4670": "PATH に追加",
   "7f5a37821edc1814": "許可済み",
@@ -23466,17 +23468,17 @@
     },
     ")"
   ],
-  "e2965944edd98775": "t3 をインストールできませんでした",
-  "53d25c6a8148e181": "t3 を削除できませんでした",
-  "c5e4d388ae5d901d": "t3 を PATH に追加できませんでした",
-  "aebb7edbae97feaa": [
-    "Another t3 at ",
+  "903986a41f491101": "Could not install rom",
+  "f8663e7d68b6805a": "Could not remove rom",
+  "c6680c213e85cb3b": "Could not add rom to PATH",
+  "a31181610ae8645c": [
+    "Another rom at ",
     [
       "path"
     ],
     " runs first in a new terminal. Remove it to use Romulus's."
   ],
-  "e44e26abe7660262": "Run Romulus's CLI as `t3` from any terminal.",
+  "76f24579b4a49a1e": "Run Romulus's CLI as `rom` from any terminal.",
   "497204e7b2dfae2d": [
     [
       "path"
@@ -23499,14 +23501,15 @@
     ],
     " にインストールしましたが、まだ PATH に含まれていません。"
   ],
-  "06d1d1d6663b2bf2": [
+  "50452b8d59724be9": [
+    "Installed at ",
     [
       "path"
     ],
-    " にインストールしましたが、まだ PATH に含まれていません。`t3` を実行するには、そのフォルダーを PATH に追加してください。"
+    ", which is not on your PATH yet. Add its folder to your PATH to run `rom`."
   ],
-  "9fcba6ab75be131d": "削除",
-  "5a7141d30e272792": "インストール",
+  "980e2d5b359d7d2f": "Remove",
+  "3c970cae4b74dc6c": "Install",
   "73076e4b1abe7154": "OpenRouter のモデル",
   "3dd684fce2f7fd48": "文字起こしモデルを検索",
   "d6a83a50104ff552": "この変更を保存できませんでした。接続を確認して、もう一度お試しください。",
@@ -26054,10 +26057,10 @@
   "1b183aaa62d2de13": "このプロジェクトのチェックアウトまたはそのワークツリーで実行するコマンドです。ショートカットも設定できます。",
   "ad1f1aefc728e522": "チェックアウトごとにアクションが異なります",
   "05cca2c86b13b183": "一覧を編集するには、上の選択を 1 つのチェックアウトに絞り込んでください。ここでアクションを追加すると、選択したすべてのチェックアウトに追加されます。",
-  "90e03ca401b2b7cc": "t3.json が無効です",
-  "29095c755b4a1320": "このチェックアウトには t3.json がありますが解析に失敗したため、宣言されたアクションとアイコンはすべて無視されます。JSON の構文とアイコンの値を確認してください。",
+  "bcfa6c774d012b57": "rom.json is invalid",
+  "18c1267ddd580faa": "A rom.json exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
   "df4cf566c6d08a4b": "スクリプトをインポート",
-  "2aaeffe4fe3d29d7": "t3.json からインポート",
+  "2e327a6bb3ce36f8": "Import from rom.json",
   "84f1752d64c3152e": "このチェックアウトで宣言されたアクションを、編集せずにそのまま追加します。",
   "3b893da0373ab50e": "アクションを追加",
   "7802c1a28d81ded4": "このプロバイダーはこの環境では利用できません。",
@@ -26084,7 +26087,7 @@
   "0f9de8001f153304": "自動 (混在)",
   "3ce0179b0a9e5c69": "利用できるプロバイダーはありません",
   "aee9e20e0eff89be": "このプロジェクトの新しいスレッドを開始する場所です。",
-  "fe36b9c792852ca1": "新しいスレッドを開始する場所です。プロジェクトとその t3.json で上書きできます。",
+  "3d60d06f96ac9f8a": "Where new threads start. Projects and their rom.json can override it.",
   "7e8a1d4610743a59": "デフォルトのワークスペースをデフォルトにリセット",
   "8a0d63098b57730b": "デフォルトのワークスペース",
   "8c7ad7f810c97e18": "利用不可",
@@ -26115,7 +26118,7 @@
   "2d16a9e7dc76fa4f": "プルリクエストのデフォルトのマージ方法",
   "6654edf7c3238f59": "前回の選択",
   "79f4de2e5f7f5a95": "このプロジェクトの新しいワークツリーで Git サブモジュールを取り込む方法です。",
-  "f57d3bd76279358a": "新しいワークツリーで Git サブモジュールを取り込む方法です。プロジェクトとその t3.json で上書きできます。",
+  "33fa751f56167c96": "How new worktrees populate git submodules. Projects and their rom.json can override it.",
   "cd0d6666e9f8a577": "ワークツリーのサブモジュールをデフォルトにリセット",
   "c6cf90f7bf8cd51f": "ワークツリーのサブモジュール",
   "2c2b437431e4cd1d": "利用できるプロバイダーはありません",
@@ -26285,14 +26288,14 @@
     ],
     " コマンドを承認"
   ],
-  "f206891e124c77b0": [
-    "このプロジェクトの ",
+  "a01b68c4a812c718": [
+    "This project's ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3.json"
+      "c": "rom.json"
     },
-    " は、独自のコマンドでワークツリースレッドを準備します。コマンドはこの環境のマシン上で、あなたの権限で、ここで承認された内容のとおりにのみ実行されます。内容が変わったコマンドは、もう一度承認が必要です。"
+    " sets up worktree threads with its own commands. They run on this environment's machine with your permissions, and only as approved here: a command whose text changes needs approval again."
   ],
   "8e73b883d41d4102": "オフ",
   "f6a91589456cca50": "承認済み",
@@ -27936,7 +27939,7 @@
   "ef28651b439c7ef2": "このデバイスに保存されています。変更するには「すべてのプロジェクト」を選択してください。",
   "4bec371d2bc40155": "選択した環境間で混在",
   "3e5dfaef8d5cc08a": "このプロジェクトで上書きされています",
-  "d8e7674da43f3186": "リポジトリの t3.json から継承",
+  "883f86f3ead060c1": "Inherited from the repository's rom.json",
   "c4477849dc0359c1": "環境から継承",
   "84fa83b8efce4497": [
     [
@@ -28590,7 +28593,7 @@
   "97da9f198299a802": "バランス パフォーマンス バッテリー節約 詳細 Git フェッチ プロバイダー ヘルス 更新 ホスト 電源 モニター アイドル ポリシー battery",
   "2daed4667c7dad3b": "デフォルト ワークスペース モード 下書き ローカル ワークツリー workspace",
   "bc2c491bd598d957": "サブモジュール",
-  "8eebb69fcd317398": "Git サブモジュール 初期化 再帰 トップレベル なし ワークツリー t3.json submodule",
+  "adddce0e4bf68be0": "git submodule init recursive top-level none worktree rom.json t3.json",
   "1e665270ce85b8a5": "リモートから開始",
   "67470327cb21eb7f": "新しいワークツリー 開始 リモート origin 最新 フェッチ済み ブランチ ローカル worktree remote",
   "00c6864b8b2efc98": "プロジェクト追加の開始場所",
@@ -28604,8 +28607,8 @@
   "d503b7b5c884e329": "生成 スレッドタイトル プロンプト カスタム スタイル 命名 名前の変更 再生成 titles",
   "4a586e2689f2d497": "情報 更新を確認 アップデート ダウンロード インストール アップグレード リリース update",
   "44d8a71d6a8af6ff": "リリース チャンネル stable latest nightly プレリリース channel",
-  "57e546f4a6e5972e": "t3 コマンド",
-  "53950e7deed2d40e": "CLI ターミナル シェル パス インストール コマンドライン cli",
+  "82efa9db60cd2f9e": "rom command",
+  "7fefe99b87c5c064": "rom cli terminal shell path install command line",
   "91b2507cf21becbe": "モバイルアプリ",
   "9fd00997254ee3c0": "スマートフォン タブレット iPhone iPad iOS Android App Store Google Play QR mobile",
   "85f5f7c3376675f8": "ようこそページ",
@@ -28668,7 +28671,7 @@
   "e8e2f9a0ecbe0493": "プルリクエスト PR ガイド付き レビュー ガイド 概要 メンテナー review guide",
   "4d26c41ab19b17bb": "レビューガイドの指示",
   "2188f8c4a49df39f": "プルリクエスト PR ガイド付き レビュー ガイド 好み テイスト プロンプト カスタム review guide",
-  "461a015c5a76d153": "コマンド スクリプト セットアップ 実行 開発サーバー チェックアウト ワークツリー t3.json インポート scripts",
+  "bba0533171829fa7": "commands scripts setup run dev server checkout worktree rom.json t3.json import",
   "fa837fdbe5649031": "追跡フォルダー マルチリポジトリ ワークスペース code-workspace 再スキャン フォルダーを追加 tracked folders multi repo",
   "56530cce23d87a06": "環境のアイコン",
   "1101a5eddb2993e3": "マシン グリフ サイドバー Mac mini Studio ノートパソコン デスクトップ サーバー クラウド VM machine",
