@@ -12,6 +12,7 @@ export function T3Wordmark(props: {
 }) {
   return (
     <Svg
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- brand name
       accessibilityLabel="Romulus"
       height={props.height}
       width={props.height}
@@ -28,5 +29,3 @@ export function T3Wordmark(props: {
     </Svg>
   );
 }
-
-export const RomulusWordmark = T3Wordmark;

@@ -29,7 +29,9 @@ jobs:
   package:
     name: Build ${{ inputs.label }}
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 50
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -39,18 +41,20 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsecret-1-dev pkg-config rpm
+          sudo apt-get install -y libsecret-1-dev pkg-config imagemagick rpm
       - name: Build Romulus desktop artifact (${{ inputs.label }})
         shell: bash
         env:
           T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
-        run: >-
-          node scripts/build-desktop-artifact.ts
-          --platform ${{ inputs.platform }}
-          --target ${{ inputs.target }}
-          --arch ${{ inputs.arch }}
-          --version ${{ inputs.version }}
-          --output-dir release-out
+        run: |
+          node scripts/build-desktop-artifact.ts \
+            --platform "${{ inputs.platform }}" \
+            --target "${{ inputs.target }}" \
+            --arch "${{ inputs.arch }}" \
+            --build-version "${{ inputs.version }}" \
+            --output-dir release-out \
+            --verbose
+          ls -la release-out
       - name: Upload ${{ inputs.label }} artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -60,6 +64,7 @@ jobs:
             release-out/*.dmg
             release-out/*.zip
             release-out/*.AppImage
+            release-out/*.deb
             release-out/*.yml
             release-out/*.blockmap
           if-no-files-found: error

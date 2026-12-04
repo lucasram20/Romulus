@@ -3,12 +3,7 @@ import type { SVGProps } from "react";
 /** Minimalist geometric silhouette of the Romulus twin-scroll column spirit mark. */
 export function T3Wordmark(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg
-      aria-label="Romulus"
-      {...props}
-      viewBox="0 0 100 100"
-      xmlns="http://www.w3.org/2000/svg"
-    >
+    <svg {...props} viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
       <path
         fillRule="evenodd"
         clipRule="evenodd"
@@ -18,5 +13,3 @@ export function T3Wordmark(props: SVGProps<SVGSVGElement>) {
     </svg>
   );
 }
-
-export const RomulusWordmark = T3Wordmark;

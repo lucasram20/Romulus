@@ -9,17 +9,6 @@ const MAX_TEXT_CHARS = 1_000;
 // Keeps one `agent.feedback` event small next to the 20 a telemetry batch holds.
 const FEEDBACK_TRACE_MAX_BYTES = 16_000;
 
-export const FEEDBACK_TRACE_ITEM_TYPES = [
-  "user_message",
-  "assistant_message",
-  "dynamic_tool",
-  "command_execution",
-  "file_change",
-  "file_search",
-  "web_search",
-  "subagent",
-] as const satisfies ReadonlyArray<OrchestrationV2TurnItem["type"]>;
-
 // Claude and Codex namespace or mark tools from other MCP servers; other harnesses name them
 // like built-ins, so there every tool that is not T3's could be one.
 const NAMES_BUILT_IN_TOOLS: ReadonlySet<string> = new Set(["claudeAgent", "codex"]);
@@ -59,7 +48,7 @@ const outcome = (item: OrchestrationV2TurnItem): NonNullable<Entry["outcome"]> =
 const bytes = (trace: FeedbackTrace) => Buffer.byteLength(JSON.stringify(trace));
 
 /** Started turns outlined for a report spanning `turns`. No more than the entry cap could fit. */
-export const feedbackTraceWindow = (turns: number) =>
+const feedbackTraceWindow = (turns: number) =>
   Math.min(Math.max(FEEDBACK_TRACE_TURNS, turns), MAX_ENTRIES);
 
 /**

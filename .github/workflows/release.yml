@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.1.14). Defaults to package.json version when blank."
+        description: "Release version (e.g. 0.1.13). Defaults to apps/desktop/package.json version when blank."
         required: false
         default: ""
       draft:
         description: "Create as a draft GitHub Release"
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: write
@@ -80,6 +80,171 @@ jobs:
       arch: x64
       version: ${{ needs.privacy-audit.outputs.version }}
 
+  build-mobile-android:
+    name: Build mobile-android (APK)
+    needs: privacy-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
+          save-pnpm-store: "false"
+      - name: Configure Gradle for CI
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.gradle"
+          printf 'org.gradle.caching=true\norg.gradle.daemon=false\n' > "$HOME/.gradle/gradle.properties"
+      - name: Prebuild Romulus Android project
+        working-directory: apps/mobile
+        env:
+          APP_VARIANT: production
+          MOBILE_VERSION_POLICY: appVersion
+          T3CODE_MOBILE_VERSION: ${{ needs.privacy-audit.outputs.version }}
+          EXPO_NO_GIT_STATUS: "1"
+          CI: "1"
+        run: vp exec expo prebuild --platform android --clean --no-install
+      - name: Assemble Romulus Android Release APK
+        working-directory: apps/mobile/android
+        env:
+          APP_VARIANT: production
+          MOBILE_VERSION_POLICY: appVersion
+          T3CODE_MOBILE_VERSION: ${{ needs.privacy-audit.outputs.version }}
+          NODE_ENV: production
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon --stacktrace
+      - name: Package signed Romulus Android APK
+        shell: bash
+        env:
+          VERSION: ${{ needs.privacy-audit.outputs.version }}
+        run: |
+          mkdir -p release-out
+          APK_SRC="$(find apps/mobile/android/app/build/outputs/apk/release -maxdepth 2 -name '*.apk' | head -n 1)"
+          if [[ -z "$APK_SRC" ]]; then
+            echo "::error::No release APK found under apps/mobile/android/app/build/outputs/apk/release"
+            exit 1
+          fi
+          OUT_APK="release-out/Romulus-${VERSION}-android-arm64.apk"
+          APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ "$APK_SRC" == *unsigned* ]] && [[ -n "$APKSIGNER" ]]; then
+            keytool -genkeypair -v \
+              -keystore "$RUNNER_TEMP/romulus-ci-release.jks" \
+              -alias romulus \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass romulus-ci-keystore -keypass romulus-ci-keystore \
+              -dname "CN=Romulus Contributors, O=Romulus, L=OpenSource, C=US"
+            "$APKSIGNER" sign \
+              --ks "$RUNNER_TEMP/romulus-ci-release.jks" \
+              --ks-key-alias romulus \
+              --ks-pass pass:romulus-ci-keystore \
+              --key-pass pass:romulus-ci-keystore \
+              --out "$OUT_APK" \
+              "$APK_SRC"
+          else
+            cp "$APK_SRC" "$OUT_APK"
+          fi
+          ls -lh "$OUT_APK"
+      - name: Upload mobile-android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: romulus-mobile-android
+          path: release-out/*.apk
+          if-no-files-found: error
+
+  build-mobile-ios:
+    name: Build mobile-ios (IPA)
+    needs: privacy-audit
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select latest available Xcode
+        shell: bash
+        run: |
+          LATEST_XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$LATEST_XCODE" ]]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          pod --version
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
+          save-pnpm-store: "false"
+      - name: Prebuild Romulus iOS project
+        working-directory: apps/mobile
+        env:
+          APP_VARIANT: production
+          MOBILE_VERSION_POLICY: appVersion
+          T3CODE_MOBILE_VERSION: ${{ needs.privacy-audit.outputs.version }}
+          T3CODE_IOS_PERSONAL_TEAM: "1"
+          T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID: com.lucasram20.romulus
+          EXPO_NO_GIT_STATUS: "1"
+          CI: "1"
+        run: vp exec expo prebuild --platform ios --clean --no-install
+      - name: Install CocoaPods dependencies
+        working-directory: apps/mobile/ios
+        run: pod install --repo-update || pod install
+      - name: Build unsigned Romulus iOS Release IPA
+        shell: bash
+        env:
+          VERSION: ${{ needs.privacy-audit.outputs.version }}
+          APP_VARIANT: production
+          MOBILE_VERSION_POLICY: appVersion
+          T3CODE_MOBILE_VERSION: ${{ needs.privacy-audit.outputs.version }}
+          T3CODE_IOS_PERSONAL_TEAM: "1"
+          T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID: com.lucasram20.romulus
+          NODE_ENV: production
+        run: |
+          cd apps/mobile/ios
+          WORKSPACE="$(find . -maxdepth 1 -name '*.xcworkspace' -print -quit)"
+          if [[ -z "$WORKSPACE" ]]; then
+            echo "::error::No .xcworkspace generated under apps/mobile/ios"
+            exit 1
+          fi
+          SCHEME="$(basename "$WORKSPACE" .xcworkspace)"
+          echo "Building iOS workspace=${WORKSPACE} scheme=${SCHEME}"
+          xcrun xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            DEVELOPMENT_TEAM="" \
+            build
+          APP_PATH="$(find "$RUNNER_TEMP/ios-derived/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -print -quit)"
+          if [[ -z "$APP_PATH" ]]; then
+            echo "::error::No .app produced under Release-iphoneos"
+            exit 1
+          fi
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p "$RUNNER_TEMP/ipa-staging/Payload" release-out
+          ditto "$APP_PATH" "$RUNNER_TEMP/ipa-staging/Payload/$(basename "$APP_PATH")"
+          (cd "$RUNNER_TEMP/ipa-staging" && zip -r -q "$GITHUB_WORKSPACE/release-out/Romulus-${VERSION}-ios-unsigned.ipa" Payload)
+          ls -lh "release-out/Romulus-${VERSION}-ios-unsigned.ipa"
+      - name: Upload mobile-ios artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: romulus-mobile-ios
+          path: release-out/*.ipa
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
     needs:
@@ -87,6 +252,8 @@ jobs:
       - build-windows-x64
       - build-macos-arm64
       - build-linux-x64
+      - build-mobile-android
+      - build-mobile-ios
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -100,7 +267,8 @@ jobs:
         run: |
           cd dist-release
           sha256sum * > SHA256SUMS
-          ls -la
+          cat SHA256SUMS
+          ls -lh
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
@@ -108,4 +276,16 @@ jobs:
           name: Romulus ${{ needs.privacy-audit.outputs.tag }}
           draft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
           generate_release_notes: true
+          body: |
+            Zero-telemetry, privacy-first open-source release builds of **Romulus** (independent MIT-licensed fork of `pingdotgg/t3code`).
+
+            ### Included Artifacts
+            - **Windows (x64):** `Romulus-Setup-${{ needs.privacy-audit.outputs.version }}-x64.exe` (NSIS installer)
+            - **macOS (Apple Silicon):** `Romulus-${{ needs.privacy-audit.outputs.version }}-arm64.dmg` & `.zip`
+            - **Linux (x64):** `Romulus-x64.AppImage` & `.deb`
+            - **Android (arm64):** `Romulus-${{ needs.privacy-audit.outputs.version }}-android-arm64.apk`
+            - **iOS (unsigned sideload IPA):** `Romulus-${{ needs.privacy-audit.outputs.version }}-ios-unsigned.ipa` (sideload with AltStore, SideStore, TrollStore, or Sideloadly)
+            - **Integrity:** `SHA256SUMS`
+
+            All builds passed the automated `audit:privacy` guardrail confirming zero outbound telemetry endpoints, PostHog keys, Axiom relay exporters, or `expo-observe` crash reporters.
           files: dist-release/*

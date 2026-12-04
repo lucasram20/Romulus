@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // @effect-diagnostics nodeBuiltinImport:off
 // @effect-diagnostics globalConsole:off
-import * as fs from "node:fs";
-import * as path from "node:path";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 
-const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+const REPO_ROOT = NodePath.resolve(import.meta.dirname, "..");
 const SCAN_DIRS = ["apps", "packages", "native"] as const;
 const SKIP_DIRS = new Set([
   "node_modules",
@@ -72,22 +72,28 @@ const RULES: ReadonlyArray<AuditRule> = [
     pattern: /raw\.githubusercontent\.com\/pingdotgg\/t3code/i,
   },
   {
+    id: "no-upstream-expo-ota",
+    description: "Banned upstream T3 Code Expo OTA updates endpoint",
+    pattern: /u\.expo\.dev\/d763fcb8-d37c-41ea-a773-b54a0ab4a454/i,
+  },
+  {
     id: "no-auth-file-in-telemetry",
     description: "Banned external provider auth file access inside telemetry/observability modules",
     pattern: /\.claude\.json|\.codex[\\/]+auth\.json/,
     fileFilter: (relPath) =>
-      /(?:^|\/)(?:telemetry|observability)\//.test(relPath) && !/\.test\.[cm]?[jt]sx?$/.test(relPath),
+      /(?:^|\/)(?:telemetry|observability)\//.test(relPath) &&
+      !/\.test\.[cm]?[jt]sx?$/.test(relPath),
   },
 ];
 
 function collectFiles(dir: string, out: Array<string>): void {
-  if (!fs.existsSync(dir)) return;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+  if (!NodeFS.existsSync(dir)) return;
+  for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
     if (SKIP_DIRS.has(entry.name)) continue;
-    const full = path.join(dir, entry.name);
+    const full = NodePath.join(dir, entry.name);
     if (entry.isDirectory()) {
       collectFiles(full, out);
-    } else if (TEXT_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+    } else if (TEXT_EXTENSIONS.has(NodePath.extname(entry.name).toLowerCase())) {
       out.push(full);
     }
   }
@@ -95,7 +101,7 @@ function collectFiles(dir: string, out: Array<string>): void {
 
 const files: Array<string> = [];
 for (const dir of SCAN_DIRS) {
-  collectFiles(path.join(REPO_ROOT, dir), files);
+  collectFiles(NodePath.join(REPO_ROOT, dir), files);
 }
 
 interface Violation {
@@ -109,10 +115,10 @@ interface Violation {
 const violations: Array<Violation> = [];
 
 for (const fullPath of files) {
-  const relPath = path.relative(REPO_ROOT, fullPath).replace(/\\/g, "/");
+  const relPath = NodePath.relative(REPO_ROOT, fullPath).replace(/\\/g, "/");
   let content: string;
   try {
-    content = fs.readFileSync(fullPath, "utf8");
+    content = NodeFS.readFileSync(fullPath, "utf8");
   } catch {
     continue;
   }

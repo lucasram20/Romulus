@@ -29,11 +29,9 @@ import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 const MODEL_MANIFEST_URL =
   "https://raw.githubusercontent.com/lucasram20/Romulus/main/apps/server/src/provider/model-manifest.json";
 
-export const ROMULUS_REMOTE_MODEL_MANIFEST_ENV = "ROMULUS_REMOTE_MODEL_MANIFEST";
+const ROMULUS_REMOTE_MODEL_MANIFEST_ENV = "ROMULUS_REMOTE_MODEL_MANIFEST";
 
-export function isRemoteModelManifestEnabled(
-  env: Readonly<Record<string, string | undefined>>,
-): boolean {
+function isRemoteModelManifestEnabled(env: Readonly<Record<string, string | undefined>>): boolean {
   const value = env[ROMULUS_REMOTE_MODEL_MANIFEST_ENV]?.trim().toLowerCase();
   return value === "true" || value === "1";
 }

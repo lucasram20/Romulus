@@ -52,6 +52,7 @@ jobs:
           packages/shared/src/cliRelease.test.ts
           apps/desktop/src/app/DesktopEnvironment.test.ts
           apps/desktop/src/app/DesktopAppIdentity.test.ts
+          apps/mobile/app.config.test.ts
           apps/mobile/src/features/observability/tracing.test.ts
           scripts/build-desktop-artifact.test.ts
 
