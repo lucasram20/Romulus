@@ -6,6 +6,69 @@
   ${StrRep}
   !define T3StrRep '${StrRep}'
   Var t3AppWasRunning
+  Var romulusExistingVersion
+  Var romulusExistingDir
+
+  !macro customInit
+    Push $0
+    Push $R0
+
+    StrCpy $romulusExistingVersion ""
+    StrCpy $romulusExistingDir ""
+
+    # Detect an existing Romulus installation in the current install context so upgrades land in-place.
+    ReadRegStr $romulusExistingDir SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${If} $romulusExistingDir == ""
+      ReadRegStr $romulusExistingDir SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" InstallLocation
+    ${EndIf}
+    ReadRegStr $romulusExistingVersion SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayVersion
+
+    ${If} $romulusExistingDir == ""
+      ReadRegStr $romulusExistingDir HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${EndIf}
+    ${If} $romulusExistingVersion == ""
+      ReadRegStr $romulusExistingVersion HKCU "${UNINSTALL_REGISTRY_KEY}" DisplayVersion
+    ${EndIf}
+
+    # Fall back to detecting an unregistered install in the target or default per-user directory.
+    ${If} $romulusExistingDir == ""
+      ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+        StrCpy $romulusExistingDir "$INSTDIR"
+      ${ElseIf} ${FileExists} "$LOCALAPPDATA\Programs\${PRODUCT_FILENAME}\${APP_EXECUTABLE_FILENAME}"
+        StrCpy $romulusExistingDir "$LOCALAPPDATA\Programs\${PRODUCT_FILENAME}"
+      ${EndIf}
+    ${EndIf}
+
+    ${If} $romulusExistingDir != ""
+    ${OrIf} $romulusExistingVersion != ""
+      # Respect an explicit /D= override; otherwise update the existing installation directory in-place.
+      !insertmacro GetDParameter $R0
+      ${If} $R0 == ""
+      ${AndIf} $romulusExistingDir != ""
+        StrCpy $INSTDIR $romulusExistingDir
+      ${EndIf}
+
+      # Keep silent and electron-updater (--updated) runs unattended; confirm interactively for manual runs.
+      ${IfNot} ${Silent}
+      ${AndIfNot} ${isUpdated}
+        ${If} $romulusExistingVersion == "${VERSION}"
+          StrCpy $0 "${PRODUCT_NAME} $romulusExistingVersion is already installed in:$\r$\n$INSTDIR$\r$\n$\r$\nReinstall or update it with ${PRODUCT_NAME} ${VERSION}? Your existing data and settings will be preserved."
+        ${ElseIf} $romulusExistingVersion != ""
+          StrCpy $0 "${PRODUCT_NAME} $romulusExistingVersion is already installed in:$\r$\n$INSTDIR$\r$\n$\r$\nUpdate it to ${PRODUCT_NAME} ${VERSION}? Your existing data and settings will be preserved."
+        ${Else}
+          StrCpy $0 "An existing ${PRODUCT_NAME} installation was detected in:$\r$\n$INSTDIR$\r$\n$\r$\nUpdate it to ${PRODUCT_NAME} ${VERSION}? Your existing data and settings will be preserved."
+        ${EndIf}
+        MessageBox MB_YESNO|MB_ICONINFORMATION "$0" /SD IDYES IDYES romulusContinueInstall
+        Pop $R0
+        Pop $0
+        !insertmacro quitSuccess
+        romulusContinueInstall:
+      ${EndIf}
+    ${EndIf}
+
+    Pop $R0
+    Pop $0
+  !macroend
 !endif
 
 !macro customAppRunningMessages
