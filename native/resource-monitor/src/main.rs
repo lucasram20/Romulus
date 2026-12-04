@@ -18,6 +18,138 @@ const INPUT_QUEUE_CAPACITY: usize = 64;
 const MAX_HISTORY_RETAINED_ENTRIES: usize = 20_000;
 const MAX_HISTORY_RETAINED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PROCESS_NAME_BYTES: usize = 1_024;
+const REDACTED_PLACEHOLDER: &str = "[REDACTED]";
+
+fn is_sensitive_flag(flag: &str) -> bool {
+    matches!(
+        flag,
+        "--token"
+            | "--api-key"
+            | "--apikey"
+            | "--password"
+            | "--passwd"
+            | "--secret"
+            | "--auth"
+            | "--bearer"
+            | "--key"
+            | "--access-token"
+            | "--refresh-token"
+            | "--client-secret"
+            | "--private-key"
+    )
+}
+
+fn is_sensitive_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    [
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "API_KEY",
+        "APIKEY",
+        "AUTH",
+        "COOKIE",
+        "PRIVATE_KEY",
+        "CREDENTIAL",
+    ]
+    .iter()
+    .any(|needle| upper.contains(needle))
+}
+
+fn looks_like_secret_token(token: &str) -> bool {
+    let trimmed = token.trim_matches(|ch: char| ch == '"' || ch == '\'' || ch == ',');
+    (trimmed.starts_with("sk-") && trimmed.len() >= 11)
+        || (trimmed.starts_with("ghp_") && trimmed.len() >= 14)
+        || (trimmed.starts_with("gho_") && trimmed.len() >= 14)
+        || (trimmed.starts_with("github_pat_") && trimmed.len() >= 21)
+        || ((trimmed.starts_with("xoxb-") || trimmed.starts_with("xoxp-")) && trimmed.len() >= 15)
+        || (trimmed.starts_with("AIza") && trimmed.len() >= 24)
+        || (trimmed.starts_with("AKIA") && trimmed.len() == 20)
+        || (trimmed.starts_with("phc_") && trimmed.len() >= 14)
+}
+
+fn redact_url_credentials(token: &str) -> String {
+    let Some(scheme_pos) = token.find("://") else {
+        return token.to_string();
+    };
+    let rest = &token[scheme_pos + 3..];
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let Some(at_pos) = authority.rfind('@') else {
+        return token.to_string();
+    };
+    let userinfo = &authority[..at_pos];
+    let Some(colon_pos) = userinfo.find(':') else {
+        return token.to_string();
+    };
+    let mut out = String::with_capacity(token.len());
+    out.push_str(&token[..scheme_pos + 3]);
+    out.push_str(&userinfo[..colon_pos + 1]);
+    out.push_str(REDACTED_PLACEHOLDER);
+    out.push_str(&authority[at_pos..]);
+    out.push_str(&rest[authority_end..]);
+    out
+}
+
+fn redact_single_arg(arg: &str) -> String {
+    let lower = arg.to_ascii_lowercase();
+    if let Some(colon) = lower.find("authorization:") {
+        let prefix_end = colon + "authorization:".len();
+        let remainder = arg[prefix_end..].trim_start();
+        let rem_lower = remainder.to_ascii_lowercase();
+        if rem_lower.starts_with("bearer ") {
+            return format!("{} Bearer {}", &arg[..prefix_end], REDACTED_PLACEHOLDER);
+        }
+        if rem_lower.starts_with("basic ") {
+            return format!("{} Basic {}", &arg[..prefix_end], REDACTED_PLACEHOLDER);
+        }
+        return format!("{} {}", &arg[..prefix_end], REDACTED_PLACEHOLDER);
+    }
+
+    let url_redacted = redact_url_credentials(arg);
+    if let Some(eq_pos) = url_redacted.find('=') {
+        let key = &url_redacted[..eq_pos];
+        if !key.is_empty() {
+            let key_lower = key.to_ascii_lowercase();
+            if is_sensitive_flag(&key_lower)
+                || (!key.starts_with('-') && is_sensitive_key(key))
+                || (key.starts_with("--") && is_sensitive_key(key))
+            {
+                return format!("{key}={REDACTED_PLACEHOLDER}");
+            }
+        }
+    }
+
+    if looks_like_secret_token(&url_redacted) {
+        return REDACTED_PLACEHOLDER.to_string();
+    }
+
+    url_redacted
+}
+
+fn redact_command_args(args: &[String]) -> String {
+    let mut redacted = Vec::with_capacity(args.len());
+    let mut redact_next = false;
+
+    for arg in args {
+        if redact_next {
+            redacted.push(REDACTED_PLACEHOLDER.to_string());
+            redact_next = false;
+            continue;
+        }
+        let lower = arg.to_ascii_lowercase();
+        if is_sensitive_flag(&lower) || lower == "bearer" {
+            redacted.push(arg.clone());
+            redact_next = true;
+            continue;
+        }
+        redacted.push(redact_single_arg(arg));
+    }
+
+    redacted.join(" ")
+}
+
 const MAX_PROCESS_COMMAND_BYTES: usize = 16 * 1_024;
 const MAX_PROCESS_STATUS_BYTES: usize = 256;
 const HISTORY_CHUNK_SNAPSHOTS: usize = 32;
@@ -747,12 +879,12 @@ impl Collector {
                 let command = if details.cmd().is_empty() {
                     process.name().to_string_lossy().into_owned()
                 } else {
-                    details
+                    let args: Vec<String> = details
                         .cmd()
                         .iter()
-                        .map(|part| part.to_string_lossy())
-                        .collect::<Vec<_>>()
-                        .join(" ")
+                        .map(|part| part.to_string_lossy().into_owned())
+                        .collect();
+                    redact_command_args(&args)
                 };
 
                 Some(ProcessSample {
@@ -1872,5 +2004,40 @@ mod tests {
             ),
             Some(deadline)
         );
+    }
+
+    #[test]
+    fn redacts_sensitive_cli_flags_and_tokens() {
+        let args: Vec<String> = vec![
+            "node",
+            "server.js",
+            "--token",
+            "secret-value",
+            "--api-key=sk-proj-1234567890",
+            "OPENAI_API_KEY=sk-live-secret999",
+            "-H",
+            "Authorization: Bearer eyJsecretToken",
+            "https://alice:hunter2@git.example.com/org/repo.git",
+            "ghp_abcdefghijklmnopqrstuvwxyz123456",
+            "--port",
+            "3773",
+            "--type=renderer",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        let redacted = redact_command_args(&args);
+        assert!(!redacted.contains("secret-value"));
+        assert!(!redacted.contains("sk-proj-1234567890"));
+        assert!(!redacted.contains("sk-live-secret999"));
+        assert!(!redacted.contains("eyJsecretToken"));
+        assert!(!redacted.contains("hunter2"));
+        assert!(!redacted.contains("ghp_abcdefghijklmnopqrstuvwxyz123456"));
+        assert!(redacted.contains("--token [REDACTED]"));
+        assert!(redacted.contains("--api-key=[REDACTED]"));
+        assert!(redacted.contains("OPENAI_API_KEY=[REDACTED]"));
+        assert!(redacted.contains("https://alice:[REDACTED]@git.example.com/org/repo.git"));
+        assert!(redacted.contains("--port 3773 --type=renderer"));
     }
 }
