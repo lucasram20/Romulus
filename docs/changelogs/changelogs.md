@@ -4,7 +4,16 @@ All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/
 
 ## Romulus Release Builds - v0.1.14 (04/12/26)
 
-### Release [`v0.1.14`](https://github.com/lucasram20/Romulus/releases/tag/v0.1.14) — Settings / About Privacy, New Romulus Logo, Auto-Updater Sync & Installer Upgrades
+### Published Release: [`v0.1.14`](https://github.com/lucasram20/Romulus/releases/tag/v0.1.14) — Settings / About Privacy, New Romulus Logo, Auto-Updater Sync & Installer Upgrades
+
+- **GitHub Actions Release Run:** [#47325773510](https://github.com/lucasram20/Romulus/actions/runs/47325773510) (7/7 jobs passed, gated by `Privacy Audit Gate` with 0 telemetry violations).
+- **Published Artifacts (`SHA256SUMS` + update feeds verified):**
+  - **Windows (x64):** `Romulus-Setup-0.1.14-x64.exe` (209.30 MB) + `.blockmap` + `latest.yml`
+  - **macOS (Apple Silicon):** `Romulus-0.1.14-arm64.dmg` (222.62 MB), `Romulus-0.1.14-arm64.zip` (215.71 MB) + `.blockmap` + `latest-mac.yml`
+  - **Linux (x64):** `Romulus-x86_64.AppImage` (238.45 MB), `Romulus-0.1.14-amd64.deb` (200.14 MB) + `latest-linux.yml`
+  - **Android (arm64):** `Romulus-0.1.14-android-arm64.apk` (102.99 MB)
+  - **iOS (arm64 Unsigned Sideload IPA):** `Romulus-0.1.14-ios-unsigned.ipa` (44.62 MB)
+- **Repository & Social Preview Branding:** Updated GitHub repository description, homepage, topics, theme-aware README logo (`romulus-mark.png` / `romulus-logo.png`), and added custom `1280×640` social preview banner (`assets/logos/romulus-social-preview.png`).
 
 - **New Romulus geometric pixel-face logo & transparent icon set** (`assets/logos/romulus-logo.png`, `assets/logos/romulus-mark.png`, `scripts/generate-romulus-icons.py`):
   - Extracted the white geometric pixel-face silhouette from the user-provided `Romulus.jpg` onto a crisp transparent background (`assets/logos/romulus-mark.png`) and crafted the transparent dark obsidian superellipse app badge (`assets/logos/romulus-logo.png`).
