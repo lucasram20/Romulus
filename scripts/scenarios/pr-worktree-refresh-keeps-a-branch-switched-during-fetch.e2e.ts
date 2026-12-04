@@ -3,7 +3,7 @@ import { expect } from "e2e";
 
 import { T3_HOME } from "../e2e.config.ts";
 import { run } from "./shell.ts";
-import { runPromise, test, WEB } from "./t3.ts";
+import { runPromise, test, WEB } from "./rom.ts";
 
 test(
   "Refreshing a merge request worktree leaves a branch switched during the refresh alone",

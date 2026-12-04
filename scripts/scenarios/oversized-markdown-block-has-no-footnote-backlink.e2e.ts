@@ -1,6 +1,6 @@
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 test(
   "A footnote only links back to references rendered in the Markdown preview",

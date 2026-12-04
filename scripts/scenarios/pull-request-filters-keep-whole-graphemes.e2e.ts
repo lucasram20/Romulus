@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 const SEARCH_KEPT = "a".repeat(198);
 const AUTHOR_KEPT = "b".repeat(198);

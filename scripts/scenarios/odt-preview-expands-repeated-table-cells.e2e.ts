@@ -1,7 +1,7 @@
 import { expect } from "e2e";
 import JSZip from "jszip";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 // A 2 by 2 table stored the compact way ODF allows: one row repeated twice, one cell repeated twice.
 async function repeatedTableOdt() {

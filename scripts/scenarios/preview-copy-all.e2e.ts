@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 const rows = Array.from({ length: 6500 }, (_, index) => `Event ${index + 1} ${"x".repeat(180)}`);
 const csv = `Event,Status\n${rows.map((row) => `${row},complete`).join("\n")}`;

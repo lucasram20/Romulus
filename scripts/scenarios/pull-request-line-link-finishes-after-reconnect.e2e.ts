@@ -15,7 +15,7 @@ import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
 import { T3_HOME } from "../e2e.config.ts";
 import { run } from "./shell.ts";
-import { environmentId, makeState, runPromise, test, WEB } from "./t3.ts";
+import { environmentId, makeState, runPromise, test, WEB } from "./rom.ts";
 
 test(
   "A pull request line link finishes jumping after the connection returns",

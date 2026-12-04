@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 const savedResults = Array.from({ length: 17 }, (_, index) => `Saved result ${index + 1}`);
 const notebook = {

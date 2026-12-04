@@ -1,6 +1,6 @@
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 // A valid ODS whose only cell is typed time with no optional <text:p> display paragraph.
 const TIME_ONLY_ODS =

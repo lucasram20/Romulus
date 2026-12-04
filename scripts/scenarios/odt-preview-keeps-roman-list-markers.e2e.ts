@@ -1,7 +1,7 @@
 import { expect } from "e2e";
 import JSZip from "jszip";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 test(
   "An ODT preview keeps a list's uppercase Roman numeral markers",

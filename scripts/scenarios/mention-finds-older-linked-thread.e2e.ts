@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 
 import { T3_HOME } from "../e2e.config.ts";
 import { SECOND_HOME, startSecondServer } from "./second-server.ts";
-import { makeState, rpcClient, runPromise, test, WEB } from "./t3.ts";
+import { makeState, rpcClient, runPromise, test, WEB } from "./rom.ts";
 
 // A shell keeps an environment's 25 newest settled threads; older ones come from search.
 const NEWER_SETTLED = 25;

@@ -3,7 +3,7 @@ import type { GitPreparePullRequestThreadResult } from "@t3tools/contracts";
 import { expect } from "e2e";
 
 import { run } from "./shell.ts";
-import { runPromise, test, WEB } from "./t3.ts";
+import { runPromise, test, WEB } from "./rom.ts";
 
 declare global {
   interface Window {

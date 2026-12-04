@@ -5,7 +5,7 @@ import * as NodePath from "node:path";
 import { expect } from "e2e";
 
 import { T3_HOME } from "../e2e.config.ts";
-import { makeState, runPromise, test, WEB } from "./t3.ts";
+import { makeState, runPromise, test, WEB } from "./rom.ts";
 
 const CHOSEN_MODEL = "anthropic/claude-sonnet-4";
 // A supported Pi whose RPC discovery fails, so its catalog falls back to the "default" alias.

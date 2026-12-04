@@ -3,7 +3,7 @@ import type { PullRequestListInput, PullRequestListResult, ProjectId } from "@t3
 import { expect } from "e2e";
 
 import { SECOND_HOME, startSecondServer } from "./second-server.ts";
-import { makeState, test, WEB } from "./t3.ts";
+import { makeState, test, WEB } from "./rom.ts";
 
 test(
   "Loading more pull requests keeps a failed environment available for retry",

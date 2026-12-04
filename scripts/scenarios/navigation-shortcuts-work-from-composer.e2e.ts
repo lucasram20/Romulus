@@ -5,7 +5,7 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
 import { T3_HOME } from "../e2e.config.ts";
-import { rpcClient, runPromise, test, WEB } from "./t3.ts";
+import { rpcClient, runPromise, test, WEB } from "./rom.ts";
 
 test(
   "Custom thread and history shortcuts keep working from the composer",

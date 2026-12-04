@@ -1,8 +1,8 @@
 import { expect } from "e2e";
 
 import { MOBILE, MOBILE_T3_HOME } from "../e2e.config.ts";
-import { makeState, runPromise } from "./t3.ts";
-import { IOS, test } from "./t3-mobile.ts";
+import { makeState, runPromise } from "./rom.ts";
+import { IOS, test } from "./rom-mobile.ts";
 
 test(
   "Opening a thread on iOS soon after its checkout failed shows the worktree setup failure",

@@ -1,6 +1,6 @@
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 const KEPT = "a".repeat(46);
 // A space follows the kept text, and the emoji's two UTF-16 units straddle unit 48, where the shown search is cut.
