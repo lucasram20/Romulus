@@ -231,9 +231,9 @@
       "types": "./src/voice-input/index.ts",
       "default": "./src/voice-input/index.ts"
     },
-    "./t3ToolSummary": {
-      "types": "./src/t3ToolSummary.ts",
-      "default": "./src/t3ToolSummary.ts"
+    "./romToolSummary": {
+      "types": "./src/romToolSummary.ts",
+      "default": "./src/romToolSummary.ts"
     },
     "./relay": {
       "types": "./src/relay/index.ts",
