@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="./assets/logos/romulus-logo.png" width="128" height="128" alt="Romulus logo" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/logos/romulus-mark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./assets/logos/romulus-logo.png" />
+    <img src="./assets/logos/romulus-logo.png" width="128" height="128" alt="Romulus logo" />
+  </picture>
 </p>
 
 <h1 align="center">Romulus</h1>
@@ -97,7 +101,7 @@ pnpm exec vp test run <test-files>
 
 ### Regenerating Icons
 
-All desktop, web, and mobile icons are generated deterministically from [assets/logos/romulus-logo.png](./assets/logos/romulus-logo.png):
+All desktop, web, and mobile icons are generated deterministically from [assets/logos/romulus-mark.png](./assets/logos/romulus-mark.png) and [assets/logos/romulus-logo.png](./assets/logos/romulus-logo.png):
 
 ```sh
 python scripts/generate-romulus-icons.py
