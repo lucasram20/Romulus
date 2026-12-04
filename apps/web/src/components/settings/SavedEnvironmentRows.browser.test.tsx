@@ -66,7 +66,7 @@ vi.mock(import("@clerk/react"), async (original) => ({
   useAuth: (() => ({ getToken: async () => null, isSignedIn: true })) as never,
   useClerk: (() => ({})) as never,
 }));
-vi.mock(import("../clerk/useT3ConnectAuthPrompt"), async (original) => ({
+vi.mock(import("../clerk/useRomConnectAuthPrompt"), async (original) => ({
   ...(await original()),
   useT3ConnectAuthPrompt: (() => ({ openAuthPrompt: () => {} })) as never,
 }));

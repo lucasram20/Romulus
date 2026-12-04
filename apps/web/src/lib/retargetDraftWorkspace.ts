@@ -10,7 +10,7 @@ import { readProject, readThreadShells } from "../state/entities";
 import { readEnvironment } from "../state/environments";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { resolveNewDraftStartFromOrigin } from "./chatThreadActions";
-import { peekT3ProjectFile, readT3ProjectFile } from "./t3ProjectFileDefaults";
+import { peekT3ProjectFile, readT3ProjectFile } from "./romProjectFileDefaults";
 
 function readWorkspaceContext(projectRef: ScopedProjectRef) {
   const project = readProject(projectRef);

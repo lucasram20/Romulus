@@ -841,60 +841,6 @@
       }
     ]
   ],
-  "ea21c65daf87e2cb": "请输入此视图的名称。",
-  "e904762129dd1de6": [
-    "最多使用 ",
-    [
-      "max"
-    ],
-    " 个字符。"
-  ],
-  "171d2bd28d10fcc1": "已存在同名视图。",
-  "e72bf3694ce42fdd": "等于",
-  "128f0ff976464016": "不等于",
-  "5b87f053a6eade85": "属于以下值之一",
-  "6423fe9168b2edb6": "开头为",
-  "05c1655392b7b6f4": "存在",
-  "6c14f01f5493a9d3": [
-    "最多使用 ",
-    [
-      "max"
-    ],
-    " 个筛选条件。"
-  ],
-  "bfb70041503745f6": [
-    "筛选器 ",
-    [
-      "number"
-    ],
-    " 需要 body、headers 或 query 下的路径。"
-  ],
-  "997200b2ed842ff1": [
-    "筛选器 ",
-    [
-      "number"
-    ],
-    " 需要 body、headers 或 query 下的路径，以及至少一个值。"
-  ],
-  "448bc0ed8f61f0f1": [
-    "筛选器 ",
-    [
-      "number"
-    ],
-    " 需要 body、headers 或 query 下的路径，以及一个值。"
-  ],
-  "56bee13ecd65205d": "安全存储，绝不会展示给智能体",
-  "8e204ff0a93b163a": "不会出现在对话中，而是存放在一个私密文件里，此智能体的命令可在 24 小时内读取",
-  "a378af4be3c2c500": "不会出现在对话中，而是存放在私密文件里，此智能体的命令可在 24 小时内读取",
-  "a5d0450a81e31cfa": "粘贴凭据",
-  "5b9acf8a434c232e": "已安全保存并保密",
-  "383ec0d25615ca90": [
-    "请使用类似 ",
-    [
-      "example"
-    ],
-    " 的 1Password 引用。"
-  ],
   "449bdf8b5897d197": [
     [
       "count",
@@ -3885,6 +3831,60 @@
         ]
       }
     ]
+  ],
+  "ea21c65daf87e2cb": "请输入此视图的名称。",
+  "e904762129dd1de6": [
+    "最多使用 ",
+    [
+      "max"
+    ],
+    " 个字符。"
+  ],
+  "171d2bd28d10fcc1": "已存在同名视图。",
+  "e72bf3694ce42fdd": "等于",
+  "128f0ff976464016": "不等于",
+  "5b87f053a6eade85": "属于以下值之一",
+  "6423fe9168b2edb6": "开头为",
+  "05c1655392b7b6f4": "存在",
+  "6c14f01f5493a9d3": [
+    "最多使用 ",
+    [
+      "max"
+    ],
+    " 个筛选条件。"
+  ],
+  "bfb70041503745f6": [
+    "筛选器 ",
+    [
+      "number"
+    ],
+    " 需要 body、headers 或 query 下的路径。"
+  ],
+  "997200b2ed842ff1": [
+    "筛选器 ",
+    [
+      "number"
+    ],
+    " 需要 body、headers 或 query 下的路径，以及至少一个值。"
+  ],
+  "448bc0ed8f61f0f1": [
+    "筛选器 ",
+    [
+      "number"
+    ],
+    " 需要 body、headers 或 query 下的路径，以及一个值。"
+  ],
+  "56bee13ecd65205d": "安全存储，绝不会展示给智能体",
+  "8e204ff0a93b163a": "不会出现在对话中，而是存放在一个私密文件里，此智能体的命令可在 24 小时内读取",
+  "a378af4be3c2c500": "不会出现在对话中，而是存放在私密文件里，此智能体的命令可在 24 小时内读取",
+  "a5d0450a81e31cfa": "粘贴凭据",
+  "5b9acf8a434c232e": "已安全保存并保密",
+  "383ec0d25615ca90": [
+    "请使用类似 ",
+    [
+      "example"
+    ],
+    " 的 1Password 引用。"
   ],
   "5887433c45d03e78": "已复制会话",
   "f8dd92a3549f906f": "无法复制会话",
@@ -8224,24 +8224,6 @@
   "0c5496d6943d29a2": "This link names a pull request Romulus cannot read.",
   "7e2a2a42f64ae9aa": "此链接不包含提示词。",
   "301f05e07b3bf837": "This link names a repository Romulus cannot read.",
-  "f6dd82054d2c8b75": [
-    "停止录音后，",
-    [
-      "environment"
-    ],
-    " 会将录音发送至 OpenRouter。OpenRouter 决定由谁运行模型。T3 会请求不保留数据；你的 OpenRouter 账户可能允许出于安全目的保留数据。"
-  ],
-  "3dddfb8a85fbfab9": [
-    "停止后，",
-    [
-      "environment"
-    ],
-    " 会将你的录音和词汇提示（包括项目名称）发送到 ",
-    [
-      "provider"
-    ],
-    "。"
-  ],
   "dd12e4956281f080": "关联 PR",
   "ed7f90b692b42cde": "关联 PR",
   "766eecc1c2a407e8": "取消关联 PR",
@@ -8357,6 +8339,24 @@
   "80aef62df7099103": "预览 HTML 页面",
   "adc1435d48c7bf60": "渲染 HTML 页面",
   "badd5d18a9ce67c5": "发送消息",
+  "f6dd82054d2c8b75": [
+    "停止录音后，",
+    [
+      "environment"
+    ],
+    " 会将录音发送至 OpenRouter。OpenRouter 决定由谁运行模型。T3 会请求不保留数据；你的 OpenRouter 账户可能允许出于安全目的保留数据。"
+  ],
+  "3dddfb8a85fbfab9": [
+    "停止后，",
+    [
+      "environment"
+    ],
+    " 会将你的录音和词汇提示（包括项目名称）发送到 ",
+    [
+      "provider"
+    ],
+    "。"
+  ],
   "0a88f7770070aeed": [
     "终端 ",
     [
@@ -10991,21 +10991,21 @@
   "bc8ab792af1d656f": "在你的电脑上运行：",
   "0ba14e4e920cfa00": "或下载桌面应用",
   "0e79b7a6508a6286": "然后",
-  "363b9991fa23d36b": [
-    "如果已安装 ",
+  "abb081f844fccbc7": [
+    "Skip the install if you already have ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "rom"
     },
-    "，可跳过安装。如果安装后找不到",
+    ". If",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "rom"
     },
-    "，请将安装程序提示的文件夹添加到 PATH。"
+    " is not found after installing, add the folder the installer names to your PATH."
   ],
   "ba27e7c4e7a7e907": "无法打开快捷键文件",
   "36c667ef3056f8c7": "打开文件时发生未知错误。",
@@ -11184,7 +11184,7 @@
     "”。"
   ],
   "4cd9e3c9e76dcc21": "无法导入操作。",
-  "3988622e7c9694b3": "导入",
+  "1011cbf4835897d1": "Import",
   "3245c3d5a462059a": [
     "编辑 ",
     [
@@ -12621,18 +12621,18 @@
   "f49a87f1d9610d58": "在工作树线程启动时以及其文件夹被恢复时运行",
   "98afc858aabb8604": "在线程的工作树被移除时运行",
   "7e8476e7306acabe": "允许此项目运行其工作树命令吗？",
-  "eb50e9faa38ad9eb": [
+  "bdf171d8b84bd9c9": [
     {
       "i": 1,
       "v": "v"
     },
-    " 使用 ",
+    " sets up worktree threads with its own commands from ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3.json"
+      "c": "rom.json"
     },
-    " 中自己的命令来准备工作树线程。这些命令在此环境的机器上以你的权限运行，不受任何代理沙盒限制。命令内容每次更改时都会再次询问你。"
+    ". They run on this environment's machine with your permissions, outside any agent sandbox. You are asked again whenever their text changes."
   ],
   "46807acd02a4ff72": "批准并继续",
   "720e66619feea1db": [
@@ -13606,8 +13606,8 @@
   "1b97c33e42a717f1": "草稿所在环境不可用，无法整理转写内容。",
   "1db011556ef33d67": "已添加原始转写文本。",
   "6efe47ed9a984825": "转写文本整理失败",
-  "148bdf408bc16284": "t3 命令不可用。",
-  "1fd1fd941607f813": "无法加载 t3 命令状态。",
+  "1725e5b16e4c700e": "The rom command is unavailable.",
+  "5ebf1a2c25976d54": "Failed to load the rom command state.",
   "9b0bc9933df21dd0": "桌面网络访问不可用。",
   "cd762e21e23327b2": "无法加载桌面服务器开放状态。",
   "fdc822182cb2f080": "无法加载桌面应用公布的端点。",
@@ -20103,35 +20103,35 @@
     "。"
   ],
   "9d9b9624c7bd95df": "其他文件夹",
-  "cf0f6af764c149e2": [
-    "已添加到 ",
+  "efc398fcd5f3e445": [
+    "Added to ",
     {
       "i": 1,
       "v": "v"
     },
-    "。打开新终端即可使用",
+    ". Open a new terminal to use",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "rom"
     },
-    "。"
+    "."
   ],
-  "aa11fcec9c893353": [
-    "在任意终端中使用 ",
+  "94b9aa219db5a4ae": [
+    "Use ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "rom"
     },
-    "。会向",
+    " from any terminal. Adds one line to",
     " ",
     {
       "i": 2,
       "v": "v"
     },
-    " 添加一行。"
+    "."
   ],
   "f5d986fad54b4670": "添加到 PATH",
   "7f5a37821edc1814": "已允许",
@@ -23650,17 +23650,17 @@
       "v": "v"
     }
   ],
-  "e2965944edd98775": "无法安装 t3",
-  "53d25c6a8148e181": "无法移除 t3",
-  "c5e4d388ae5d901d": "无法将 t3 添加到 PATH",
-  "aebb7edbae97feaa": [
-    "Another t3 at ",
+  "903986a41f491101": "Could not install rom",
+  "f8663e7d68b6805a": "Could not remove rom",
+  "c6680c213e85cb3b": "Could not add rom to PATH",
+  "a31181610ae8645c": [
+    "Another rom at ",
     [
       "path"
     ],
     " runs first in a new terminal. Remove it to use Romulus's."
   ],
-  "e44e26abe7660262": "Run Romulus's CLI as `t3` from any terminal.",
+  "76f24579b4a49a1e": "Run Romulus's CLI as `rom` from any terminal.",
   "497204e7b2dfae2d": [
     "已安装在 ",
     [
@@ -23686,15 +23686,15 @@
     ],
     "，但它尚未在你的 PATH 中。"
   ],
-  "06d1d1d6663b2bf2": [
-    "已安装在 ",
+  "50452b8d59724be9": [
+    "Installed at ",
     [
       "path"
     ],
-    "，但它尚未在你的 PATH 中。请将其所在文件夹添加到 PATH 以运行 `t3`。"
+    ", which is not on your PATH yet. Add its folder to your PATH to run `rom`."
   ],
-  "9fcba6ab75be131d": "移除",
-  "5a7141d30e272792": "安装",
+  "980e2d5b359d7d2f": "Remove",
+  "3c970cae4b74dc6c": "Install",
   "73076e4b1abe7154": "OpenRouter 模型",
   "3dd684fce2f7fd48": "搜索转写模型",
   "d6a83a50104ff552": "无法保存此更改，请检查连接后重试。",
@@ -26266,10 +26266,10 @@
   "1b183aaa62d2de13": "在此项目的工作副本或工作树中运行的命令，可设置快捷键。",
   "ad1f1aefc728e522": "各工作副本的操作不同",
   "05cca2c86b13b183": "请在上方选定一个工作副本后编辑其操作列表。在此添加操作会将其加入所有选中的工作副本。",
-  "90e03ca401b2b7cc": "t3.json 无效",
-  "29095c755b4a1320": "此工作副本的 t3.json 无法解析，其中声明的所有操作和图标都会忽略。请检查 JSON 语法和图标值。",
+  "bcfa6c774d012b57": "rom.json is invalid",
+  "18c1267ddd580faa": "A rom.json exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
   "df4cf566c6d08a4b": "导入脚本",
-  "2aaeffe4fe3d29d7": "从 t3.json 导入",
+  "2e327a6bb3ce36f8": "Import from rom.json",
   "84f1752d64c3152e": "直接添加此工作副本声明的操作，无需先编辑。",
   "3b893da0373ab50e": "添加操作",
   "7802c1a28d81ded4": "此环境上没有这个提供方。",
@@ -26296,7 +26296,7 @@
   "0f9de8001f153304": "自动（各不相同）",
   "3ce0179b0a9e5c69": "没有可用的提供方",
   "aee9e20e0eff89be": "此项目新会话的起始工作区。",
-  "fe36b9c792852ca1": "新会话的起始工作区。项目及其 t3.json 可以覆盖此设置。",
+  "3d60d06f96ac9f8a": "Where new threads start. Projects and their rom.json can override it.",
   "7e8a1d4610743a59": "重置默认工作区为默认值",
   "8a0d63098b57730b": "默认工作区",
   "8c7ad7f810c97e18": "不可用",
@@ -26327,7 +26327,7 @@
   "2d16a9e7dc76fa4f": "默认 PR 合并方式",
   "6654edf7c3238f59": "上次选择",
   "79f4de2e5f7f5a95": "此项目的新工作树如何初始化 Git 子模块。",
-  "f57d3bd76279358a": "新工作树如何初始化 Git 子模块。项目及其 t3.json 可以覆盖此设置。",
+  "33fa751f56167c96": "How new worktrees populate git submodules. Projects and their rom.json can override it.",
   "cd0d6666e9f8a577": "重置工作树子模块为默认值",
   "c6cf90f7bf8cd51f": "工作树子模块",
   "2c2b437431e4cd1d": "没有可用的提供方",
@@ -26500,14 +26500,14 @@
     ],
     " 命令"
   ],
-  "f206891e124c77b0": [
-    "此项目的 ",
+  "a01b68c4a812c718": [
+    "This project's ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3.json"
+      "c": "rom.json"
     },
-    " 使用自己的命令来准备工作树线程。这些命令在此环境的机器上以你的权限运行，并且只按此处批准的内容运行：内容发生更改的命令需要重新批准。"
+    " sets up worktree threads with its own commands. They run on this environment's machine with your permissions, and only as approved here: a command whose text changes needs approval again."
   ],
   "8e73b883d41d4102": "关闭",
   "f6a91589456cca50": "已批准",
@@ -28170,7 +28170,7 @@
   "ef28651b439c7ef2": "保存在此设备上，请选择“所有项目”后更改。",
   "4bec371d2bc40155": "所选环境之间各不相同",
   "3e5dfaef8d5cc08a": "已为此项目覆盖",
-  "d8e7674da43f3186": "继承自仓库的 t3.json",
+  "883f86f3ead060c1": "Inherited from the repository's rom.json",
   "c4477849dc0359c1": "继承自环境",
   "84fa83b8efce4497": [
     "继承自 ",
@@ -28823,7 +28823,7 @@
   "97da9f198299a802": "平衡 性能 省电 高级 git 获取 提供方 健康 刷新 主机 电源 监控 空闲 策略",
   "2daed4667c7dad3b": "默认 工作区 模式 草稿 本地 工作树",
   "bc2c491bd598d957": "子模块",
-  "8eebb69fcd317398": "git 子模块 初始化 递归 顶层 无 工作树 t3.json",
+  "adddce0e4bf68be0": "git submodule init recursive top-level none worktree rom.json t3.json",
   "1e665270ce85b8a5": "从远程分支开始",
   "67470327cb21eb7f": "新工作树 从远程开始 origin 最新 已获取 分支 本地",
   "00c6864b8b2efc98": "添加项目的起始目录",
@@ -28837,8 +28837,8 @@
   "d503b7b5c884e329": "生成 会话标题 提示词 自定义 风格 命名 重命名 重新生成",
   "4a586e2689f2d497": "关于 检查更新 下载 安装 升级 发布",
   "44d8a71d6a8af6ff": "发布渠道 稳定版 latest nightly 预发布",
-  "57e546f4a6e5972e": "t3 命令",
-  "53950e7deed2d40e": "cli 终端 shell 路径 安装 命令行",
+  "82efa9db60cd2f9e": "rom command",
+  "7fefe99b87c5c064": "rom cli terminal shell path install command line",
   "91b2507cf21becbe": "移动应用",
   "9fd00997254ee3c0": "手机 平板 iPhone iPad iOS Android App Store Google Play 二维码 QR",
   "85f5f7c3376675f8": "欢迎页",
@@ -28901,7 +28901,7 @@
   "e8e2f9a0ecbe0493": "PR pr 引导式 审查 指南 简介 维护者",
   "4d26c41ab19b17bb": "审查导览说明",
   "2188f8c4a49df39f": "PR pr 引导式 审查 指南 偏好 品味 提示词 自定义",
-  "461a015c5a76d153": "命令 脚本 设置 运行 开发服务器 工作副本 工作树 t3.json 导入",
+  "bba0533171829fa7": "commands scripts setup run dev server checkout worktree rom.json t3.json import",
   "fa837fdbe5649031": "跟踪的文件夹 多仓库 工作区 code-workspace 重新扫描 添加文件夹",
   "56530cce23d87a06": "环境图标",
   "1101a5eddb2993e3": "机器 图标 侧边栏 mac mini studio 笔记本 台式机 服务器 云 vm",

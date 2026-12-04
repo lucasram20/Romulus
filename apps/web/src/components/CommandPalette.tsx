@@ -1969,6 +1969,7 @@ function OpenCommandPaletteDialog(props: {
         "grouping",
         "checkout",
         "remove",
+        "rom.json",
         "t3.json",
       ],
       title: gt`Project settings`,

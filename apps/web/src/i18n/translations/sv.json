@@ -877,60 +877,6 @@
       }
     ]
   ],
-  "ea21c65daf87e2cb": "Ange ett namn för den här vyn.",
-  "e904762129dd1de6": [
-    "Använd högst ",
-    [
-      "max"
-    ],
-    " tecken."
-  ],
-  "171d2bd28d10fcc1": "Det finns redan en vy med det här namnet.",
-  "e72bf3694ce42fdd": "är lika med",
-  "128f0ff976464016": "är inte lika med",
-  "5b87f053a6eade85": "är en av",
-  "6423fe9168b2edb6": "börjar med",
-  "05c1655392b7b6f4": "finns",
-  "6c14f01f5493a9d3": [
-    "Använd högst ",
-    [
-      "max"
-    ],
-    " filter."
-  ],
-  "bfb70041503745f6": [
-    "Filter ",
-    [
-      "number"
-    ],
-    " behöver en sökväg under body, headers eller query."
-  ],
-  "997200b2ed842ff1": [
-    "Filter ",
-    [
-      "number"
-    ],
-    " behöver en sökväg under body, headers eller query och minst ett värde."
-  ],
-  "448bc0ed8f61f0f1": [
-    "Filter ",
-    [
-      "number"
-    ],
-    " behöver en sökväg under body, headers eller query och ett värde."
-  ],
-  "56bee13ecd65205d": "Lagras säkert, visas aldrig för agenten",
-  "8e204ff0a93b163a": "Hålls utanför chatten, i en privat fil som den här agentens kommandon kan läsa i 24 timmar",
-  "a378af4be3c2c500": "Hålls utanför chatten, i privata filer som den här agentens kommandon kan läsa i 24 timmar",
-  "a5d0450a81e31cfa": "Klistra in hemligheten",
-  "5b9acf8a434c232e": "Sparad säkert och hålls privat",
-  "383ec0d25615ca90": [
-    "Använd en 1Password-referens som ",
-    [
-      "example"
-    ],
-    "."
-  ],
   "449bdf8b5897d197": [
     [
       "count",
@@ -5411,6 +5357,60 @@
         ]
       }
     ]
+  ],
+  "ea21c65daf87e2cb": "Ange ett namn för den här vyn.",
+  "e904762129dd1de6": [
+    "Använd högst ",
+    [
+      "max"
+    ],
+    " tecken."
+  ],
+  "171d2bd28d10fcc1": "Det finns redan en vy med det här namnet.",
+  "e72bf3694ce42fdd": "är lika med",
+  "128f0ff976464016": "är inte lika med",
+  "5b87f053a6eade85": "är en av",
+  "6423fe9168b2edb6": "börjar med",
+  "05c1655392b7b6f4": "finns",
+  "6c14f01f5493a9d3": [
+    "Använd högst ",
+    [
+      "max"
+    ],
+    " filter."
+  ],
+  "bfb70041503745f6": [
+    "Filter ",
+    [
+      "number"
+    ],
+    " behöver en sökväg under body, headers eller query."
+  ],
+  "997200b2ed842ff1": [
+    "Filter ",
+    [
+      "number"
+    ],
+    " behöver en sökväg under body, headers eller query och minst ett värde."
+  ],
+  "448bc0ed8f61f0f1": [
+    "Filter ",
+    [
+      "number"
+    ],
+    " behöver en sökväg under body, headers eller query och ett värde."
+  ],
+  "56bee13ecd65205d": "Lagras säkert, visas aldrig för agenten",
+  "8e204ff0a93b163a": "Hålls utanför chatten, i en privat fil som den här agentens kommandon kan läsa i 24 timmar",
+  "a378af4be3c2c500": "Hålls utanför chatten, i privata filer som den här agentens kommandon kan läsa i 24 timmar",
+  "a5d0450a81e31cfa": "Klistra in hemligheten",
+  "5b9acf8a434c232e": "Sparad säkert och hålls privat",
+  "383ec0d25615ca90": [
+    "Använd en 1Password-referens som ",
+    [
+      "example"
+    ],
+    "."
   ],
   "5887433c45d03e78": "Tråden kopierades",
   "f8dd92a3549f906f": "Det gick inte att kopiera tråden",
@@ -9954,24 +9954,6 @@
   "0c5496d6943d29a2": "This link names a pull request Romulus cannot read.",
   "7e2a2a42f64ae9aa": "Den här länken har ingen prompt.",
   "301f05e07b3bf837": "This link names a repository Romulus cannot read.",
-  "f6dd82054d2c8b75": [
-    "När du stoppar skickar ",
-    [
-      "environment"
-    ],
-    " inspelningen till OpenRouter. OpenRouter väljer vem som kör din modell. T3 begär att ingen data sparas; ditt OpenRouter-konto kan tillåta lagring av säkerhetsskäl."
-  ],
-  "3dddfb8a85fbfab9": [
-    "När du stoppar skickar ",
-    [
-      "environment"
-    ],
-    " din inspelning och dina ordförrådstips, inklusive projektnamn, till ",
-    [
-      "provider"
-    ],
-    "."
-  ],
   "dd12e4956281f080": "Länka en pull request",
   "ed7f90b692b42cde": "Länka pull requests",
   "766eecc1c2a407e8": "Ta bort länk till en pull request",
@@ -10087,6 +10069,24 @@
   "80aef62df7099103": "Förhandsvisa en HTML-sida",
   "adc1435d48c7bf60": "Rendera en HTML-sida",
   "badd5d18a9ce67c5": "Skicka ett meddelande",
+  "f6dd82054d2c8b75": [
+    "När du stoppar skickar ",
+    [
+      "environment"
+    ],
+    " inspelningen till OpenRouter. OpenRouter väljer vem som kör din modell. T3 begär att ingen data sparas; ditt OpenRouter-konto kan tillåta lagring av säkerhetsskäl."
+  ],
+  "3dddfb8a85fbfab9": [
+    "När du stoppar skickar ",
+    [
+      "environment"
+    ],
+    " din inspelning och dina ordförrådstips, inklusive projektnamn, till ",
+    [
+      "provider"
+    ],
+    "."
+  ],
   "0a88f7770070aeed": [
     "Terminal ",
     [
@@ -12823,21 +12823,21 @@
   "bc8ab792af1d656f": "Kör på din dator:",
   "0ba14e4e920cfa00": "Eller ladda ned skrivbordsappen",
   "0e79b7a6508a6286": "Sedan",
-  "363b9991fa23d36b": [
-    "Hoppa över installationen om du redan har ",
+  "abb081f844fccbc7": [
+    "Skip the install if you already have ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "rom"
     },
-    ". Om",
+    ". If",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "rom"
     },
-    " inte hittas efter installationen, lägg till mappen som installationsprogrammet anger i din PATH."
+    " is not found after installing, add the folder the installer names to your PATH."
   ],
   "ba27e7c4e7a7e907": "Det gick inte att öppna filen med kortkommandon",
   "36c667ef3056f8c7": "Okänt fel när filen öppnades.",
@@ -13022,7 +13022,7 @@
     "."
   ],
   "4cd9e3c9e76dcc21": "Det gick inte att importera åtgärden.",
-  "3988622e7c9694b3": "Importera",
+  "1011cbf4835897d1": "Import",
   "3245c3d5a462059a": [
     "Redigera ",
     [
@@ -14664,18 +14664,18 @@
   "f49a87f1d9610d58": "Körs när en worktree-tråd startar och när dess mapp återställs",
   "98afc858aabb8604": "Körs när en tråds worktree tas bort",
   "7e8476e7306acabe": "Låta det här projektet köra sina worktree-kommandon?",
-  "eb50e9faa38ad9eb": [
+  "bdf171d8b84bd9c9": [
     {
       "i": 1,
       "v": "v"
     },
-    " förbereder worktree-trådar med egna kommandon från ",
+    " sets up worktree threads with its own commands from ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3.json"
+      "c": "rom.json"
     },
-    ". De körs på den här miljöns dator med dina behörigheter, utanför alla agentsandlådor. Du får frågan igen varje gång deras text ändras."
+    ". They run on this environment's machine with your permissions, outside any agent sandbox. You are asked again whenever their text changes."
   ],
   "46807acd02a4ff72": "Godkänn och fortsätt",
   "720e66619feea1db": [
@@ -15727,8 +15727,8 @@
   "1b97c33e42a717f1": "Utkastets miljö är inte tillgänglig för att städa transkriptionen.",
   "1db011556ef33d67": "Den ursprungliga transkriptionen lades till.",
   "6efe47ed9a984825": "Det gick inte att städa transkriptionen",
-  "148bdf408bc16284": "Kommandot t3 är inte tillgängligt.",
-  "1fd1fd941607f813": "Det gick inte att läsa in statusen för kommandot t3.",
+  "1725e5b16e4c700e": "The rom command is unavailable.",
+  "5ebf1a2c25976d54": "Failed to load the rom command state.",
   "9b0bc9933df21dd0": "Skrivbordsappens nätverksåtkomst är inte tillgänglig.",
   "cd762e21e23327b2": "Det gick inte att läsa in skrivbordsserverns exponeringsstatus.",
   "fdc822182cb2f080": "Det gick inte att läsa in skrivbordsappens annonserade slutpunkter.",
@@ -22543,29 +22543,29 @@
     "i den här terminalen."
   ],
   "9d9b9624c7bd95df": "Andra mappar",
-  "cf0f6af764c149e2": [
-    "Tillagd i ",
+  "efc398fcd5f3e445": [
+    "Added to ",
     {
       "i": 1,
       "v": "v"
     },
-    ". Öppna en ny terminal för att använda",
+    ". Open a new terminal to use",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "t3"
+      "c": "rom"
     },
     "."
   ],
-  "aa11fcec9c893353": [
-    "Använd ",
+  "94b9aa219db5a4ae": [
+    "Use ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3"
+      "c": "rom"
     },
-    " från valfri terminal. Lägger till en rad i",
+    " from any terminal. Adds one line to",
     " ",
     {
       "i": 2,
@@ -26389,17 +26389,17 @@
       "v": "v"
     }
   ],
-  "e2965944edd98775": "Kunde inte installera t3",
-  "53d25c6a8148e181": "Kunde inte ta bort t3",
-  "c5e4d388ae5d901d": "Kunde inte lägga till t3 i PATH",
-  "aebb7edbae97feaa": [
-    "Another t3 at ",
+  "903986a41f491101": "Could not install rom",
+  "f8663e7d68b6805a": "Could not remove rom",
+  "c6680c213e85cb3b": "Could not add rom to PATH",
+  "a31181610ae8645c": [
+    "Another rom at ",
     [
       "path"
     ],
     " runs first in a new terminal. Remove it to use Romulus's."
   ],
-  "e44e26abe7660262": "Run Romulus's CLI as `t3` from any terminal.",
+  "76f24579b4a49a1e": "Run Romulus's CLI as `rom` from any terminal.",
   "497204e7b2dfae2d": [
     "Installerad i ",
     [
@@ -26425,15 +26425,15 @@
     ],
     ", som inte finns i din PATH än."
   ],
-  "06d1d1d6663b2bf2": [
-    "Installerad i ",
+  "50452b8d59724be9": [
+    "Installed at ",
     [
       "path"
     ],
-    ", som inte finns i din PATH än. Lägg till mappen i din PATH för att köra `t3`."
+    ", which is not on your PATH yet. Add its folder to your PATH to run `rom`."
   ],
-  "9fcba6ab75be131d": "Ta bort",
-  "5a7141d30e272792": "Installera",
+  "980e2d5b359d7d2f": "Remove",
+  "3c970cae4b74dc6c": "Install",
   "73076e4b1abe7154": "OpenRouter-modell",
   "3dd684fce2f7fd48": "Sök transkriberingsmodeller",
   "d6a83a50104ff552": "Kunde inte spara ändringen. Kontrollera anslutningen och försök igen.",
@@ -29151,10 +29151,10 @@
   "1b183aaa62d2de13": "Kommandon som körs i projektets utcheckning eller dess worktree, med valfria kortkommandon.",
   "ad1f1aefc728e522": "Olika åtgärder i olika utcheckningar",
   "05cca2c86b13b183": "Begränsa urvalet ovan till en utcheckning för att redigera dess lista. Om du lägger till en åtgärd här läggs den till i varje vald utcheckning.",
-  "90e03ca401b2b7cc": "t3.json är ogiltig",
-  "29095c755b4a1320": "Det finns en t3.json i den här utcheckningen men den kan inte tolkas, så alla åtgärder och ikoner den deklarerar ignoreras. Kontrollera JSON-syntaxen och ikonvärdena.",
+  "bcfa6c774d012b57": "rom.json is invalid",
+  "18c1267ddd580faa": "A rom.json exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
   "df4cf566c6d08a4b": "Importera skript",
-  "2aaeffe4fe3d29d7": "Importera från t3.json",
+  "2e327a6bb3ce36f8": "Import from rom.json",
   "84f1752d64c3152e": "Lägg till åtgärder som den här utcheckningen deklarerar utan att redigera dem först.",
   "3b893da0373ab50e": "Lägg till åtgärd",
   "7802c1a28d81ded4": "Leverantören är inte tillgänglig i den här miljön.",
@@ -29181,7 +29181,7 @@
   "0f9de8001f153304": "Automatisk (blandad)",
   "3ce0179b0a9e5c69": "Inga leverantörer tillgängliga",
   "aee9e20e0eff89be": "Var nya trådar i det här projektet startar.",
-  "fe36b9c792852ca1": "Var nya trådar startar. Projekt och deras t3.json kan åsidosätta det.",
+  "3d60d06f96ac9f8a": "Where new threads start. Projects and their rom.json can override it.",
   "7e8a1d4610743a59": "Återställ standardarbetsyta till standard",
   "8a0d63098b57730b": "Standardarbetsyta",
   "8c7ad7f810c97e18": "Inte tillgänglig",
@@ -29212,7 +29212,7 @@
   "2d16a9e7dc76fa4f": "Standardmetod för merge av pull requests",
   "6654edf7c3238f59": "Senast vald",
   "79f4de2e5f7f5a95": "Hur nya worktrees i det här projektet fyller i Git-submoduler.",
-  "f57d3bd76279358a": "Hur nya worktrees fyller i Git-submoduler. Projekt och deras t3.json kan åsidosätta det.",
+  "33fa751f56167c96": "How new worktrees populate git submodules. Projects and their rom.json can override it.",
   "cd0d6666e9f8a577": "Återställ submoduler i worktrees till standard",
   "c6cf90f7bf8cd51f": "Worktree-submoduler",
   "2c2b437431e4cd1d": "Inga leverantörer tillgängliga",
@@ -29389,14 +29389,14 @@
       "kind"
     ]
   ],
-  "f206891e124c77b0": [
-    "Projektets ",
+  "a01b68c4a812c718": [
+    "This project's ",
     {
       "t": "code",
       "i": 1,
-      "c": "t3.json"
+      "c": "rom.json"
     },
-    " förbereder worktree-trådar med egna kommandon. De körs på den här miljöns dator med dina behörigheter, och bara så som de godkänts här: ett kommando vars text ändras behöver godkännas igen."
+    " sets up worktree threads with its own commands. They run on this environment's machine with your permissions, and only as approved here: a command whose text changes needs approval again."
   ],
   "8e73b883d41d4102": "Av",
   "f6a91589456cca50": "Godkänt",
@@ -31130,7 +31130,7 @@
   "ef28651b439c7ef2": "Sparad på den här enheten. Välj Alla projekt för att ändra den.",
   "4bec371d2bc40155": "Blandat bland valda miljöer",
   "3e5dfaef8d5cc08a": "Åsidosatt för det här projektet",
-  "d8e7674da43f3186": "Ärvt från repots t3.json",
+  "883f86f3ead060c1": "Inherited from the repository's rom.json",
   "c4477849dc0359c1": "Ärvt från miljön",
   "84fa83b8efce4497": [
     "Ärvt från ",
@@ -31793,7 +31793,7 @@
   "97da9f198299a802": "balanserad prestanda batterisparläge avancerat git fetch leverantör hälsa uppdatera värd ström övervakning inaktiv policy",
   "2daed4667c7dad3b": "standard arbetsyta läge utkast lokal worktree",
   "bc2c491bd598d957": "Submoduler",
-  "8eebb69fcd317398": "git undermodul init rekursiv toppnivå ingen worktree t3.json submodule",
+  "adddce0e4bf68be0": "git submodule init recursive top-level none worktree rom.json t3.json",
   "1e665270ce85b8a5": "Starta från fjärrgrenen",
   "67470327cb21eb7f": "nya worktrees startar fjärr origin senaste hämtade gren lokal",
   "00c6864b8b2efc98": "Lägg till projekt startar i",
@@ -31807,8 +31807,8 @@
   "d503b7b5c884e329": "genererade trådtitlar prompt anpassad stil namngivning byt namn generera om",
   "4a586e2689f2d497": "om sök efter uppdateringar ladda ner installera uppgradera version",
   "44d8a71d6a8af6ff": "versionskanal stabil latest nightly förhandsversion",
-  "57e546f4a6e5972e": "Kommandot t3",
-  "53950e7deed2d40e": "cli terminal skal sökväg installera kommandorad",
+  "82efa9db60cd2f9e": "rom command",
+  "7fefe99b87c5c064": "rom cli terminal shell path install command line",
   "91b2507cf21becbe": "Mobilapp",
   "9fd00997254ee3c0": "telefon surfplatta iPhone iPad iOS Android App Store Google Play QR",
   "85f5f7c3376675f8": "Välkomstsida",
@@ -31871,7 +31871,7 @@
   "e8e2f9a0ecbe0493": "pull request pr guidad granskning guide sammanfattning underhållare",
   "4d26c41ab19b17bb": "Instruktioner för granskningsguider",
   "2188f8c4a49df39f": "pull request pr guidad granskning guide inställningar smak prompt anpassad",
-  "461a015c5a76d153": "kommandon skript konfiguration kör dev-server utcheckning worktree t3.json importera",
+  "bba0533171829fa7": "commands scripts setup run dev server checkout worktree rom.json t3.json import",
   "fa837fdbe5649031": "spårade mappar multi repo arbetsyta code-workspace skanna om lägg till mapp",
   "56530cce23d87a06": "Miljöns ikon",
   "1101a5eddb2993e3": "dator symbol sidofält mac mini studio laptop skrivbord server moln vm",
