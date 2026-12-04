@@ -2,6 +2,21 @@
 
 All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/t3code`) are documented in this file.
 
+## Romulus Release Builds - v0.1.15 (04/12/26)
+
+### `rom` CLI Command, `Rom` Wordmark, `rom.json` & Full Codebase `t3` → `rom` Cleanup
+
+- **Sidebar & App Header Wordmark (`Code` → `Rom`)**: Updated the brand wordmark beside the Romulus pixel-face logo from `Code` to `Rom` across the web sidebar (`apps/web/src/components/sidebar/SidebarChrome.tsx`), standalone pages (`apps/web/src/components/ui/standalone-page.tsx`), and mobile compact header (`apps/mobile/src/components/CompactBrandTitle.tsx`).
+- **CLI Command & Home Directory (`t3` → `rom`, `~/.rom` default)**:
+  - Switched the installed CLI command from `t3` to `rom` (`rom` / `rom.cmd`) across `Settings / About` (`CliCommandSettingsRow.tsx`), onboarding (`WelcomePage.tsx`, `InstallRomCommands.tsx`), desktop CLI shim (`DesktopCliShim.ts`, `DesktopCliCommand.ts`), server CLI (`binCli.ts`, `cli/install.ts`, `cli/invocation.ts`, `apps/server/package.json`), npm launcher (`scripts/build-npm-launcher.ts`, `scripts/npm-launcher/rom.mjs`), and standalone install scripts (`scripts/install.sh`, `scripts/install.ps1`).
+  - Defaulted the Romulus data directory to `~/.rom`, reading `ROM_HOME` first with automatic fallback to `T3CODE_HOME` and preserving legacy T3 Code shim/profile recognition.
+- **Project Configuration (`t3.json` → `rom.json` with automatic fallback)**:
+  - Renamed the repository root config to `rom.json`, switched primary project config loading (`packages/contracts/src/romProjectFile.ts`, `packages/shared/src/projectSettings.ts`, web & mobile settings UI) to `rom.json`, and added seamless fallback to legacy `t3.json` in `RomProjectFileLoader.ts` and `GitVcsDriverCore.ts`.
+- **Repository Folder & Source File Renames (`t3` → `rom`)**:
+  - Renamed root/workspace folders and docs: `oxlint-plugin-t3code` → `oxlint-plugin-rom` (`@t3tools/oxlint-plugin-rom`), `t3.json` → `rom.json`, `skills/t3-workflows` → `skills/rom-workflows`, `.agents/skills/test-t3-{app,mobile}` → `.agents/skills/test-rom-{app,mobile}`, `packaging/aur/t3code-{,nightly-}bin` → `packaging/aur/romulus-{,nightly-}bin`, `docs/user/t3-json.md` → `docs/user/rom-json.md`, `docs/user/t3-connect-troubleshooting.md` → `docs/user/rom-connect-troubleshooting.md`, and `docs/internals/06_t3-connect.md` → `docs/internals/06_rom-connect.md`.
+  - Renamed 42 `T3*`/`t3*` source files across `packages/{contracts,shared,client-runtime}`, `apps/{server,web,mobile}`, and `scripts/` to `Rom*`/`rom*` and updated all imports, exports, and scenario harnesses. (Internal native iOS/Android modules under `apps/mobile/modules/t3-*` and vendored fork tarballs retain their native C++/JNI/Nitrogen module identifiers for build stability, while all user-visible strings inside them were updated to `Romulus`.)
+- **Remaining `"T3 Code"` → `"Romulus"` Copy Cleanup**: Updated user-facing copy across Android/iOS native clipboard/media/permission strings, GNOME/Hyprland/KDE/libsecret native helpers, server CLI/auth/errors/triage playbook (`.github/triage/PLAYBOOK.md` & `triagePrompt.ts`), docs, skills, and regenerated i18n catalogs across desktop, web, and mobile.
+
 ## Romulus Release Builds - v0.1.14 (04/12/26)
 
 ### Published Release: [`v0.1.14`](https://github.com/lucasram20/Romulus/releases/tag/v0.1.14) — Settings / About Privacy, New Romulus Logo, Auto-Updater Sync & Installer Upgrades

@@ -29,7 +29,7 @@
 **Romulus** is T3 Code rebranded with an original visual identity and **strict zero-telemetry guarantees**, while keeping **every core coding-agent feature intact**:
 
 - Multi-agent control plane supporting **Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and ACP agents**
-- Multi-surface clients across **Windows, macOS, Linux Desktop**, **Web**, **CLI (`romulus`)**, and **Android & iOS Mobile**
+- Multi-surface clients across **Windows, macOS, Linux Desktop**, **Web**, **CLI (`rom` / `romulus`)**, and **Android & iOS Mobile**
 - Full thread orchestration, checkpoints, diff review, integrated terminal, git worktrees, local/LAN/Tailscale remote environments, and local diagnostics
 
 ---
@@ -60,7 +60,7 @@ See [docs/user/telemetry.md](./docs/user/telemetry.md) and [docs/internals/08_pr
 
 Local-only developer diagnostics remain completely intact:
 
-- Local rotated NDJSON trace files (`server.trace.ndjson`, inspectable offline via `romulus trace`)
+- Local rotated NDJSON trace files (`server.trace.ndjson`, inspectable offline via `rom trace`)
 - Local Diagnostics view (live server logs, local spans, redacted local CPU/memory/process monitor)
 - Optional self-hosted OpenTelemetry OTLP export (off unless you explicitly configure your own collector URL)
 

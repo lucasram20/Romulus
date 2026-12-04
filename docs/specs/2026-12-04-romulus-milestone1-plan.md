@@ -26,12 +26,14 @@
 ### Task 1: Commit Initial Romulus Spec, Logo, and Changelog Baseline
 
 **Files:**
+
 - Track: `assets/logos/romulus-logo.png`
 - Track: `docs/specs/2026-12-04-romulus-milestone1-design.md`
 - Track: `docs/specs/2026-12-04-romulus-milestone1-plan.md`
 - Track: `docs/changelogs/changelogs.md`
 
 **Interfaces:**
+
 - Consumes: Cloned `upstream/main` commit `5a84b93f`.
 - Produces: Clean baseline commit on `main` preserving Romulus spec, plan, changelog, and master logo before code edits begin.
 
@@ -52,6 +54,7 @@ git commit -m "docs: add Romulus Milestone 1 spec, implementation plan, changelo
 ### Task 2: Prune Ping-Only Directories & Clean Workspace Configuration
 
 **Files:**
+
 - Delete: `apps/marketing/`, `apps/docs/`, `infra/`, `.repos/`, `.task-cache.json`
 - Modify: `pnpm-workspace.yaml` (remove `- infra/*`)
 - Modify: `vite.config.ts` (remove `./infra/task-cache/src/remoteCache.ts` import and marketing/infra ignore/task entries)
@@ -60,6 +63,7 @@ git commit -m "docs: add Romulus Milestone 1 spec, implementation plan, changelo
 - Modify: `scripts/release-smoke.ts` (remove `apps/docs`, `apps/marketing`, `infra/relay` manifest entries)
 
 **Interfaces:**
+
 - Consumes: Clean workspace on `main`.
 - Produces: Lean monorepo with installed dependencies (`node_modules/` via pnpm) capable of running `vp test run` and `typecheck`.
 
@@ -72,6 +76,7 @@ Remove-Item -Recurse -Force apps/marketing, apps/docs, infra, .repos, .task-cach
 - [x] **Step 2: Clean workspace and build configuration references**
 
 Update:
+
 1. `pnpm-workspace.yaml`: remove `- infra/*`.
 2. `vite.config.ts`: remove `import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";`, set `const taskCacheConfig = { scripts: false };`, and remove any `infra/task-cache/**` or `apps/marketing/**` or `@t3tools/docs` / `@t3tools/marketing` entries.
 3. `knip.jsonc`: remove `apps/docs`, `apps/marketing`, `infra/task-cache`, `infra/relay` workspace entries.
@@ -95,12 +100,14 @@ git commit -m "chore: prune Ping-only marketing, docs, infra, and reference repo
 ### Task 3: Hard-Cut Server Product Analytics & Identity Persistence
 
 **Files:**
+
 - Modify: `apps/server/src/telemetry/AnalyticsService.ts`
 - Modify: `apps/server/src/telemetry/Identify.ts`
 - Test: `apps/server/src/telemetry/AnalyticsService.test.ts`
 - Test: `apps/server/src/telemetry/Identify.test.ts`
 
 **Interfaces:**
+
 - Produces in `apps/server/src/telemetry/AnalyticsService.ts`:
   - `export const wslDistroFamily: (distroName: string) => string | undefined`
   - `export class AnalyticsService` with `{ record: (...) => Effect.Effect<boolean>; flush: Effect.Effect<void>; recordOwners: (...) => Effect.Effect<void> }`
@@ -115,6 +122,7 @@ git commit -m "chore: prune Ping-only marketing, docs, infra, and reference repo
 - [x] **Step 1: Write failing privacy-guarantee tests in `AnalyticsService.test.ts` and `Identify.test.ts`**
 
 Replace the old delivery/retry tests with strict zero-telemetry tests asserting:
+
 1. `AnalyticsService.record(...)` always returns `false` even when `T3CODE_TELEMETRY_ENABLED=true`, `T3CODE_TELEMETRY_HOST`, and `T3CODE_TELEMETRY_KEY` are set, and `HttpClient` receives **0 requests** across `record`, `recordOwners`, and `flush`.
 2. `getTelemetryIdentity` returns `{ distinctId: null, installId: null }` without creating or reading `anonymousIdPath`, `.claude.json`, or `.codex/auth.json`.
 3. `getServerOwners` always returns `[]` without reading secret store or auth files.
@@ -128,10 +136,12 @@ Expected: FAIL because current `AnalyticsService` queues/sends events and `Ident
 - [x] **Step 3: Replace `AnalyticsService.ts` and `Identify.ts` with pure zero-network, zero-disk no-op implementations**
 
 In `apps/server/src/telemetry/AnalyticsService.ts`:
+
 - Delete `HttpClient`, `HttpClientRequest`, `HttpClientResponse`, `TelemetryEnvConfig`, `https://ingest.t3.codes`, hardcoded `phc_...` key, batch buffer, retry timers, and finalizer flush.
 - Keep `wslDistroFamily`, `AnalyticsService` tag with exact method types, `make = Effect.succeed(AnalyticsService.of({ record: () => Effect.succeed(false), flush: Effect.void, recordOwners: () => Effect.void }))`, and `export const layer = Layer.effect(AnalyticsService, make)`.
 
 In `apps/server/src/telemetry/Identify.ts`:
+
 - Keep exported schema/interface/error classes for type compatibility.
 - Make `getTelemetryIdentity = Effect.succeed({ distinctId: null as string | null, installId: null as string | null })` and `getServerOwners = Effect.succeed([] as ReadonlyArray<TelemetryOwner>)`.
 
@@ -152,6 +162,7 @@ git commit -m "feat(privacy): remove server product analytics transport and iden
 ### Task 4: Strip Axiom Relay Tracing & Mobile `expo-observe` Crash Reporting
 
 **Files:**
+
 - Modify: `packages/shared/src/relayTracing.ts`
 - Modify: `packages/shared/src/otelEnvironment.ts` (`isRelayTracingEnabled` always returns `false`)
 - Modify: `apps/server/src/cloud/publicConfig.ts` (`resolveRelayClientTracingConfig` always returns `null`)
@@ -165,6 +176,7 @@ git commit -m "feat(privacy): remove server product analytics transport and iden
 - Test: `packages/shared/src/otelEnvironment.test.ts`, `apps/server/src/cloud/publicConfig.test.ts`, `apps/mobile/src/features/observability/tracing.test.ts`
 
 **Interfaces:**
+
 - Produces in `packages/shared/src/relayTracing.ts`:
   - `RelayClientTracingConfig`, `RelayClientTracingResource`, `RelayClientTracer`, `withRelayClientTracing`, `withLocalTracing`, `nonInterferingTracer`
   - `layer(...)` unconditionally returns `Layer.succeed(RelayClientTracer, Option.none())` with zero `OtlpTracer`, `HttpClient`, or `X-Axiom-Dataset` code.
@@ -175,6 +187,7 @@ git commit -m "feat(privacy): remove server product analytics transport and iden
 - [x] **Step 1: Update tests to assert zero Axiom export and disabled relay tracing**
 
 Update `apps/mobile/src/features/observability/tracing.test.ts`, `apps/server/src/cloud/publicConfig.test.ts`, and `packages/shared/src/otelEnvironment.test.ts` so they assert:
+
 - `RelayTracing.layer(...)` never exports spans or makes HTTP calls even with non-null config.
 - `isRelayTracingEnabled(...)` always returns `false`.
 - `resolveRelayClientTracingConfig(...)` and `resolveTracingConfig()` always return `null`.
@@ -213,12 +226,14 @@ git commit -m "feat(privacy): remove Axiom relay tracing and mobile expo-observe
 ### Task 5: Hard-Disable Agent Feedback Phone-Home
 
 **Files:**
+
 - Modify: `apps/server/src/environment/ServerEnvironment.ts` (`agentFeedback: false`)
 - Modify: `apps/server/src/feedback/FeedbackService.ts` (`submit` always fails with `FeedbackOffError`)
 - Modify: `apps/server/src/feedback/FeedbackStore.ts` (`deliver` never calls `analytics.record`, always marks `sent = 0`, `allowedBy` always fails with `FeedbackOffError`)
 - Test: `apps/server/src/feedback/FeedbackService.test.ts`
 
 **Interfaces:**
+
 - Produces: `FeedbackService.submit` fails deterministically with `FeedbackOffError`; `ServerEnvironment` advertises `capabilities.agentFeedback = false` so Web and Mobile Settings UIs automatically hide the Labs remote feedback selector.
 
 - [x] **Step 1: Update `FeedbackService.test.ts` to assert remote agent feedback is permanently disabled**
@@ -253,10 +268,12 @@ git commit -m "feat(privacy): permanently disable remote agent feedback reportin
 ### Task 6: Offline-First Model Manifest & `lucasram20/Romulus` Retarget
 
 **Files:**
+
 - Modify: `apps/server/src/provider/ModelManifest.ts`
 - Test: `apps/server/src/provider/ModelManifest.test.ts`
 
 **Interfaces:**
+
 - Produces in `apps/server/src/provider/ModelManifest.ts`:
   - `MODEL_MANIFEST_URL = "https://raw.githubusercontent.com/lucasram20/Romulus/main/apps/server/src/provider/model-manifest.json"`
   - `ROMULUS_REMOTE_MODEL_MANIFEST_ENV = "ROMULUS_REMOTE_MODEL_MANIFEST"` (only fetches remotely when explicitly `"true"` or `"1"`; defaults to bundled `BUNDLED_MODEL_MANIFEST` with zero HTTP requests).
@@ -264,6 +281,7 @@ git commit -m "feat(privacy): permanently disable remote agent feedback reportin
 - [x] **Step 1: Add failing tests in `ModelManifest.test.ts`**
 
 Add tests asserting:
+
 1. By default (without `ROMULUS_REMOTE_MODEL_MANIFEST=true`), `refresh`, `forceRefresh`, `refreshOnDemand`, and `refreshInBackground` make **0 HTTP requests** and return `BUNDLED_MODEL_MANIFEST`.
 2. When `ROMULUS_REMOTE_MODEL_MANIFEST=true`, fetching targets `https://raw.githubusercontent.com/lucasram20/Romulus/main/apps/server/src/provider/model-manifest.json`.
 
@@ -293,12 +311,14 @@ git commit -m "feat(privacy): default model manifest offline and retarget opt-in
 ### Task 7: CLI Argument Secret Redaction in Rust `resource-monitor` & Server `resourceTelemetry`
 
 **Files:**
+
 - Modify: `native/resource-monitor/src/main.rs`
 - Create: `apps/server/src/resourceTelemetry/CommandRedaction.ts`
 - Test: `apps/server/src/resourceTelemetry/CommandRedaction.test.ts`
 - Modify: `apps/server/src/resourceTelemetry/Model.ts` (apply `redactProcessCommand` on every retained `ResourceTelemetryProcess.command`)
 
 **Interfaces:**
+
 - Produces in Rust (`native/resource-monitor/src/main.rs`):
   - `fn redact_command_args(args: &[String]) -> String`
   - Redacts values after sensitive flags (`--token`, `--api-key`, `--apikey`, `--password`, `--passwd`, `--secret`, `--auth`, `--bearer`, `--key`, `--access-token`, `--refresh-token`, `--client-secret`, `--private-key`), `--flag=value` forms, `KEY=VALUE` env pairs matching `TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|AUTH|COOKIE|PRIVATE_KEY|CREDENTIAL`, `Authorization:`/`Bearer <tok>`, URL credentials (`scheme://user:pass@host`), and token prefixes (`sk-`, `ghp_`, `gho_`, `github_pat_`, `xoxb-`, `xoxp-`, `AIza`, `AKIA`, `phc_`).
@@ -312,9 +332,10 @@ Cover all secret shapes: `--token secret`, `--api-key=sk-12345`, `OPENAI_API_KEY
 - [x] **Step 2: Run tests to verify failure**
 
 Run:
+
 - `cargo test --locked --manifest-path native/resource-monitor/Cargo.toml`
 - `pnpm exec vp test run apps/server/src/resourceTelemetry/CommandRedaction.test.ts`
-Expected: FAIL before redaction functions are implemented.
+  Expected: FAIL before redaction functions are implemented.
 
 - [x] **Step 3: Implement `redact_command_args` in `native/resource-monitor/src/main.rs` and `redactProcessCommand` in `apps/server/src/resourceTelemetry/CommandRedaction.ts` + wire into `Model.ts`**
 
@@ -323,9 +344,10 @@ Apply `redact_command_args` at line ~747 of `native/resource-monitor/src/main.rs
 - [x] **Step 4: Run Rust and TS tests to verify pass**
 
 Run:
+
 - `cargo test --locked --manifest-path native/resource-monitor/Cargo.toml`
 - `pnpm exec vp test run apps/server/src/resourceTelemetry/CommandRedaction.test.ts apps/server/src/resourceTelemetry/Model.test.ts apps/server/src/resourceTelemetry/ResourceTelemetry.test.ts`
-Expected: PASS (0 failures).
+  Expected: PASS (0 failures).
 
 - [x] **Step 5: Commit**
 
@@ -339,10 +361,12 @@ git commit -m "feat(privacy): redact sensitive CLI flags and tokens in resource 
 ### Task 8: Automated Privacy Guardrail Script (`scripts/audit-privacy.ts`)
 
 **Files:**
+
 - Create: `scripts/audit-privacy.ts`
 - Modify: `package.json` (ensure `"audit:privacy": "node scripts/audit-privacy.ts"` is wired)
 
 **Interfaces:**
+
 - Produces: Standalone Node TypeScript script exiting 0 only when zero banned patterns exist in `apps/`, `packages/`, and `native/`:
   1. `ingest.t3.codes`
   2. `phc_[A-Za-z0-9]{10,}`
@@ -372,9 +396,10 @@ git commit -m "chore(privacy): add automated privacy guardrail audit script"
 ### Task 9: Romulus Rebrand, Derived Icon Pipeline & `TRADEMARK.md` Compliance
 
 **Files:**
+
 - Create: `scripts/generate-romulus-icons.py`
 - Regenerate all icon assets in `assets/prod/`, `assets/dev/`, `assets/nightly/`, `apps/web/public/`, `apps/mobile/assets/` from `assets/logos/romulus-logo.png` (removing all T3 logo assets & `t3-*` brand icons or updating `scripts/lib/brand-assets.ts` to Romulus filenames)
-- Modify: `apps/web/src/components/T3Wordmark.tsx` & `apps/mobile/src/components/T3Wordmark.tsx` (replace T3 glyph path with clean minimalist Romulus twin-scroll silhouette mark; keep component export name or alias so callers compile seamlessly while rendering zero T3 mark)
+- Modify: `apps/web/src/components/RomWordmark.tsx` & `apps/mobile/src/components/RomWordmark.tsx` (replace T3 glyph path with clean minimalist Romulus twin-scroll silhouette mark; keep component export name or alias so callers compile seamlessly while rendering zero T3 mark)
 - Modify: `apps/web/src/branding.ts`, `apps/web/index.html`, `apps/web/public/manifest.webmanifest`
 - Modify: `apps/desktop/package.json` (`productName: "Romulus"`), `apps/desktop/src/app/DesktopEnvironment.ts` (`APP_BASE_NAME = "Romulus"`, `com.lucasram20.romulus`), `apps/desktop/resources/linux/` (rename metainfo to `com.lucasram20.romulus.metainfo.xml`)
 - Modify: `apps/server/package.json` (add `"romulus": "./dist/bin.mjs"` bin, repository `https://github.com/lucasram20/Romulus`), `packages/shared/src/cliRelease.ts` (`CLI_RELEASE_REPOSITORY = "lucasram20/Romulus"`, archive prefix `romulus-`), `apps/server/src/cli/update.ts` (Romulus messaging & repo)
@@ -385,6 +410,7 @@ git commit -m "chore(privacy): add automated privacy guardrail audit script"
 - Update affected unit tests (`apps/desktop/src/app/DesktopEnvironment.test.ts`, `apps/desktop/src/app/DesktopAppIdentity.test.ts`, `apps/server/src/cli/update.test.ts`, `packages/shared/src/cliRelease.test.ts`, `apps/web/src/branding.logic.test.ts`, etc.)
 
 **Interfaces:**
+
 - Produces: Zero T3 logo/icon/wordmark visual assets anywhere in the repo; consistent `Romulus` user-facing brand across Desktop, Web, CLI, and Mobile; auto-update & download URLs pointing to `https://github.com/lucasram20/Romulus`.
 
 - [x] **Step 1: Write and run `scripts/generate-romulus-icons.py` from `assets/logos/romulus-logo.png`**
@@ -393,7 +419,7 @@ Generate clean multi-size PNGs (`16`, `32`, `180`, `192`, `512`, `1024`), multi-
 
 - [x] **Step 2: Replace `T3Wordmark.tsx` on web and mobile with the Romulus column-spirit emblem**
 
-Replace the T3 letterform SVG path in both `apps/web/src/components/T3Wordmark.tsx` and `apps/mobile/src/components/T3Wordmark.tsx` with a crisp geometric silhouette of the Romulus Roman Column Spirit (twin rounded volute crown + column body + twin round eyes), with `accessibilityLabel="Romulus"` / `aria-label="Romulus"`.
+Replace the T3 letterform SVG path in both `apps/web/src/components/RomWordmark.tsx` and `apps/mobile/src/components/RomWordmark.tsx` with a crisp geometric silhouette of the Romulus Roman Column Spirit (twin rounded volute crown + column body + twin round eyes), with `accessibilityLabel="Romulus"` / `aria-label="Romulus"`.
 
 - [x] **Step 3: Apply user-facing Romulus branding, bundle IDs, CLI bin, and `lucasram20/Romulus` URLs**
 
@@ -418,6 +444,7 @@ git commit -m "feat(branding): rebrand T3 Code to Romulus with derived icons and
 ### Task 10: GitHub-Hosted CI/CD Workflows for `lucasram20/Romulus`
 
 **Files:**
+
 - Delete: all Ping-internal and Blacksmith workflows in `.github/workflows/`
 - Create: `.github/workflows/ci.yml`
 - Create: `.github/workflows/release.yml`
@@ -425,6 +452,7 @@ git commit -m "feat(branding): rebrand T3 Code to Romulus with derived icons and
 - Create: `.github/workflows/mobile-android-apk.yml`
 
 **Interfaces:**
+
 - Produces: 100% free GitHub-hosted workflows (`ubuntu-latest`, `windows-latest`, `macos-latest`) with zero Blacksmith runners and zero required paid secrets (signing optional when secrets exist).
 
 - [x] **Step 1: Delete upstream Ping-specific workflows**
@@ -463,9 +491,11 @@ git commit -m "ci: configure free GitHub-hosted CI, desktop/CLI release, and And
 ### Task 11: Full Verification Gate & Changelog Finalization
 
 **Files:**
+
 - Modify: `docs/changelogs/changelogs.md`
 
 **Interfaces:**
+
 - Consumes: All changes from Tasks 1–10.
 - Produces: Fresh verification evidence across every requirement and finalized changelog.
 
@@ -476,6 +506,7 @@ Record all completed Milestone 1 sections (Privacy & Telemetry Removal, Romulus 
 - [x] **Step 2: Run full verification suite (fresh commands, zero assumptions)**
 
 Run:
+
 1. `pnpm run audit:privacy`
 2. `cargo test --locked --manifest-path native/resource-monitor/Cargo.toml`
 3. Targeted Vitest suites across all modified areas (server telemetry/feedback/manifest/resourceTelemetry/cli, shared otelEnvironment/cliRelease, desktop identity/environment/updates, mobile observability)
