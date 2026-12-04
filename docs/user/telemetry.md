@@ -1,38 +1,19 @@
-# Product usage data and diagnostics
+# Privacy, Telemetry, and Local Diagnostics
 
-T3 Code sends lightweight product usage events and relay connection traces to keep the app reliable and fast. Prompts, responses, file contents, and credentials are never included (unless you explicitly approve an [agent feedback](#agent-feedback) card with conversation text attached).
+**Romulus sends zero product usage analytics, zero Axiom relay traces, zero mobile crash reports, and zero remote agent feedback.**
 
-## Product usage events
+All upstream T3/Ping telemetry transports, hardcoded ingest keys, install/owner ID generators, and `expo-observe` dispatchers have been removed from the codebase and are guarded by an automated CI check (`pnpm run audit:privacy`).
 
-The server sends usage events to `ingest.t3.codes` under a hashed random install ID (plus a hashed T3 Connect account ID when signed in, and random client device IDs). Events contain provider, catalog model name (non-catalog models report as custom), reasoning effort, permission mode, turn/request outcome, duration, release channel, and token counts.
+## What is removed / disabled permanently
 
-## Disable telemetry
+- **Product usage analytics (`apps/server/src/telemetry/`):** Transport, batching, `ingest.t3.codes`, PostHog keys, and install/owner identity persistence are removed. Setting `T3CODE_TELEMETRY_ENABLED=true` has no effect.
+- **Relay connection tracing (`packages/shared/src/relayTracing.ts`, server, web, mobile):** Axiom OTLP export is removed.
+- **Mobile crash reporting (`apps/mobile/`):** `expo-observe` has been removed. Local on-device startup crash viewing remains strictly local.
+- **Remote agent feedback (`apps/server/src/feedback/`):** Permanently disabled (`agentFeedback: false` capability; `FeedbackService.submit` always returns `FeedbackOffError`).
+- **Startup remote model manifest fetch (`apps/server/src/provider/ModelManifest.ts`):** Disabled by default; Romulus serves its bundled `model-manifest.json` offline. To opt in to fetching updates from `lucasram20/Romulus`, set `ROMULUS_REMOTE_MODEL_MANIFEST=true`.
 
-- **Server / CLI**: Set `T3CODE_TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1` before starting (`DO_NOT_TRACK=1` takes precedence). CI environments (`CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `JENKINS_URL`) disable telemetry by default unless `T3CODE_TELEMETRY_ENABLED=true`.
-- **Desktop app**: Export `T3CODE_TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1` in your shell profile (macOS/Linux) or user environment variables (Windows) and restart.
-- **Managed policy**: Administrators can set `"telemetry": false` in [managed policy](./managed-policy.md#other-capabilities) for servers and desktop apps.
-- **Mobile app**: Toggle **Send crash reports** and **Send connection traces** separately in **Settings → About T3 Code → Diagnostics**.
+## Local-only diagnostics (never leave your machine)
 
-## Relay connection diagnostics
-
-T3 Connect sends connection timings, request paths, environment/thread IDs, and error types (no addresses, logs, or stack frames) to Axiom. Disabled by the server telemetry opt-outs above or by `T3CODE_OTEL_SDK_DISABLED` / `OTEL_SDK_DISABLED`.
-
-## Agent feedback
-
-Optional tool for agents to report T3 Code bugs or missing capabilities. Configure in **Settings → Labs → Agent feedback**:
-
-- **Off** (default): Feedback tools and `t3 feedback` are disabled.
-- **When I ask**: Agents submit a report only when you ask, shown as an interactive approval card before anything leaves your machine.
-- **Automatic**: Also sends minimal automated reports (problem kind + tool/command name only—no text or conversation) when an agent hits a T3 tool failure; enables `t3 feedback` CLI reporting (up to 10/hour).
-
-Approval cards show exact payloads (expected/actual/workaround, turn outline with no text, and optional **Include the conversation** up to 16 KB). File paths, usernames, hostnames, git remotes, and secret-like strings are scrubbed before saving, and reports use one-off random IDs. Inspect local reports with `t3 feedback list [--json]`.
-
-## Agent activity for mobile notifications
-
-**Settings → Sharing & access → Publish agent activity** sends project/thread titles, model names, and turn status to the T3 Connect relay for [mobile notifications and live activities](./mobile-notifications.md). This is independent of telemetry—turn it off directly on the host if you don't want it.
-
-## Export diagnostics to your own OpenTelemetry receiver
-
-Open **Settings → Maintenance → Diagnostics** (per environment) and enter OTLP HTTP endpoints (e.g. `http://localhost:4318/v1/traces`), save, and restart the server. Use **Test** to verify connectivity.
-
-`T3CODE_OTLP_*_URL` and standard `OTEL_EXPORTER_OTLP_*` env vars override saved settings (use `T3CODE_OTLP_HEADERS` / `T3CODE_OTLP_PROTOCOL=http/protobuf` or the standard `OTEL_EXPORTER_OTLP_*` equivalents for auth and protobuf).
+- **Local trace files (`server.trace.ndjson`):** Rotated local NDJSON spans inspectable offline via `romulus trace summary`.
+- **Local process & resource monitor (`native/resource-monitor`):** Stays local to your Diagnostics view and automatically redacts sensitive CLI flags, `KEY=VALUE` secrets, `Authorization: Bearer` tokens, URL credentials, and API keys to `[REDACTED]`.
+- **Self-hosted OpenTelemetry export (opt-in):** Off unless you explicitly configure your own OTLP collector URL in Settings → Maintenance → Diagnostics or via `T3CODE_OTLP_*_URL` / `OTEL_EXPORTER_OTLP_*` environment variables.

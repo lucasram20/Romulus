@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.lucasram20.romulus</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Romulus</name>
+  <summary>Privacy-first desktop GUI for coding agents</summary>
+  <developer id="com.lucasram20">
+    <name>Romulus Contributors</name>
+  </developer>
+  <description>
+    <p>
+      Romulus is an unofficial, privacy-first, zero-telemetry desktop app for
+      coding agents forked from T3 Code. Work with your existing agent
+      subscriptions, review code changes, and run commands in your projects.
+    </p>
+  </description>
+  <launchable type="desktop-id">romulus.desktop</launchable>
+  <icon type="stock">romulus</icon>
+  <provides>
+    <binary>romulus</binary>
+  </provides>
+  <categories>
+    <category>Development</category>
+  </categories>
+  <url type="homepage">https://github.com/lucasram20/Romulus</url>
+  <url type="bugtracker">https://github.com/lucasram20/Romulus/issues</url>
+  <url type="vcs-browser">https://github.com/lucasram20/Romulus</url>
+</component>

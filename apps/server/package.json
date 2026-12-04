@@ -4,10 +4,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/pingdotgg/t3code",
+    "url": "https://github.com/lucasram20/Romulus",
     "directory": "apps/server"
   },
   "bin": {
+    "romulus": "./dist/bin.mjs",
     "t3": "./dist/bin.mjs"
   },
   "files": [
