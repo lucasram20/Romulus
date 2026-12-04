@@ -9,16 +9,38 @@
 <h1 align="center">Romulus</h1>
 
 <p align="center">
-  <strong>A zero-telemetry, privacy-first open-source rebrand of T3 Code for driving coding agents across Desktop, Web, CLI, and Mobile.</strong>
+  <strong>A zero-telemetry, privacy-first open-source coding agent platform — rewritten with Tauri v2 &amp; Rust for Desktop (Windows, macOS, Linux) with an Astro + React frontend, while keeping Android &amp; iOS Mobile on React Native / Expo.</strong>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/branch-dev--nightly-7c3aed?style=for-the-badge&logo=git&logoColor=white" alt="Branch: dev-nightly" />
+  <img src="https://img.shields.io/badge/Rust-000000?style=for-the-badge&logo=rust&logoColor=white" alt="Rust" />
+  <img src="https://img.shields.io/badge/Tauri_v2-24C8D8?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri v2" />
+  <img src="https://img.shields.io/badge/Astro-BC52EE?style=for-the-badge&logo=astro&logoColor=white" alt="Astro" />
+  <img src="https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB" alt="React" />
+  <img src="https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript" />
+  <img src="https://img.shields.io/badge/Tailwind_CSS-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white" alt="Tailwind CSS" />
+  <img src="https://img.shields.io/badge/SQLite-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite" />
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/React_Native-20232A?style=for-the-badge&logo=react&logoColor=61DAFB" alt="React Native" />
+  <img src="https://img.shields.io/badge/Expo-000020?style=for-the-badge&logo=expo&logoColor=white" alt="Expo" />
+  <img src="https://img.shields.io/badge/Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin" />
+  <img src="https://img.shields.io/badge/Swift-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift" />
 </p>
 
 <p align="center">
   <a href="https://github.com/lucasram20/Romulus/releases"><strong>Releases</strong></a> ·
+  <a href="#tech-stack">Tech Stack</a> ·
   <a href="#why-telemetry-was-stripped">Privacy &amp; Why Telemetry Was Stripped</a> ·
   <a href="#release-builds">Desktop &amp; Mobile Builds</a> ·
+  <a href="./docs/specs/2026-12-04-romulus-milestone2-design.md">Milestone 2 Spec</a> ·
   <a href="#open-source-license--legal-compliance">MIT License</a> ·
   <a href="./docs/changelogs/changelogs.md">Changelog</a>
 </p>
+
+> **Development Branch (`dev-nightly`):** This branch hosts **Milestone 2** — the **Tauri v2 + Rust** backend/desktop rewrite (Windows, macOS, and Linux) and **Astro + React** frontend port — keeping `main` cleanly on the stable `v0.1.x` release line. The **Android and iOS mobile apps (`apps/mobile`) keep their existing React Native / Expo + Kotlin / Swift tech stack** and stay wire-compatible with the Rust backend.
 
 > **Unofficial Fork Notice:** Romulus is an independent, unofficial fork of the MIT-licensed source code of [`pingdotgg/t3code`](https://github.com/pingdotgg/t3code). It is **not affiliated with, endorsed by, or maintained by T3 Tools, Inc.** All T3 brand marks, logos, wordmarks, and application icons have been removed and replaced with original Romulus branding. Upstream MIT copyright and permission notices are preserved verbatim in [LICENSE](./LICENSE).
 
@@ -26,11 +48,23 @@
 
 ## Overview
 
-**Romulus** is T3 Code rebranded with an original visual identity and **strict zero-telemetry guarantees**, while keeping **every core coding-agent feature intact**:
+**Romulus** is T3 Code rewritten with **Tauri v2** with **Rust** at its backend, an original visual identity, and **strict zero-telemetry guarantees**, while keeping **every core coding-agent feature intact**:
 
-- Multi-agent control plane supporting **Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and ACP agents**
-- Multi-surface clients across **Windows, macOS, Linux Desktop**, **Web**, **CLI (`rom` / `romulus`)**, and **Android & iOS Mobile**
-- Full thread orchestration, checkpoints, diff review, integrated terminal, git worktrees, local/LAN/Tailscale remote environments, and local diagnostics
+- **Desktop & Backend (Windows, macOS, Linux):** Lightweight **Tauri v2** desktop shell with an in-process **Rust** backend (`crates/*`), native `rom` CLI, SQLite (`statev2.sqlite`) compatibility, and an **Astro + React** web frontend reusing Romulus's full UI component library
+- **Mobile (Android & iOS — Unchanged Stack):** Native **React Native / Expo** app with **Kotlin** & **Swift** modules stays on its existing tech stack and connects seamlessly over the same WebSocket/HTTP protocol
+- Multi-agent control plane supporting **Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and ACP agents (including Mistral Vibe)**
+- Full thread orchestration, subagent delegation, checkpoints, diff review, integrated terminal, git worktrees, local/LAN/Tailscale remote environments, and local diagnostics
+
+---
+
+## Tech Stack
+
+| Surface                                   | Stack                                                                                                                                                                                                                                                                                                                                                                                                                                   | Notes                                                                                                |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| **Desktop Shell (Windows, macOS, Linux)** | ![Tauri v2](https://img.shields.io/badge/Tauri_v2-24C8D8?style=flat-square&logo=tauri&logoColor=white) ![Rust](https://img.shields.io/badge/Rust-000000?style=flat-square&logo=rust&logoColor=white)                                                                                                                                                                                                                                    | Native OS webviews, low memory footprint, no bundled Electron/Node runtime                           |
+| **Backend & `rom` CLI**                   | ![Rust](https://img.shields.io/badge/Rust-000000?style=flat-square&logo=rust&logoColor=white) ![SQLite](https://img.shields.io/badge/SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white)                                                                                                                                                                                                                                       | Pure Rust orchestrator, providers/ACP, MCP server, PTY, Git/checkpoints, `statev2.sqlite` compatible |
+| **Web & Desktop UI**                      | ![Astro](https://img.shields.io/badge/Astro-BC52EE?style=flat-square&logo=astro&logoColor=white) ![React](https://img.shields.io/badge/React-20232A?style=flat-square&logo=react&logoColor=61DAFB) ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white) ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white) | Static Astro shell mounting Romulus's existing React 19 components & `packages/client-runtime`       |
+| **Mobile (Android & iOS)**                | ![React Native](https://img.shields.io/badge/React_Native-20232A?style=flat-square&logo=react&logoColor=61DAFB) ![Expo](https://img.shields.io/badge/Expo-000020?style=flat-square&logo=expo&logoColor=white) ![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?style=flat-square&logo=kotlin&logoColor=white) ![Swift](https://img.shields.io/badge/Swift-F05138?style=flat-square&logo=swift&logoColor=white)                      | Unchanged mobile tech stack — wire-compatible with the Rust backend                                  |
 
 ---
 
@@ -117,4 +151,4 @@ To comply strictly with upstream T3 Code's open-source license and trademark bou
 
 1. **MIT Source-Code License Compliance:** Full upstream copyright (`Copyright (c) 2026 T3 Tools Inc.`) and MIT permission/disclaimer notices are preserved verbatim in [LICENSE](./LICENSE), alongside `Copyright (c) 2026 Romulus Contributors` for our modifications.
 2. **Trademark Separation:** Upstream T3 Code's MIT license grants rights to the **source code only**, not to T3 Tools' trademarks, logos, or brand identity. Accordingly, Romulus removes all T3 wordmarks, logos, icons, and `TRADEMARK.md`, ships original Romulus artwork ([assets/logos/romulus-logo.png](./assets/logos/romulus-logo.png)) and distinct app identifiers (`com.lucasram20.romulus`), and clearly identifies itself as an independent, unofficial fork.
-3. **Full Transparency:** All changes, design specs ([docs/specs/2026-12-04-romulus-milestone1-design.md](./docs/specs/2026-12-04-romulus-milestone1-design.md)), and release build histories ([docs/changelogs/changelogs.md](./docs/changelogs/changelogs.md)) are maintained openly in this repository.
+3. **Full Transparency:** All changes, design specs ([Milestone 1](./docs/specs/2026-12-04-romulus-milestone1-design.md), [Milestone 2](./docs/specs/2026-12-04-romulus-milestone2-design.md)), and release build histories ([docs/changelogs/changelogs.md](./docs/changelogs/changelogs.md)) are maintained openly in this repository.
