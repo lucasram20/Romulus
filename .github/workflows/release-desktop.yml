@@ -67,5 +67,6 @@ jobs:
             release-out/*.AppImage
             release-out/*.deb
             release-out/*.yml
+            !release-out/builder-debug.yml
             release-out/*.blockmap
           if-no-files-found: error

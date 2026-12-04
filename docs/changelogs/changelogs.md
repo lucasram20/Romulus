@@ -2,6 +2,33 @@
 
 All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/t3code`) are documented in this file.
 
+## Romulus Release Builds - v0.1.14 (04/12/26)
+
+### Release [`v0.1.14`](https://github.com/lucasram20/Romulus/releases/tag/v0.1.14) — Settings / About Privacy, New Romulus Logo, Auto-Updater Sync & Installer Upgrades
+
+- **New Romulus geometric pixel-face logo & transparent icon set** (`assets/logos/romulus-logo.png`, `assets/logos/romulus-mark.png`, `scripts/generate-romulus-icons.py`):
+  - Extracted the white geometric pixel-face silhouette from the user-provided `Romulus.jpg` onto a crisp transparent background (`assets/logos/romulus-mark.png`) and crafted the transparent dark obsidian superellipse app badge (`assets/logos/romulus-logo.png`).
+  - Regenerated all Desktop (Windows `.ico`, macOS `.icns`, Linux PNGs), Web favicons/PWA icons, and Mobile (iOS, Android adaptive/monochrome/notification/splash) icon variants (`prod`, `nightly`, `dev`) and replaced the inline SVG/vector marks in `apps/web/src/components/T3Wordmark.tsx`, `apps/mobile/src/components/T3Wordmark.tsx`, `apps/mobile/assets/widget/T3Mark.svg`, `apps/mobile/modules/t3-agent-notifications/android/src/main/res/drawable/agent_activity_mark.xml`, and `apps/desktop/resources/dmg/dmg-background-{latest,nightly}.svg`.
+- **Synced all auto-updates and CLI/installer endpoints strictly to `lucasram20/Romulus`**:
+  - Defaulted desktop packaging publish config (`scripts/build-desktop-artifact.ts`) and Vite release metadata (`apps/web/vite.config.ts`) to `lucasram20/Romulus` even outside GitHub Actions.
+  - Added a runtime safeguard in `apps/desktop/src/updates/DesktopUpdates.ts` that redirects any `pingdotgg/t3code` GitHub feed in `app-update.yml` to `lucasram20/Romulus`.
+  - Excluded `builder-debug.yml` from uploaded desktop release artifacts in `.github/workflows/release-desktop.yml`.
+  - Updated CLI install scripts (`scripts/install.sh`, `scripts/install.ps1`), npm launcher (`scripts/npm-launcher/t3.mjs`), SSH runner (`packages/ssh/src/tunnel.ts`), server preflight/CLI install commands (`apps/server/src/cli/install.ts`, `apps/server/src/cloud/servicePreflight.ts`), Web install copy (`apps/web/src/components/InstallT3Commands.tsx`), troubleshooting URL (`packages/contracts/src/environmentHttp.ts`), and triage repo URL (`apps/server/src/triage/TriageService.ts`) to `lucasram20/Romulus`, and banned `t3.codes/install.{sh,ps1}` in `scripts/audit-privacy.ts`.
+- **Cross-platform existing-installation detection & in-place upgrade behavior**:
+  - **Windows NSIS (`apps/desktop/resources/installer.nsh`)**: added `!macro customInit` to detect existing Romulus installations via registry (`InstallLocation` / `DisplayVersion`) or existing install paths, preserve the existing directory (unless `/D=` is passed), and prompt interactive users to update in place while keeping silent (`/S`) and `electron-updater` (`--updated`) upgrades fully unattended.
+  - **Linux `.deb` (`apps/desktop/resources/linux/deb-before-install.sh`, `scripts/build-desktop-artifact.ts`)**: wired a `--before-install` (`preinst`) hook that detects existing installed versions and preserves `~/.t3/userdata` without terminating in-app `DebUpdater` processes.
+  - **macOS DMG (`apps/desktop/resources/dmg/dmg-background-{latest,nightly}.svg`)**: updated installer copy to clarify dragging Romulus into Applications to install or replace an older version in place.
+  - **CLI installers (`scripts/install.sh`, `scripts/install.ps1`)**: added existing Romulus CLI version detection to report in-place upgrades (`Updated Romulus <old> to <new>`).
+- **Replaced upstream T3 Code Legal & Privacy links in `Settings / About` and Onboarding** (`apps/web/src/components/settings/SettingsPanels.tsx`, `apps/web/src/legalLinks.ts`, `apps/web/src/components/settings/settingsSearch.ts`, `apps/web/src/components/onboarding/WelcomePage.tsx`, `apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx`):
+  - Replaced the `Legal` section's `T3 Code` Privacy Policy (`https://t3.codes/privacy-policy`) with **Privacy & open source**, clearly stating that Romulus is a privacy-hardened open-source fork with product telemetry, analytics, and crash reporting stripped out and linking to `https://github.com/lucasram20/Romulus#why-telemetry-was-stripped`.
+  - Updated **Open source licenses** copy to reference Romulus and its MIT open-source license while keeping the offline third-party notices viewer intact.
+  - Updated `Settings / About` **Mobile app** QR codes/links (`apps/web/src/components/settings/MobileAppSettingsRow.tsx`) from T3 Code's App Store / Google Play listings to Romulus GitHub Releases.
+  - Removed the mobile `SettingsLegal` WebView (`https://t3.codes/legal`) from `apps/mobile` (`Stack.tsx`, `SettingsAboutRouteScreen.tsx`, and removed `SettingsLegalRouteScreen.tsx`, `SettingsLegalDocumentRouteScreen.tsx`, `legal-document-url.ts`).
+- **Completed user-facing `"T3 Code"` → `"Romulus"` copy cleanup across Web, Desktop, Mobile, and shared client packages**:
+  - Updated remaining user-visible strings, dialogs, menus, error/recovery screens, boot error links (`apps/web/src/lib/bootError.ts`), desktop startup recovery (`apps/desktop/src/app/DesktopStartupRecovery.ts`), GitHub star prompt (`apps/web/src/components/GitHubStarPrompt.tsx`), default desktop release repository (`apps/web/src/components/desktopUpdate.logic.ts`), GNOME extension metadata, and new-project README template (`apps/server/src/project/ManagedProjectFolders.ts`), while preserving internal `~/.t3/userdata`, `t3` CLI shim marker, and legacy profile migration compatibility.
+  - Added `"Romulus"` to the proper-noun allowlist in `oxlint-plugin-t3code/rules/no-untranslated-copy.ts` and regenerated i18n catalogs across `apps/web`, `apps/mobile`, and `apps/desktop` (`i18n:check` passing with 0 leftover `"T3 Code"` entries in translation catalogs).
+- **Hardened `scripts/audit-privacy.ts`**: added `no-upstream-legal-or-store-links` rule banning upstream `t3.codes` legal/privacy/download URLs and T3 Code App Store / Google Play links from re-entering `apps/`, `packages/`, or `native/`.
+
 ## Romulus Release Builds - (04/12/26)
 
 ### Published Release: [`v0.1.13`](https://github.com/lucasram20/Romulus/releases/tag/v0.1.13)

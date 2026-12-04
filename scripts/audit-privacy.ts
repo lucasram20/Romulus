@@ -77,6 +77,13 @@ const RULES: ReadonlyArray<AuditRule> = [
     pattern: /u\.expo\.dev\/d763fcb8-d37c-41ea-a773-b54a0ab4a454/i,
   },
   {
+    id: "no-upstream-legal-or-store-links",
+    description:
+      "Banned upstream T3 Code legal, privacy policy, download, installer, or app store URL",
+    pattern:
+      /t3\.codes\/(?:privacy-policy|legal|terms-of-service|security-policy|download|install\.(?:sh|ps1))|apps\.apple\.com\/[^\s"']*t3-code|play\.google\.com\/[^\s"']*com\.t3tools\.t3code/i,
+  },
+  {
     id: "no-auth-file-in-telemetry",
     description: "Banned external provider auth file access inside telemetry/observability modules",
     pattern: /\.claude\.json|\.codex[\\/]+auth\.json/,

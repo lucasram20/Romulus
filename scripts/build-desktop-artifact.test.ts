@@ -19,7 +19,6 @@ import * as Sink from "effect/Sink";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { fromYaml } from "@t3tools/shared/schemaYaml";
 
 import {
   buildDesktopBundles,
@@ -543,18 +542,57 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.deepStrictEqual(release.publish, [
         {
           provider: "github",
-          owner: "pingdotgg",
-          repo: "t3code",
+          owner: "lucasram20",
+          repo: "Romulus",
           releaseType: "release",
         },
       ]);
     }).pipe(
       Effect.provide(
         ConfigProvider.layer(
-          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "pingdotgg/t3code" } }),
+          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "lucasram20/Romulus" } }),
         ),
       ),
     ),
+  );
+
+  it.effect(
+    "defaults desktop auto-updates to lucasram20/Romulus and wires installer upgrade hooks",
+    () =>
+      Effect.gen(function* () {
+        const win = yield* createBuildConfig(
+          "win",
+          "nsis",
+          "0.1.14",
+          false,
+          false,
+          undefined,
+          undefined,
+        );
+        const linux = yield* createBuildConfig(
+          "linux",
+          "AppImage",
+          "0.1.14",
+          false,
+          false,
+          undefined,
+          undefined,
+        );
+
+        assert.deepStrictEqual(win.publish, [
+          {
+            provider: "github",
+            owner: "lucasram20",
+            repo: "Romulus",
+            releaseType: "release",
+          },
+        ]);
+        assert.nestedPropertyVal(win, "nsis.include", "apps/desktop/resources/installer.nsh");
+        const debFpm = (linux.deb as { fpm: ReadonlyArray<string> }).fpm;
+        const beforeInstallIndex = debFpm.indexOf("--before-install");
+        assert.isAtLeast(beforeInstallIndex, 0);
+        assert.include(debFpm[beforeInstallIndex + 1] ?? "", "deb-before-install.sh");
+      }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
   );
 
   it.effect("unpacks web fonts and device models for macOS differential updates", () =>
@@ -648,7 +686,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }).pipe(
       Effect.provide(
         ConfigProvider.layer(
-          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "pingdotgg/t3code" } }),
+          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "lucasram20/Romulus" } }),
         ),
       ),
     ),
