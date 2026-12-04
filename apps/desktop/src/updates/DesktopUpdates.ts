@@ -68,6 +68,8 @@ const AUTO_UPDATE_STARTUP_DELAY = "15 seconds";
 const AUTO_UPDATE_POLL_INTERVAL = "1 hour";
 const AUTO_UPDATE_RETRY_DELAY = "2 minutes";
 const UPDATE_CHECK_WAIT = Duration.seconds(90);
+const ROMULUS_GITHUB_UPDATE_OWNER = "lucasram20";
+const ROMULUS_GITHUB_UPDATE_REPO = "Romulus";
 
 type UpdateAction = "check" | "download" | "install" | "install-recovery" | "channel";
 
@@ -1381,6 +1383,24 @@ export const make = Effect.gen(function* () {
           provider: "generic",
           url: policy.feedUrl,
         } as ElectronUpdater.ElectronUpdaterFeedUrl);
+      } else if (
+        Option.isSome(appUpdateYmlConfig) &&
+        appUpdateYmlConfig.value.provider === "github" &&
+        (appUpdateYmlConfig.value.owner?.toLowerCase() === "pingdotgg" ||
+          appUpdateYmlConfig.value.repo?.toLowerCase() === "t3code" ||
+          !appUpdateYmlConfig.value.owner ||
+          !appUpdateYmlConfig.value.repo)
+      ) {
+        // Never allow a Romulus desktop build to fetch updates from upstream pingdotgg/t3code.
+        const romulusFeed = {
+          provider: "github",
+          owner: ROMULUS_GITHUB_UPDATE_OWNER,
+          repo: ROMULUS_GITHUB_UPDATE_REPO,
+          releaseType:
+            appUpdateYmlConfig.value.releaseType === "prerelease" ? "prerelease" : "release",
+        } as const;
+        yield* Ref.set(appUpdateYmlConfigRef, Option.some(romulusFeed));
+        yield* electronUpdater.setFeedURL(romulusFeed as ElectronUpdater.ElectronUpdaterFeedUrl);
       }
 
       const settings = yield* desktopSettings.get;
@@ -1444,7 +1464,7 @@ export const make = Effect.gen(function* () {
       if (Option.isSome(channelBlockedReason(nextChannel))) {
         return yield* new DesktopUpdateChannelManagedError({
           channel: nextChannel,
-          policyMessage: policy.message ?? "Your administrator manages T3 Code updates.",
+          policyMessage: policy.message ?? "Your administrator manages Romulus updates.",
         });
       }
       // A background check holds the updater only briefly, so wait it out instead of refusing.
