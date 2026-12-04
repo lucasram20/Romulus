@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
 import { T3_HOME } from "../e2e.config.ts";
-import { environmentId, rpcClient, runPromise, test, WEB } from "./t3.ts";
+import { environmentId, rpcClient, runPromise, test, WEB } from "./rom.ts";
 
 const PROVIDER = SecretProviderId.make("scenario");
 const REFERENCE_A = "op://Scenario/GitHub/first";

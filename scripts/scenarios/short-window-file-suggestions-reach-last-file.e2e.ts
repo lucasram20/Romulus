@@ -7,7 +7,7 @@ import {
   openThreadWithManyFiles,
   wheelSuggestions,
 } from "./composer-menu.ts";
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 test(
   "In a short window, file suggestions wheel down to a last file the pointer can pick",

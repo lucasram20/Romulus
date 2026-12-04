@@ -1,6 +1,6 @@
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 const CHAPTERS = String.raw`{\rtf1\ansi\pard\pagebb Chapter one\par
 Chapter two\par

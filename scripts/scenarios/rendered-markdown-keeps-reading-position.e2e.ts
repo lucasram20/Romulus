@@ -2,7 +2,7 @@
 // The DOM lib types the functions this scenario runs in the page.
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 const sections = (name: string) =>
   Array.from(

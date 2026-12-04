@@ -1,6 +1,6 @@
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 test("Semicolon CSV keeps commas in names", WEB, async ({ t3, app, browser, screen }) => {
   const project = await t3.project("demo", {
