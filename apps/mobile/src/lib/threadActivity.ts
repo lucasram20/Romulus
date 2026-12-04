@@ -50,8 +50,8 @@ import {
   resolveT3McpToolDefinition,
   type T3McpToolLogo,
   type T3McpToolPresentation,
-} from "@t3tools/shared/t3McpToolPresentation";
-import { resolveT3McpToolPresentation } from "@t3tools/shared/t3McpToolPresentationCopy";
+} from "@t3tools/shared/romMcpToolPresentation";
+import { resolveT3McpToolPresentation } from "@t3tools/shared/romMcpToolPresentationCopy";
 import type {
   ChatAttachment,
   MessageId,

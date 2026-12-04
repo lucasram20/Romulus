@@ -10,7 +10,7 @@ python3 - "$module_dir" "$output/main.swift" <<'PYTHON'
 import sys
 from pathlib import Path
 module = Path(sys.argv[1])
-source = (module / "ios/T3ComposerEditorView.swift").read_text()
+source = (module / "ios/RomComposerEditorView.swift").read_text()
 source = source.replace("import ExpoModulesCore\n", "")
 stubs = """
 public final class AppContext {}

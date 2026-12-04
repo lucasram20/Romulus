@@ -5,7 +5,7 @@ import { TextInput, type TextInputInstance } from "react-native";
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { useScaledTextRole } from "../features/settings/appearance/useScaledTextRole";
 import { useNativePaste } from "../lib/useNativePaste";
-import type { ComposerEditorProps } from "./T3ComposerEditor.types";
+import type { ComposerEditorProps } from "./RomComposerEditor.types";
 
 export function ComposerEditor({
   ref,
@@ -73,4 +73,4 @@ export type {
   ComposerEditorProps,
   ComposerEditorSelection,
   ComposerTextPaste,
-} from "./T3ComposerEditor.types";
+} from "./RomComposerEditor.types";

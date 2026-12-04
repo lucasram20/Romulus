@@ -15,8 +15,8 @@ import {
   withAssistantCitationComment,
 } from "@t3tools/shared/assistantCitations";
 import { AssistantCitationSheet } from "./AssistantCitationSheet";
-import { ComposerEditor as NativeComposerEditor } from "../native/T3ComposerEditor";
-import type { ComposerEditorProps as NativeComposerEditorProps } from "../native/T3ComposerEditor";
+import { ComposerEditor as NativeComposerEditor } from "../native/RomComposerEditor";
+import type { ComposerEditorProps as NativeComposerEditorProps } from "../native/RomComposerEditor";
 import {
   appendComposerDraftAttachments,
   composerContextImportsAtom,
@@ -353,4 +353,4 @@ export type {
   ComposerEditorHandle,
   ComposerEditorSelection,
   ComposerTextPaste,
-} from "../native/T3ComposerEditor";
+} from "../native/RomComposerEditor";
