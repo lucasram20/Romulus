@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 
 import { SECOND_HOME, startSecondServer } from "./second-server.ts";
 import { run } from "./shell.ts";
-import { makeState, rpcClient, runPromise, test, WEB } from "./t3.ts";
+import { makeState, rpcClient, runPromise, test, WEB } from "./rom.ts";
 
 test(
   "Automatic machine selection uses the chosen project's workspace default",

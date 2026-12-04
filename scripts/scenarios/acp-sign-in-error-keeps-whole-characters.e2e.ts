@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 
 import { T3_HOME } from "../e2e.config.ts";
-import { rpcClient, runPromise, test, WEB } from "./t3.ts";
+import { rpcClient, runPromise, test, WEB } from "./rom.ts";
 
 const DETAIL = "Could not reach the demo sign-in server.";
 // The key emoji straddles the 500-unit limit on the agent's diagnostic.

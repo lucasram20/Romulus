@@ -5,7 +5,7 @@ import * as NodePath from "node:path";
 import { expect } from "e2e";
 
 import { T3_HOME } from "../e2e.config.ts";
-import { makeState, runPromise, test, WEB } from "./t3.ts";
+import { makeState, runPromise, test, WEB } from "./rom.ts";
 
 const FILE = "location-proof.ts";
 const ACP = `

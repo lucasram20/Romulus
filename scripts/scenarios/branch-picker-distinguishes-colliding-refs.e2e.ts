@@ -1,7 +1,7 @@
 import { expect } from "e2e";
 
 import { run } from "./shell.ts";
-import { runPromise, test, WEB } from "./t3.ts";
+import { runPromise, test, WEB } from "./rom.ts";
 
 test(
   "The composer branch picker keeps a local branch with the same name as a remote ref",

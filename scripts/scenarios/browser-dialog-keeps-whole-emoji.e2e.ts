@@ -3,7 +3,7 @@ import * as NodeHttp from "node:http";
 
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 // Each click opens an alert whose 4,000-character cap falls inside the emoji, then the flag.
 const PAGE = `<!doctype html>

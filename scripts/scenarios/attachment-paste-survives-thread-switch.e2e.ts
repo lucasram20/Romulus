@@ -2,7 +2,7 @@
 import { expect } from "e2e";
 
 import { pasteWideScreenshot } from "./image-compression-hold.ts";
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 declare global {
   interface Window {

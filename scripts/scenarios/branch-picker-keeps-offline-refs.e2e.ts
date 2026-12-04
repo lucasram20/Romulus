@@ -2,7 +2,7 @@ import { expect } from "e2e";
 
 import { SECOND_HOME, startSecondServer } from "./second-server.ts";
 import { run } from "./shell.ts";
-import { makeState, runPromise, test, WEB } from "./t3.ts";
+import { makeState, runPromise, test, WEB } from "./rom.ts";
 
 test(
   "Opening the branch picker offline keeps branches available after reload",

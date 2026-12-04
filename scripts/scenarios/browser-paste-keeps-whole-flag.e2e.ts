@@ -5,7 +5,7 @@ import * as NodeHttp from "node:http";
 
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 // A page-wide field that shows, and titles the tab with, how its text ends.
 const PAGE = `<!doctype html>

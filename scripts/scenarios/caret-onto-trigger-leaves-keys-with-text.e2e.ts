@@ -1,5 +1,5 @@
 import { expect } from "e2e";
-import { test, WEB } from "./t3.ts";
+import { test, WEB } from "./rom.ts";
 
 test(
   "Moving the caret onto /mod leaves editing keys with the text",
