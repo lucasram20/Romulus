@@ -402,32 +402,6 @@
       }
     ]
   ],
-  "ea21c65daf87e2cb": "Enter a name for this view.",
-  "e904762129dd1de6": ["Use ", ["max"], " characters or fewer."],
-  "171d2bd28d10fcc1": "A view with this name already exists.",
-  "e72bf3694ce42fdd": "equals",
-  "128f0ff976464016": "does not equal",
-  "5b87f053a6eade85": "is one of",
-  "6423fe9168b2edb6": "starts with",
-  "05c1655392b7b6f4": "exists",
-  "6c14f01f5493a9d3": ["Use at most ", ["max"], " filters."],
-  "bfb70041503745f6": ["Filter ", ["number"], " needs a path under body, headers or query."],
-  "997200b2ed842ff1": [
-    "Filter ",
-    ["number"],
-    " needs a path under body, headers or query, and at least one value."
-  ],
-  "448bc0ed8f61f0f1": [
-    "Filter ",
-    ["number"],
-    " needs a path under body, headers or query, and a value."
-  ],
-  "56bee13ecd65205d": "Stored securely, never shown to the agent",
-  "8e204ff0a93b163a": "Kept out of chat, in a private file this agent's commands can read for 24 hours",
-  "a378af4be3c2c500": "Kept out of chat, in private files this agent's commands can read for 24 hours",
-  "a5d0450a81e31cfa": "Paste the secret",
-  "5b9acf8a434c232e": "Saved securely and kept private",
-  "383ec0d25615ca90": ["Use a 1Password reference like ", ["example"], "."],
   "449bdf8b5897d197": [
     [
       "count",
@@ -2507,6 +2481,32 @@
       }
     ]
   ],
+  "ea21c65daf87e2cb": "Enter a name for this view.",
+  "e904762129dd1de6": ["Use ", ["max"], " characters or fewer."],
+  "171d2bd28d10fcc1": "A view with this name already exists.",
+  "e72bf3694ce42fdd": "equals",
+  "128f0ff976464016": "does not equal",
+  "5b87f053a6eade85": "is one of",
+  "6423fe9168b2edb6": "starts with",
+  "05c1655392b7b6f4": "exists",
+  "6c14f01f5493a9d3": ["Use at most ", ["max"], " filters."],
+  "bfb70041503745f6": ["Filter ", ["number"], " needs a path under body, headers or query."],
+  "997200b2ed842ff1": [
+    "Filter ",
+    ["number"],
+    " needs a path under body, headers or query, and at least one value."
+  ],
+  "448bc0ed8f61f0f1": [
+    "Filter ",
+    ["number"],
+    " needs a path under body, headers or query, and a value."
+  ],
+  "56bee13ecd65205d": "Stored securely, never shown to the agent",
+  "8e204ff0a93b163a": "Kept out of chat, in a private file this agent's commands can read for 24 hours",
+  "a378af4be3c2c500": "Kept out of chat, in private files this agent's commands can read for 24 hours",
+  "a5d0450a81e31cfa": "Paste the secret",
+  "5b9acf8a434c232e": "Saved securely and kept private",
+  "383ec0d25615ca90": ["Use a 1Password reference like ", ["example"], "."],
   "5887433c45d03e78": "Thread copied",
   "f8dd92a3549f906f": "Failed to copy thread",
   "86dc00963b0c0848": "PR link copied",
@@ -5398,18 +5398,6 @@
   "0c5496d6943d29a2": "This link names a pull request Romulus cannot read.",
   "7e2a2a42f64ae9aa": "This link has no prompt.",
   "301f05e07b3bf837": "This link names a repository Romulus cannot read.",
-  "f6dd82054d2c8b75": [
-    "After you stop, ",
-    ["environment"],
-    " sends the recording to OpenRouter. OpenRouter chooses who runs your model. T3 requests zero data retention; your OpenRouter account may allow safety retention."
-  ],
-  "3dddfb8a85fbfab9": [
-    "After you stop, ",
-    ["environment"],
-    " sends your recording and vocabulary hints, including project names, to ",
-    ["provider"],
-    "."
-  ],
   "dd12e4956281f080": "Link a pull request",
   "ed7f90b692b42cde": "Link pull requests",
   "766eecc1c2a407e8": "Unlink a pull request",
@@ -5525,6 +5513,18 @@
   "80aef62df7099103": "Preview an HTML page",
   "adc1435d48c7bf60": "Render an HTML page",
   "badd5d18a9ce67c5": "Send a message",
+  "f6dd82054d2c8b75": [
+    "After you stop, ",
+    ["environment"],
+    " sends the recording to OpenRouter. OpenRouter chooses who runs your model. T3 requests zero data retention; your OpenRouter account may allow safety retention."
+  ],
+  "3dddfb8a85fbfab9": [
+    "After you stop, ",
+    ["environment"],
+    " sends your recording and vocabulary hints, including project names, to ",
+    ["provider"],
+    "."
+  ],
   "0a88f7770070aeed": ["Terminal ", ["number"]],
   "c6fd2848c9e031cd": ["License entry ", ["number"], " is not an object."],
   "2b05c9878fcc5d2a": ["License entry ", ["number"], " has an invalid shape."],
@@ -5977,9 +5977,9 @@
       "v": "v"
     }
   ],
+  "08423c29da470aa7": "Send Message",
   "53f8c86c48b6c357": "Assistant quote",
   "6c2de1d96da46394": "Open quote",
-  "08423c29da470aa7": "Send Message",
   "0bb229440fb631b5": "New task",
   "876f4159bfb0513b": "Dismiss keyboard",
   "a0fc44bac27fef26": "Search",
@@ -9973,14 +9973,14 @@
   ],
   "ad3fe30b154b130f": "Threads",
   "e6535d88f90039cc": "Inherit",
-  "daf7725a67ee91fe": "Use the repository's t3.json, or initialize recursively.",
+  "f9dbe5ed9303c49f": "Use the repository's rom.json, or initialize recursively.",
   "4f2415e4e64f745b": "Recursive",
   "ce56f2b3158d3b23": "Initialize nested submodules too.",
   "6da640c1bb806b85": "Top level only",
   "8049865375899930": "Skip submodules declared inside other submodules.",
   "09df30a74c408235": "Skip",
   "e414418592c89ec9": "Leave submodules empty for a setup script.",
-  "750644884d474a34": "Use the repository's t3.json, or the current checkout.",
+  "770e4c8067864d95": "Use the repository's rom.json, or the current checkout.",
   "83a00a8b00f571db": "Current checkout",
   "5d846b3658d199c0": "Start new threads in the existing workspace.",
   "8026905e4e0749c4": "Give each new thread a separate checkout.",
