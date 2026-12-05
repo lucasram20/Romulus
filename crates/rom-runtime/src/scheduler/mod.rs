@@ -516,7 +516,8 @@ pub fn verify_webhook_signature(secret: &str, body: &[u8], signature_header: &st
     };
     mac.update(body);
     let expected = mac.finalize().into_bytes();
-    bool::from(expected.as_slice().ct_eq(provided.as_slice()))
+    let expected_bytes: &[u8] = &expected;
+    bool::from(expected_bytes.ct_eq(&provided))
 }
 
 /// Parameters for an incoming scheduled-task webhook delivery.
