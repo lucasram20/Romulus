@@ -945,19 +945,14 @@ async fn resize_and_clear_update_the_snapshot_and_the_stream() {
     let (_, receiver) = manager.subscribe(&id).expect("subscribe");
     let mut recorder = Recorder::new(receiver);
 
-    manager
-        .write(&id, b"echo rom-resize-ready\r")
-        .expect("write ready marker");
+    // Use a format command on Unix so kernel TTY input echo cannot match `rom-resize-ready`
+    // before the shell has actually booted and printed the marker.
+    #[cfg(unix)]
+    let ready_cmd: &[u8] = b"printf 'rom-resize-%s\\n' ready\r";
+    #[cfg(windows)]
+    let ready_cmd: &[u8] = b"echo rom-resize-ready\r";
+    manager.write(&id, ready_cmd).expect("write ready marker");
     match recorder.wait_for_output("rom-resize-ready").await {
-        Ok(()) => {}
-        Err(error) => panic!("{error}"),
-    }
-    // Wait for a second command so the shell has finished both echoing and printing
-    // `rom-resize-ready` before `clear()` runs (prevents macOS sh-3.2 echo/output split).
-    manager
-        .write(&id, b"echo rom-sync-marker\r")
-        .expect("write sync marker");
-    match recorder.wait_for_output("rom-sync-marker").await {
         Ok(()) => {}
         Err(error) => panic!("{error}"),
     }
