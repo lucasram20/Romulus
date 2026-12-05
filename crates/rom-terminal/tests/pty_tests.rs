@@ -952,6 +952,15 @@ async fn resize_and_clear_update_the_snapshot_and_the_stream() {
         Ok(()) => {}
         Err(error) => panic!("{error}"),
     }
+    // Wait for a second command so the shell has finished both echoing and printing
+    // `rom-resize-ready` before `clear()` runs (prevents macOS sh-3.2 echo/output split).
+    manager
+        .write(&id, b"echo rom-sync-marker\r")
+        .expect("write sync marker");
+    match recorder.wait_for_output("rom-sync-marker").await {
+        Ok(()) => {}
+        Err(error) => panic!("{error}"),
+    }
     let before = manager.snapshot(&id).expect("snapshot before clear");
 
     // Clear before resizing so Windows ConPTY's asynchronous resize repaint cannot race
