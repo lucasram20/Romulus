@@ -687,7 +687,8 @@ fn cursor_parser_reads_text_tools_and_results() {
 
 #[tokio::test]
 async fn cursor_command_is_built_without_a_persistent_session_process() {
-    let protocol = CursorProtocol::new(CursorConfig::default());
+    let binary = std::env::current_exe().expect("current exe");
+    let protocol = CursorProtocol::new(CursorConfig::default().with_binary_path(binary));
     let mut request = turn_request("hello");
     request
         .options
