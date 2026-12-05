@@ -18,7 +18,7 @@ use crate::state::ServerState;
 
 /// Fallback handler serving Astro `dist/` static assets and SPA routes while keeping `/api/*`,
 /// `/ws`, `/mcp`, `/oauth/*`, and `/.well-known/*` strictly non-SPA 404 JSON responses.
-pub async fn fallback_handler(
+pub(crate) async fn fallback_handler(
     State(state): State<ServerState>,
     method: Method,
     uri: Uri,

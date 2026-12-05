@@ -506,10 +506,9 @@ async fn orchestration_thread_transcript_handler(
     })))
 }
 
-fn load_thread_detail(
-    state: &ServerState,
-    thread_id: &str,
-) -> HttpResult<(Value, Vec<Value>, Vec<Value>, Vec<Value>, i64)> {
+type ThreadDetailTuple = (Value, Vec<Value>, Vec<Value>, Vec<Value>, i64);
+
+fn load_thread_detail(state: &ServerState, thread_id: &str) -> HttpResult<ThreadDetailTuple> {
     let tid = thread_id.to_owned();
     let result = state.services().storage.read(|conn| {
         let v2 = projections::get_v2_thread(conn, &tid)?;
