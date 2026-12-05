@@ -158,10 +158,10 @@ fn is_tool_item(item_type: &str) -> bool {
 }
 
 fn item_success(item: &Value) -> bool {
-    match json_string(item, "status").as_deref() {
-        Some("failed") | Some("declined") | Some("cancelled") => false,
-        _ => true,
-    }
+    !matches!(
+        json_string(item, "status").as_deref(),
+        Some("failed") | Some("declined") | Some("cancelled")
+    )
 }
 
 fn turn_usage(frame: &Value) -> Option<TokenUsage> {

@@ -1217,10 +1217,10 @@ pub fn acp_session_new_frame(id: u64, cwd: &Path, mcp_servers: &[McpBridgeInject
                 "args": server.args,
                 "env": server.env,
             });
-            if let Some(url) = &server.http_url {
-                if let Some(object) = entry.as_object_mut() {
-                    object.insert("url".to_string(), Value::from(url.clone()));
-                }
+            if let Some(url) = &server.http_url
+                && let Some(object) = entry.as_object_mut()
+            {
+                object.insert("url".to_string(), Value::from(url.clone()));
             }
             entry
         })
@@ -1265,10 +1265,10 @@ pub fn acp_permission_response_frame(request_id: &str, allow: bool, reason: Opti
         if let Some(object) = outcome.as_object_mut() {
             object.insert("optionId".to_string(), Value::from("allow_once"));
         }
-    } else if let Some(reason) = reason {
-        if let Some(object) = outcome.as_object_mut() {
-            object.insert("reason".to_string(), Value::from(reason.to_string()));
-        }
+    } else if let Some(reason) = reason
+        && let Some(object) = outcome.as_object_mut()
+    {
+        object.insert("reason".to_string(), Value::from(reason.to_string()));
     }
     json!({
         "jsonrpc": "2.0",
