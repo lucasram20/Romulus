@@ -1,0 +1,68 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+---
+
+<BaseLayout title="Privacy — Rom" themeBoot={false}>
+  <main class="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-16">
+    <header class="flex flex-col gap-4">
+      <img src="/romulus-mark.png" alt="Romulus mark" width="48" height="48" class="h-12 w-12" />
+      <h1 class="text-3xl font-semibold tracking-tight">Privacy</h1>
+      <p class="text-muted-foreground">
+        Romulus is built to keep your data on your machine. This page describes what the app
+        sends, what it stores, and what it never does. The guarantees below are enforced by
+        source you can read and a privacy audit that runs on every change.
+      </p>
+    </header>
+
+    <section class="flex flex-col gap-3">
+      <h2 class="text-xl font-semibold">Zero telemetry</h2>
+      <p class="text-muted-foreground">
+        Romulus contains no analytics, telemetry, usage tracking, or crash reporting of any
+        kind. There is no analytics SDK in the bundle, no diagnostics endpoint, no device
+        fingerprinting, and no error reporter. Nothing about how you use the app is recorded
+        anywhere but your own machine.
+      </p>
+    </section>
+
+    <section class="flex flex-col gap-3">
+      <h2 class="text-xl font-semibold">Local-first by default</h2>
+      <p class="text-muted-foreground">
+        Conversations, threads, projects, checkpoints, and settings live in a local database on
+        your device. Deleting the app's data removes it permanently; there is no cloud copy and
+        no sync account.
+      </p>
+    </section>
+
+    <section class="flex flex-col gap-3">
+      <h2 class="text-xl font-semibold">Network use on your terms</h2>
+      <p class="text-muted-foreground">
+        Romulus talks to the network only when you configure it: the coding-agent CLIs you run,
+        the model providers you connect, git forges you use, and a Romulus server you host —
+        locally, on your LAN, over Tailscale, or through an SSH tunnel. The app makes no
+        connections of its own initiative.
+      </p>
+    </section>
+
+    <section class="flex flex-col gap-3">
+      <h2 class="text-xl font-semibold">No ads, trackers, or third-party content</h2>
+      <p class="text-muted-foreground">
+        Pages served by Romulus set a strict no-referrer policy, load no third-party fonts,
+        scripts, or images, and set no tracking cookies. Static pages such as this one ship
+        without any JavaScript at all.
+      </p>
+    </section>
+
+    <section class="flex flex-col gap-3">
+      <h2 class="text-xl font-semibold">Open and auditable</h2>
+      <p class="text-muted-foreground">
+        Romulus is open source under the MIT license. Every network touchpoint is visible in
+        the source tree, and the repository's privacy audit fails the build if a telemetry
+        endpoint, analytics key, or upstream phone-home URL is ever reintroduced.
+      </p>
+    </section>
+
+    <footer class="border-border border-t pt-6 text-sm text-muted-foreground">
+      <a class="text-primary underline-offset-4 hover:underline" href="/">Back to Rom</a>
+    </footer>
+  </main>
+</BaseLayout>

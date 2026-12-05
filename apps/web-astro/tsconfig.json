@@ -1,0 +1,22 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "erasableSyntaxOnly": false,
+    "verbatimModuleSyntax": false,
+    "jsx": "react-jsx",
+    "lib": ["ES2023", "ES2024.Promise", "ESNext.Disposable", "DOM", "DOM.Iterable"],
+    "paths": {
+      "~": ["./src"],
+      "~/*": ["./src/*"],
+      "@t3tools/contracts": ["../../packages/contracts/src/index.ts"],
+      "@t3tools/contracts/*": ["../../packages/contracts/src/*"],
+      "@t3tools/shared/*": ["../../packages/shared/src/*"],
+      "@t3tools/client-runtime/*": ["../../packages/client-runtime/src/*"],
+      "effect": ["./node_modules/effect/dist/index.d.ts"],
+      "effect/*": ["./node_modules/effect/dist/*"]
+    }
+  },
+  "include": ["src", "tests"]
+}

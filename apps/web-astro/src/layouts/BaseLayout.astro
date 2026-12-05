@@ -1,0 +1,53 @@
+---
+import "../styles/global.css";
+
+interface Props {
+  readonly title: string;
+  readonly description?: string;
+  /** Static content pages set this to ship literally zero client script. */
+  readonly themeBoot?: boolean;
+}
+
+const {
+  title,
+  description = "Romulus — a privacy-first, zero-telemetry control plane for coding agents.",
+  themeBoot = true,
+} = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="generator" content={Astro.generator} />
+    <meta name="description" content={description} />
+    <link rel="icon" type="image/png" href="/romulus-mark.png" />
+    <link rel="apple-touch-icon" href="/romulus-mark.png" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000" />
+    <title>{title}</title>
+    {themeBoot && (
+      <script is:inline>
+        // Synchronous pre-paint theme boot: zero FOUC, no framework, no network.
+        (() => {
+          try {
+            const stored = localStorage.getItem("rom-theme");
+            const dark =
+              stored === "dark" ||
+              (stored === null && window.matchMedia("(prefers-color-scheme: dark)").matches);
+            const root = document.documentElement;
+            root.classList.toggle("dark", dark);
+            root.style.colorScheme = dark ? "dark" : "light";
+          } catch {
+            // Storage or matchMedia unavailable: the light default already paints correctly.
+          }
+        })();
+      </script>
+    )}
+  </head>
+  <body class="min-h-dvh bg-background text-foreground antialiased">
+    <slot />
+  </body>
+</html>
