@@ -130,15 +130,15 @@ pub fn parse_tailscale_status(raw_json: &str) -> RuntimeResult<TailscaleStatus> 
         for raw_ip in ips.iter().filter_map(Value::as_str) {
             if let Ok(ip) = raw_ip.trim().parse::<IpAddr>() {
                 match ip {
-                    IpAddr::V4(v4) if is_tailscale_ipv4(v4) => {
-                        if !tailnet_ipv4_addresses.contains(&v4) {
-                            tailnet_ipv4_addresses.push(v4);
-                        }
+                    IpAddr::V4(v4)
+                        if is_tailscale_ipv4(v4) && !tailnet_ipv4_addresses.contains(&v4) =>
+                    {
+                        tailnet_ipv4_addresses.push(v4);
                     }
-                    IpAddr::V6(v6) if is_tailscale_ipv6(v6) => {
-                        if !tailnet_ipv6_addresses.contains(&v6) {
-                            tailnet_ipv6_addresses.push(v6);
-                        }
+                    IpAddr::V6(v6)
+                        if is_tailscale_ipv6(v6) && !tailnet_ipv6_addresses.contains(&v6) =>
+                    {
+                        tailnet_ipv6_addresses.push(v6);
                     }
                     _ => {}
                 }

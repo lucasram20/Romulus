@@ -6,12 +6,17 @@ license.workspace = true
 publish = false
 
 [dependencies]
+async-trait.workspace = true
 axum.workspace = true
 axum-extra.workspace = true
+bytes.workspace = true
 chrono.workspace = true
+dashmap.workspace = true
+dirs.workspace = true
 futures-util.workspace = true
 http.workspace = true
 mime_guess.workspace = true
+parking_lot.workspace = true
 rom-mcp.workspace = true
 rom-orchestrator.workspace = true
 rom-protocol.workspace = true
@@ -20,6 +25,7 @@ rom-runtime.workspace = true
 rom-storage.workspace = true
 rom-terminal.workspace = true
 rom-vcs.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
