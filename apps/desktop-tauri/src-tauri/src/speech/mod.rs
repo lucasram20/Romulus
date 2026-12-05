@@ -229,11 +229,8 @@ pub fn encode_speech_wav(pcm_bytes: &[u8]) -> DesktopResult<Vec<u8>> {
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&data_bytes.to_le_bytes());
 
-    for chunk in pcm_bytes.chunks_exact(4) {
-        let Ok(raw): Result<[u8; 4], _> = chunk.try_into() else {
-            continue;
-        };
-        let sample = f32::from_le_bytes(raw);
+    for chunk in pcm_bytes.as_chunks::<4>().0 {
+        let sample = f32::from_le_bytes(*chunk);
         let clamped = if sample.is_finite() {
             sample.clamp(-1.0, 1.0)
         } else {

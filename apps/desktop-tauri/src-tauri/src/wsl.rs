@@ -174,8 +174,10 @@ fn decode_wsl_bytes(raw: &[u8]) -> String {
     if likely_utf16le {
         let payload = if has_utf16le_bom { &raw[2..] } else { raw };
         let units: Vec<u16> = payload
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
             .collect();
         let decoded = String::from_utf16_lossy(&units);
         decoded
@@ -411,7 +413,6 @@ fn persist_preferences_atomic(path: &Path, prefs: &PersistedWslPreferences) -> D
 
 #[cfg(target_os = "windows")]
 async fn probe_live_wsl_distros() -> (bool, Vec<WslDistroInfo>) {
-    use std::os::windows::process::CommandExt;
     use std::time::Duration;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;

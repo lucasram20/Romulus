@@ -1499,7 +1499,6 @@ fn terminate_tunnel_child(child: Option<tokio::process::Child>) {
 
 #[cfg(target_os = "windows")]
 fn configure_no_window(command: &mut tokio::process::Command) {
-    use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }

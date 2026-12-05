@@ -794,12 +794,8 @@ where
 {
     REMOTE_EDITOR_CANDIDATES
         .iter()
-        .filter_map(|(editor_id, commands)| {
-            commands
-                .iter()
-                .any(|cmd| binary_exists(cmd))
-                .then(|| (*editor_id).to_owned())
-        })
+        .filter(|(_, commands)| commands.iter().any(|cmd| binary_exists(cmd)))
+        .map(|(editor_id, _)| (*editor_id).to_owned())
         .collect()
 }
 

@@ -208,8 +208,8 @@ fn format_proc_net_endpoints(ip: IpAddr, port: u16) -> Vec<String> {
             } else {
                 let bytes = v6.octets();
                 let mut hex_ip = String::with_capacity(32);
-                for chunk in bytes.chunks_exact(4) {
-                    let word = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                for chunk in bytes.as_chunks::<4>().0 {
+                    let word = u32::from_ne_bytes(*chunk);
                     let _ = std::fmt::Write::write_fmt(&mut hex_ip, format_args!("{word:08X}"));
                 }
                 vec![format!("{hex_ip}:{hex_port}")]
@@ -703,12 +703,12 @@ impl TunnelManager {
     }
 }
 
+type OwnerGuardedListener = (Option<Arc<TcpListener>>, Option<watch::Sender<bool>>);
+
 /// Spawns an async owner-checked accept loop when a Tokio runtime is active, or holds the bound
 /// listener guard synchronously in non-async tests. Connections that fail OS-owner verification or
 /// have no tunnel endpoint are immediately closed and never forwarded to local loopback.
-fn spawn_owner_guarded_listener(
-    std_listener: TcpListener,
-) -> DesktopResult<(Option<Arc<TcpListener>>, Option<watch::Sender<bool>>)> {
+fn spawn_owner_guarded_listener(std_listener: TcpListener) -> DesktopResult<OwnerGuardedListener> {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return Ok((Some(Arc::new(std_listener)), None));
     };
