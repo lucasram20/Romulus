@@ -192,6 +192,7 @@ impl McpServer {
                     "requiredScopes": definition
                         .required_scopes
                         .iter()
+                        .copied()
                         .map(AuthEnvironmentScope::as_str)
                         .collect::<Vec<&str>>(),
                 })
