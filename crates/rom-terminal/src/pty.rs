@@ -42,6 +42,9 @@ const WRITER_LOCK_TIMEOUT: Duration = Duration::from_millis(250);
 /// the ConPTY master is released only once its client is gone.
 #[cfg(windows)]
 const EXIT_AFTER_TERMINATION_TIMEOUT: Duration = Duration::from_millis(500);
+/// Upper bound on draining remaining PTY output after `child.wait()` returns
+/// before `reader_loop` observes EOF (common on Windows ConPTY for fast commands).
+const EXIT_DRAIN_WINDOW: Duration = Duration::from_millis(500);
 
 /// Mutable lifecycle state of one session.
 #[derive(Debug)]
@@ -65,6 +68,8 @@ pub(crate) enum PumpItem {
     Clear,
     /// A failure worth surfacing to viewers.
     Error(String),
+    /// The PTY master reader reached EOF and will produce no further chunks.
+    ReaderEof,
     /// The child process exited.
     Exit {
         exit_code: Option<i32>,
@@ -483,6 +488,14 @@ fn reader_loop(
             }
         }
     }
+    let _ = sender.send(PumpItem::ReaderEof);
+}
+
+/// Pending child exit awaiting PTY reader EOF or drain timeout.
+struct PendingExit {
+    exit_code: Option<i32>,
+    signal: Option<String>,
+    deadline: Instant,
 }
 
 /// Pump loop: coalesces chunks into windowed output events and forwards them
@@ -490,33 +503,86 @@ fn reader_loop(
 fn pump_loop(receiver: std::sync::mpsc::Receiver<PumpItem>, core: std::sync::Arc<SessionCore>) {
     let mut window = OutputWindow::new();
     let mut decoder = Utf8StreamDecoder::new();
+    let mut reader_eof = false;
+    let mut pending_exit: Option<PendingExit> = None;
 
     loop {
-        if let Some(deadline) = window.deadline() {
+        let next_deadline = match (window.deadline(), pending_exit.as_ref().map(|p| p.deadline)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+
+        if let Some(deadline) = next_deadline {
             let now = Instant::now();
             if now < deadline {
                 match receiver.recv_timeout(deadline - now) {
                     Ok(item) => {
-                        if handle_pump_item(&mut window, &mut decoder, &core, item) {
+                        if handle_pump_item(
+                            &mut window,
+                            &mut decoder,
+                            &core,
+                            item,
+                            &mut reader_eof,
+                            &mut pending_exit,
+                        ) {
                             break;
                         }
                     }
-                    Err(RecvTimeoutError::Timeout) => flush_window(&mut window, &core),
-                    Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if window.deadline().is_some_and(|d| Instant::now() >= d) {
+                            flush_window(&mut window, &core);
+                        }
+                        if pending_exit
+                            .as_ref()
+                            .is_some_and(|p| Instant::now() >= p.deadline)
+                            && let Some(exit) = pending_exit.take()
+                        {
+                            finalize_exit(&mut window, &core, exit.exit_code, exit.signal);
+                            break;
+                        }
+                    }
+                    Err(RecvTimeoutError::Disconnected) => {
+                        if let Some(exit) = pending_exit.take() {
+                            finalize_exit(&mut window, &core, exit.exit_code, exit.signal);
+                        }
+                        break;
+                    }
                 }
                 continue;
             }
-            flush_window(&mut window, &core);
+            if window.deadline().is_some_and(|d| now >= d) {
+                flush_window(&mut window, &core);
+            }
+            if pending_exit.as_ref().is_some_and(|p| now >= p.deadline)
+                && let Some(exit) = pending_exit.take()
+            {
+                finalize_exit(&mut window, &core, exit.exit_code, exit.signal);
+                break;
+            }
             continue;
         }
 
         match receiver.recv() {
             Ok(item) => {
-                if handle_pump_item(&mut window, &mut decoder, &core, item) {
+                if handle_pump_item(
+                    &mut window,
+                    &mut decoder,
+                    &core,
+                    item,
+                    &mut reader_eof,
+                    &mut pending_exit,
+                ) {
                     break;
                 }
             }
-            Err(_) => break,
+            Err(_) => {
+                if let Some(exit) = pending_exit.take() {
+                    finalize_exit(&mut window, &core, exit.exit_code, exit.signal);
+                }
+                break;
+            }
         }
     }
 }
@@ -527,6 +593,8 @@ fn handle_pump_item(
     decoder: &mut Utf8StreamDecoder,
     core: &SessionCore,
     item: PumpItem,
+    reader_eof: &mut bool,
+    pending_exit: &mut Option<PendingExit>,
 ) -> bool {
     match item {
         PumpItem::Chunk { offset, data } => {
@@ -554,24 +622,50 @@ fn handle_pump_item(
             core.broadcast(TerminalEvent::Error { message });
             false
         }
-        PumpItem::Exit { exit_code, signal } => {
-            flush_window(window, core);
-            {
-                let mut state = core.state.lock();
-                state.status = TerminalStatus::Exited;
-                state.exit_code = exit_code;
-                state.exit_signal = signal.clone();
-                state.sequence += 1;
-                state.updated_at_epoch_ms = epoch_ms_now();
-                core.state_changed.notify_all();
+        PumpItem::ReaderEof => {
+            *reader_eof = true;
+            if let Some(exit) = pending_exit.take() {
+                finalize_exit(window, core, exit.exit_code, exit.signal);
+                return true;
             }
-            core.broadcast(TerminalEvent::Exited {
+            false
+        }
+        PumpItem::Exit { exit_code, signal } => {
+            if *reader_eof {
+                finalize_exit(window, core, exit_code, signal);
+                return true;
+            }
+            *pending_exit = Some(PendingExit {
                 exit_code,
-                exit_signal: signal,
+                signal,
+                deadline: Instant::now() + EXIT_DRAIN_WINDOW,
             });
-            true
+            false
         }
     }
+}
+
+/// Flushes buffered output, updates terminal state to `Exited`, and broadcasts `Exited`.
+fn finalize_exit(
+    window: &mut OutputWindow,
+    core: &SessionCore,
+    exit_code: Option<i32>,
+    signal: Option<String>,
+) {
+    flush_window(window, core);
+    {
+        let mut state = core.state.lock();
+        state.status = TerminalStatus::Exited;
+        state.exit_code = exit_code;
+        state.exit_signal = signal.clone();
+        state.sequence += 1;
+        state.updated_at_epoch_ms = epoch_ms_now();
+        core.state_changed.notify_all();
+    }
+    core.broadcast(TerminalEvent::Exited {
+        exit_code,
+        exit_signal: signal,
+    });
 }
 
 /// Emits every pending window batch.

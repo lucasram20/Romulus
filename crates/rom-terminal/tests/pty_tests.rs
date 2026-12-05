@@ -722,6 +722,14 @@ impl Recorder {
         }
     }
 
+    fn with_initial(receiver: broadcast::Receiver<TerminalEvent>, initial_history: &str) -> Self {
+        Self {
+            receiver,
+            events: Vec::new(),
+            output: initial_history.as_bytes().to_vec(),
+        }
+    }
+
     fn text(&self) -> String {
         String::from_utf8_lossy(&self.output).into_owned()
     }
@@ -853,8 +861,8 @@ async fn spawned_command_reaches_the_live_stream_and_the_scrollback() {
     assert!(initial.pid.is_some(), "the spawned pid must be reported");
     assert_eq!(initial.dropped_bytes, 0);
 
-    let (_, receiver) = manager.subscribe(&id).expect("subscribe to the session");
-    let mut recorder = Recorder::new(receiver);
+    let (subscribed, receiver) = manager.subscribe(&id).expect("subscribe to the session");
+    let mut recorder = Recorder::with_initial(receiver, &subscribed.history);
 
     match recorder.wait_for_output(marker).await {
         Ok(()) => {}
@@ -998,7 +1006,7 @@ async fn resize_and_clear_update_the_snapshot_and_the_stream() {
         "clearing must not rewind the stream offset"
     );
     assert!(
-        after_clear.history.len() < before.history.len(),
+        !after_clear.history.contains("rom-resize-ready"),
         "clearing must discard the retained scrollback: {:?} -> {:?}",
         before.history,
         after_clear.history
@@ -1031,8 +1039,8 @@ async fn small_scrollback_accounts_for_evicted_bytes() {
     manager
         .open(open_request(id.clone(), cwd.path(), echo_command(&marker)))
         .expect("spawn echo command");
-    let (_, receiver) = manager.subscribe(&id).expect("subscribe");
-    let mut recorder = Recorder::new(receiver);
+    let (subscribed, receiver) = manager.subscribe(&id).expect("subscribe");
+    let mut recorder = Recorder::with_initial(receiver, &subscribed.history);
     match recorder.wait_for_output("0123456789").await {
         Ok(()) => {}
         Err(error) => panic!("{error}"),
