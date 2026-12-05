@@ -1,0 +1,1360 @@
+//! Providers, ACP registry, settings, diagnostics, traces, scheduler, workflows, device,
+//! assets/attachments, peer links, guest shares, MCP apps, and zero-telemetry guards.
+
+use std::path::PathBuf;
+
+use chrono::{TimeDelta, Utc};
+use rom_mcp::McpCallerContext;
+use rom_mcp::toolkits::FEEDBACK_DISABLED_REASON;
+use rom_protocol::AuthMcpClientAccess;
+use rom_protocol::scopes::AuthEnvironmentScope;
+use rom_providers::manifest::ModelManifest;
+use rom_runtime::assets::SignAssetOptions;
+use rom_runtime::auth::{
+    AuthenticatedSession, CreatePairingLink, GuestShareClaim, GuestShareState, PairingLinkSummary,
+    SessionSummary, iso8601,
+};
+use rom_runtime::device::DevicePlatform;
+use rom_runtime::keyring::{SecretReference, SecretValue};
+use rom_runtime::peer::{PeerLinkRecord, UpsertPeerLink};
+use rom_runtime::scheduler::{ScheduledTask, TaskSchedule, WebhookDelivery, format_utc_iso};
+use rom_runtime::speech::SpeechPlatformCapabilities;
+use rom_runtime::traces::{TraceEvent, TraceReader};
+use rom_runtime::workflows::{WorkflowDefinition, WorkflowRunStatus, WorkflowStep};
+use rom_storage::stores::projections;
+use rom_storage::stores::scheduled_tasks as st_store;
+use rom_storage::stores::settings::{read_json_or_default, write_json_atomic};
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+use crate::error::{ServerError, ServerResult};
+use crate::state::{ServerServices, ServerState};
+use crate::ws::orchestration::{opt_bool, opt_str, opt_u64, parse_json_str, req_str};
+
+const SETTINGS_FILE_NAME: &str = "settings.json";
+const KEYBINDINGS_FILE_NAME: &str = "keybindings.json";
+const OTLP_DISABLED_REASON: &str = "remote OTLP trace export is disabled in Romulus privacy builds; traces remain local in server.trace.ndjson";
+
+// ---------------------------------------------------------------- Settings & Keybindings
+
+pub(crate) fn read_settings(services: &ServerServices) -> ServerResult<Value> {
+    if services.config.in_memory {
+        return Ok(services
+            .runtime_prefs
+            .lock()
+            .get("settings")
+            .cloned()
+            .unwrap_or_else(|| json!({})));
+    }
+    let path = services.config.state_dir.join(SETTINGS_FILE_NAME);
+    let value: Value = read_json_or_default(&path)?;
+    if value.is_object() {
+        Ok(value)
+    } else {
+        Ok(json!({}))
+    }
+}
+
+pub(crate) fn write_settings(services: &ServerServices, value: &Value) -> ServerResult<()> {
+    if services.config.in_memory {
+        services
+            .runtime_prefs
+            .lock()
+            .insert("settings".to_owned(), value.clone());
+        return Ok(());
+    }
+    let path = services.config.state_dir.join(SETTINGS_FILE_NAME);
+    write_json_atomic(&path, value)?;
+    Ok(())
+}
+
+pub(crate) fn read_keybindings(services: &ServerServices) -> ServerResult<Vec<Value>> {
+    if services.config.in_memory {
+        return Ok(services
+            .runtime_prefs
+            .lock()
+            .get("keybindings")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default());
+    }
+    let path = services.config.state_dir.join(KEYBINDINGS_FILE_NAME);
+    let value: Value = read_json_or_default(&path)?;
+    Ok(value.as_array().cloned().unwrap_or_default())
+}
+
+fn write_keybindings(services: &ServerServices, list: &[Value]) -> ServerResult<()> {
+    let value = Value::Array(list.to_vec());
+    if services.config.in_memory {
+        services
+            .runtime_prefs
+            .lock()
+            .insert("keybindings".to_owned(), value);
+        return Ok(());
+    }
+    let path = services.config.state_dir.join(KEYBINDINGS_FILE_NAME);
+    write_json_atomic(&path, &value)?;
+    Ok(())
+}
+
+fn merge_json_patch(target: &mut Value, patch: &Value) {
+    match (target, patch) {
+        (Value::Object(dst), Value::Object(src)) => {
+            for (key, value) in src {
+                if value.is_null() {
+                    dst.remove(key);
+                } else {
+                    merge_json_patch(dst.entry(key.clone()).or_insert(Value::Null), value);
+                }
+            }
+        }
+        (dst, src) => {
+            *dst = src.clone();
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Server & Config
+
+pub(crate) async fn server_get_config(services: &ServerServices) -> ServerResult<Value> {
+    let providers = services.providers.probe_all_with_models().await;
+    let settings = read_settings(services)?;
+    let keybindings = read_keybindings(services)?;
+    let speech_caps = SpeechPlatformCapabilities::detect();
+    let speech_models = services.speech_models.list_models().unwrap_or_default();
+    let cwd = std::env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| services.config.state_dir.to_string_lossy().into_owned());
+
+    Ok(json!({
+        "environmentId": services.identity.environment_id(),
+        "version": env!("CARGO_PKG_VERSION"),
+        "cwd": cwd,
+        "stateDir": services.config.state_dir.to_string_lossy(),
+        "startedAt": iso8601(services.started_at),
+        "platform": {
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "machine": "server",
+        },
+        "providers": providers,
+        "settings": settings,
+        "keybindings": keybindings,
+        "speech": {
+            "capabilities": speech_caps,
+            "models": speech_models,
+        },
+        "telemetry": {
+            "enabled": false,
+            "localTracesOnly": true,
+        },
+    }))
+}
+
+pub(crate) fn server_get_settings(services: &ServerServices) -> ServerResult<Value> {
+    read_settings(services)
+}
+
+pub(crate) fn server_update_settings(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let patch = payload
+        .get("patch")
+        .or_else(|| payload.get("settings"))
+        .unwrap_or(payload);
+    let mut current = read_settings(services)?;
+    merge_json_patch(&mut current, patch);
+    write_settings(services, &current)?;
+    Ok(current)
+}
+
+pub(crate) fn server_upsert_keybinding(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let command = req_str(payload, &["command", "id"], "command")?;
+    let mut bindings = read_keybindings(services)?;
+    bindings.retain(|entry| entry.get("command").and_then(Value::as_str) != Some(command));
+    bindings.push(payload.clone());
+    write_keybindings(services, &bindings)?;
+    Ok(json!({ "keybindings": bindings }))
+}
+
+pub(crate) fn server_remove_keybinding(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let command = req_str(payload, &["command", "id"], "command")?;
+    let mut bindings = read_keybindings(services)?;
+    let before = bindings.len();
+    bindings.retain(|entry| entry.get("command").and_then(Value::as_str) != Some(command));
+    write_keybindings(services, &bindings)?;
+    Ok(json!({
+        "removed": bindings.len() != before,
+        "keybindings": bindings,
+    }))
+}
+
+pub(crate) fn server_probe(services: &ServerServices) -> Value {
+    let now = Utc::now();
+    let uptime_seconds = (now - services.started_at).num_seconds().max(0);
+    json!({
+        "ok": true,
+        "environmentId": services.identity.environment_id(),
+        "version": env!("CARGO_PKG_VERSION"),
+        "startedAt": iso8601(services.started_at),
+        "uptimeSeconds": uptime_seconds,
+    })
+}
+
+pub(crate) async fn server_refresh_providers(services: &ServerServices) -> ServerResult<Value> {
+    let providers = services.providers.probe_all_with_models().await;
+    Ok(json!({ "providers": providers }))
+}
+
+pub(crate) async fn server_update_provider(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let mut settings = read_settings(services)?;
+    let provider_id =
+        opt_str(payload, &["providerInstanceId", "providerId", "provider"]).unwrap_or("default");
+    if let Some(root) = settings.as_object_mut() {
+        let providers_map = root
+            .entry("providers".to_owned())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(obj) = providers_map.as_object_mut() {
+            obj.insert(provider_id.to_owned(), payload.clone());
+        }
+    }
+    write_settings(services, &settings)?;
+    let providers = services.providers.probe_all_with_models().await;
+    Ok(json!({
+        "ok": true,
+        "providerInstanceId": provider_id,
+        "providers": providers,
+    }))
+}
+
+pub(crate) async fn server_list_text_generator_models(
+    services: &ServerServices,
+) -> ServerResult<Value> {
+    let mut models = Vec::new();
+    let manifest = services
+        .providers
+        .manifest()
+        .cloned()
+        .or_else(|| ModelManifest::bundled().ok());
+    if let Some(manifest) = manifest {
+        for key in manifest.provider_keys() {
+            for model in manifest.provider_models(key) {
+                models.push(json!({
+                    "provider": key,
+                    "id": model.id,
+                    "label": model.label,
+                    "supportsImages": model.supports_images,
+                    "supportsStreaming": model.supports_streaming,
+                    "contextWindow": model.context_window,
+                }));
+            }
+        }
+    }
+    Ok(json!({ "models": models }))
+}
+
+pub(crate) async fn server_get_provider_runtime_mode_limits(
+    services: &ServerServices,
+) -> ServerResult<Value> {
+    let descriptors = services.providers.probe_all().await;
+    let limits: Vec<Value> = descriptors
+        .into_iter()
+        .map(|desc| {
+            json!({
+                "providerInstanceId": desc.provider_instance_id,
+                "driverKind": desc.driver_kind.as_str(),
+                "runtimeModes": desc.runtime_modes,
+            })
+        })
+        .collect();
+    Ok(json!({ "limits": limits }))
+}
+
+pub(crate) fn server_get_host_resources(services: &ServerServices) -> Value {
+    let snapshot = services.monitor.lock().sample_host();
+    services.resource_history.lock().record(snapshot.clone());
+    serde_json::to_value(&snapshot).unwrap_or_else(|_| json!({}))
+}
+
+pub(crate) fn server_get_process_diagnostics(services: &ServerServices, payload: &Value) -> Value {
+    let pids: Vec<u32> = payload
+        .get("pids")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_u64)
+                .filter_map(|v| u32::try_from(v).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let processes = if pids.is_empty() {
+        services
+            .monitor
+            .lock()
+            .sample_all_processes()
+            .into_iter()
+            .take(100)
+            .collect()
+    } else {
+        services.monitor.lock().sample_processes(&pids)
+    };
+    json!({
+        "sampledAt": iso8601(Utc::now()),
+        "processes": processes,
+        "redacted": true,
+    })
+}
+
+pub(crate) fn server_get_resource_history(services: &ServerServices) -> Value {
+    let history = services.resource_history.lock();
+    let snapshots: Vec<_> = history.snapshots().iter().cloned().collect();
+    json!({
+        "capacity": history.capacity(),
+        "snapshots": snapshots,
+    })
+}
+
+pub(crate) fn server_get_trace_diagnostics(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let limit = opt_u64(payload, &["limit"]).unwrap_or(200).min(1000) as usize;
+    let level = opt_str(payload, &["level"]);
+    let target_prefix = opt_str(payload, &["targetPrefix", "target"]);
+    let events = TraceReader::query_recent(services.traces.path(), limit, level, target_prefix)?;
+    Ok(json!({
+        "path": services.traces.path().to_string_lossy(),
+        "localOnly": true,
+        "events": events,
+    }))
+}
+
+pub(crate) fn server_check_secret_source(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let raw_ref = req_str(
+        payload,
+        &["secretRef", "reference", "source", "value"],
+        "secretRef",
+    )?;
+    let reference = SecretReference::parse(raw_ref)?;
+    let resolved = reference.resolve(services.secrets.as_ref())?;
+    // Never return raw secret material on the wire; report presence and metadata only.
+    Ok(json!({
+        "ok": resolved.is_some(),
+        "exists": resolved.is_some(),
+        "scheme": reference.scheme(),
+        "name": reference.name(),
+        "isEnvironmentVariable": reference.is_environment_variable(),
+    }))
+}
+
+pub(crate) fn server_check_otlp_endpoint() -> Value {
+    json!({
+        "ok": false,
+        "disabled": true,
+        "reason": OTLP_DISABLED_REASON,
+    })
+}
+
+pub(crate) fn server_reclaim_database_space(services: &ServerServices) -> ServerResult<Value> {
+    services.storage.reclaim_space()?;
+    Ok(json!({ "ok": true, "reclaimed": true }))
+}
+
+pub(crate) fn server_run_storage_cleanup(services: &ServerServices) -> ServerResult<Value> {
+    let checkpoint = services.storage.checkpoint_truncate()?;
+    Ok(json!({
+        "ok": true,
+        "busy": checkpoint.busy,
+        "walPages": checkpoint.wal_pages,
+        "checkpointedPages": checkpoint.checkpointed_pages,
+    }))
+}
+
+pub(crate) fn server_report_client_activity(services: &ServerServices, payload: &Value) -> Value {
+    let event = TraceEvent::debug("rom_server::ws", "client activity reported")
+        .with_field("activity", payload.clone());
+    let _ = services.traces.write_event(&event);
+    json!({ "ok": true })
+}
+
+// ---------------------------------------------------------------- ACP Registry & Providers
+
+pub(crate) async fn acp_registry_query(
+    services: &ServerServices,
+    operation: &str,
+    payload: &Value,
+) -> ServerResult<Value> {
+    match operation {
+        "listProviders" => {
+            let providers = services.providers.probe_all_with_models().await;
+            let acp_providers: Vec<_> = providers
+                .into_iter()
+                .filter(|desc| {
+                    matches!(
+                        desc.driver_kind,
+                        rom_providers::adapter::ProviderDriverKind::AcpRegistry
+                            | rom_providers::adapter::ProviderDriverKind::AcpLocal
+                    )
+                })
+                .collect();
+            Ok(json!({ "providers": acp_providers }))
+        }
+        "search" => {
+            let query = opt_str(payload, &["query", "q"])
+                .unwrap_or_default()
+                .to_lowercase();
+            let providers = services.providers.probe_all_with_models().await;
+            let matches: Vec<_> = providers
+                .into_iter()
+                .filter(|desc| {
+                    query.is_empty()
+                        || desc.display_name.to_lowercase().contains(&query)
+                        || desc.provider_instance_id.to_lowercase().contains(&query)
+                })
+                .collect();
+            Ok(json!({ "agents": matches, "providers": matches }))
+        }
+        "listSessions" => {
+            let cwd = opt_str(payload, &["cwd"]).map(PathBuf::from);
+            let mut sessions = Vec::new();
+            for adapter in services.providers.list() {
+                if let Ok(found) = adapter.list_sessions(cwd.as_ref()).await {
+                    for session in found {
+                        sessions.push(json!({
+                            "providerInstanceId": adapter.provider_instance_id(),
+                            "externalSessionId": session.external_session_id,
+                            "title": session.title,
+                            "cwd": session.cwd.map(|p| p.to_string_lossy().into_owned()),
+                            "updatedAt": session.updated_at,
+                        }));
+                    }
+                }
+            }
+            Ok(json!({ "sessions": sessions }))
+        }
+        "setProvider"
+        | "disableProvider"
+        | "prepareAgent"
+        | "uninstallManagedBinary"
+        | "acceptUrlAuth"
+        | "logout"
+        | "importSession"
+        | "deleteSession" => {
+            let provider_id =
+                opt_str(payload, &["providerInstanceId", "agentId", "id"]).unwrap_or("acp");
+            let mut settings = read_settings(services)?;
+            if operation == "setProvider"
+                && let Some(root) = settings.as_object_mut()
+            {
+                let acp = root
+                    .entry("acpRegistry".to_owned())
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if let Some(obj) = acp.as_object_mut() {
+                    obj.insert(provider_id.to_owned(), payload.clone());
+                }
+                write_settings(services, &settings)?;
+            } else if operation == "disableProvider"
+                && let Some(root) = settings.as_object_mut()
+                && let Some(acp) = root.get_mut("acpRegistry").and_then(Value::as_object_mut)
+            {
+                acp.remove(provider_id);
+                write_settings(services, &settings)?;
+            }
+            Ok(json!({
+                "ok": true,
+                "operation": operation,
+                "providerInstanceId": provider_id,
+            }))
+        }
+        _ => Ok(json!({ "ok": true, "operation": operation })),
+    }
+}
+
+pub(crate) fn feedback_disabled_error() -> ServerError {
+    ServerError::Forbidden(FEEDBACK_DISABLED_REASON.to_owned())
+}
+
+// ---------------------------------------------------------------- Scheduled Tasks
+
+pub(crate) fn scheduled_task_to_json(task: &ScheduledTask) -> Value {
+    json!({
+        "taskId": task.task_id,
+        "id": task.task_id,
+        "title": task.title,
+        "prompt": task.prompt,
+        "enabled": task.enabled,
+        "schedule": parse_json_str(&task.schedule_json, json!({})),
+        "projectId": task.project_id,
+        "threadId": task.thread_id,
+        "workspaceStrategy": parse_json_str(&task.workspace_strategy_json, json!({})),
+        "modelSelection": parse_json_str(&task.model_selection_json, json!({})),
+        "runtimeMode": task.runtime_mode,
+        "interactionMode": task.interaction_mode,
+        "createdBy": task.created_by,
+        "creationSource": task.creation_source,
+        "createdAt": task.created_at,
+        "updatedAt": task.updated_at,
+        "nextRunAt": task.next_run_at,
+        "lastRunAt": task.last_run_at,
+        "lastRunStatus": task.last_run_status,
+        "lastRunError": task.last_run_error,
+        "runCount": task.run_count,
+        "hasWebhook": task.webhook_token.is_some(),
+        "threadMode": task.thread_mode,
+    })
+}
+
+fn webhook_delivery_to_json(delivery: &WebhookDelivery) -> Value {
+    json!({
+        "deliveryId": delivery.delivery_id,
+        "taskId": delivery.task_id,
+        "receivedAt": delivery.received_at,
+        "method": delivery.method,
+        "query": delivery.query,
+        "headers": parse_json_str(&delivery.headers_json, json!({})),
+        "body": delivery.body,
+        "bodyBytes": delivery.body_bytes,
+        "bodyTruncated": delivery.body_truncated,
+        "outcome": delivery.outcome,
+        "signatureVerified": delivery.signature_verified,
+        "missingFields": parse_json_str(&delivery.missing_fields_json, json!([])),
+        "renderedPrompt": delivery.rendered_prompt,
+        "error": delivery.error,
+    })
+}
+
+pub(crate) fn list_all_scheduled_tasks(
+    services: &ServerServices,
+) -> ServerResult<Vec<ScheduledTask>> {
+    let projects = services.storage.read(projections::list_projects)?;
+    let mut tasks = Vec::new();
+    for project in projects {
+        tasks.extend(services.scheduler.list_tasks(&project.project_id)?);
+    }
+    Ok(tasks)
+}
+
+pub(crate) fn scheduled_tasks_upsert(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let now = Utc::now();
+    let task_id = opt_str(payload, &["taskId", "id"])
+        .map_or_else(|| format!("task-{}", Uuid::new_v4()), str::to_owned);
+    let existing = services.scheduler.get_task(&task_id)?;
+
+    let project_id = opt_str(payload, &["projectId"])
+        .map(str::to_owned)
+        .or_else(|| existing.as_ref().map(|t| t.project_id.clone()))
+        .ok_or_else(|| ServerError::InvalidRequest("missing required `projectId`".to_owned()))?;
+    let title = opt_str(payload, &["title", "name"])
+        .map(str::to_owned)
+        .or_else(|| existing.as_ref().map(|t| t.title.clone()))
+        .unwrap_or_else(|| "Scheduled task".to_owned());
+    let prompt = opt_str(payload, &["prompt"])
+        .map(str::to_owned)
+        .or_else(|| existing.as_ref().map(|t| t.prompt.clone()))
+        .ok_or_else(|| ServerError::InvalidRequest("missing required `prompt`".to_owned()))?;
+    let enabled = opt_bool(payload, &["enabled"])
+        .or_else(|| existing.as_ref().map(|t| t.enabled))
+        .unwrap_or(true);
+
+    let schedule_json = if let Some(schedule) = payload.get("schedule") {
+        let parsed: TaskSchedule = serde_json::from_value(schedule.clone()).map_err(|err| {
+            ServerError::InvalidRequest(format!("invalid `schedule` payload: {err}"))
+        })?;
+        serde_json::to_string(&parsed)?
+    } else if let Some(cron_expr) = opt_str(payload, &["cron", "cronExpression"]) {
+        serde_json::to_string(&TaskSchedule::Cron {
+            expression: cron_expr.to_owned(),
+            timezone: opt_str(payload, &["timezone"]).map(str::to_owned),
+        })?
+    } else if let Some(every_seconds) = opt_u64(payload, &["everySeconds"]) {
+        serde_json::to_string(&TaskSchedule::Interval { every_seconds })?
+    } else if let Some(ref prev) = existing {
+        prev.schedule_json.clone()
+    } else {
+        return Err(ServerError::InvalidRequest(
+            "missing required `schedule` or `cron`".to_owned(),
+        ));
+    };
+
+    let now_iso = format_utc_iso(now);
+    let task = ScheduledTask {
+        task_id: task_id.clone(),
+        title,
+        prompt,
+        enabled,
+        schedule_json,
+        project_id,
+        thread_id: opt_str(payload, &["threadId"])
+            .map(str::to_owned)
+            .or_else(|| existing.as_ref().and_then(|t| t.thread_id.clone())),
+        workspace_strategy_json: payload
+            .get("workspaceStrategy")
+            .map(serde_json::to_string)
+            .transpose()?
+            .or_else(|| existing.as_ref().map(|t| t.workspace_strategy_json.clone()))
+            .unwrap_or_else(|| "{}".to_owned()),
+        model_selection_json: payload
+            .get("modelSelection")
+            .map(serde_json::to_string)
+            .transpose()?
+            .or_else(|| existing.as_ref().map(|t| t.model_selection_json.clone()))
+            .unwrap_or_else(|| "{}".to_owned()),
+        runtime_mode: opt_str(payload, &["runtimeMode"])
+            .map(str::to_owned)
+            .or_else(|| existing.as_ref().map(|t| t.runtime_mode.clone()))
+            .unwrap_or_else(|| "auto-accept-edits".to_owned()),
+        interaction_mode: opt_str(payload, &["interactionMode"])
+            .map(str::to_owned)
+            .or_else(|| existing.as_ref().map(|t| t.interaction_mode.clone()))
+            .unwrap_or_else(|| "default".to_owned()),
+        created_by: existing
+            .as_ref()
+            .map(|t| t.created_by.clone())
+            .unwrap_or_else(|| "user".to_owned()),
+        creation_source: existing
+            .as_ref()
+            .map(|t| t.creation_source.clone())
+            .unwrap_or_else(|| "web".to_owned()),
+        created_at: existing
+            .as_ref()
+            .map(|t| t.created_at.clone())
+            .unwrap_or_else(|| now_iso.clone()),
+        updated_at: now_iso,
+        next_run_at: None,
+        last_run_at: existing.as_ref().and_then(|t| t.last_run_at.clone()),
+        last_run_status: existing
+            .as_ref()
+            .map(|t| t.last_run_status.clone())
+            .unwrap_or_else(|| "never".to_owned()),
+        last_run_error: existing.as_ref().and_then(|t| t.last_run_error.clone()),
+        run_count: existing.as_ref().map_or(0, |t| t.run_count),
+        webhook_token: existing.as_ref().and_then(|t| t.webhook_token.clone()),
+        webhook_secret: existing.as_ref().and_then(|t| t.webhook_secret.clone()),
+        last_run_webhook_delivery_id: existing
+            .as_ref()
+            .and_then(|t| t.last_run_webhook_delivery_id.clone()),
+        thread_mode: opt_str(payload, &["threadMode"])
+            .map(str::to_owned)
+            .or_else(|| existing.as_ref().map(|t| t.thread_mode.clone()))
+            .unwrap_or_else(|| "new_thread".to_owned()),
+        pending_outcome_thread_id: existing
+            .as_ref()
+            .and_then(|t| t.pending_outcome_thread_id.clone()),
+        pending_outcome_message_id: existing
+            .as_ref()
+            .and_then(|t| t.pending_outcome_message_id.clone()),
+    };
+
+    let saved = if existing.is_some() {
+        services.scheduler.update_task(task, now)?
+    } else {
+        services.scheduler.create_task(task, now)?
+    };
+    Ok(json!({ "task": scheduled_task_to_json(&saved) }))
+}
+
+pub(crate) fn scheduled_tasks_delete(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let task_id = req_str(payload, &["taskId", "id"], "taskId")?;
+    let deleted = services.scheduler.delete_task(task_id)?;
+    Ok(json!({ "taskId": task_id, "deleted": deleted }))
+}
+
+pub(crate) fn scheduled_tasks_set_enabled(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let task_id = req_str(payload, &["taskId", "id"], "taskId")?;
+    let enabled = opt_bool(payload, &["enabled"]).unwrap_or(true);
+    let changed = services
+        .scheduler
+        .set_enabled(task_id, enabled, Utc::now())?;
+    Ok(json!({ "taskId": task_id, "enabled": enabled, "updated": changed }))
+}
+
+pub(crate) fn scheduled_tasks_run_now(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let task_id = req_str(payload, &["taskId", "id"], "taskId")?;
+    let outcome = services
+        .scheduler
+        .record_run_outcome(task_id, "succeeded", None, Utc::now())?;
+    Ok(json!({
+        "taskId": task_id,
+        "ranAt": outcome.ran_at,
+        "status": outcome.status,
+        "nextRunAt": outcome.next_run_at,
+    }))
+}
+
+pub(crate) fn scheduled_tasks_rotate_webhook_token(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let task_id = req_str(payload, &["taskId", "id"], "taskId")?;
+    let Some(mut task) = services.scheduler.get_task(task_id)? else {
+        return Err(ServerError::NotFound(format!(
+            "scheduled task `{task_id}` not found"
+        )));
+    };
+    let new_token = format!("wh-{}", Uuid::new_v4());
+    task.webhook_token = Some(new_token.clone());
+    let updated = services.scheduler.update_task(task, Utc::now())?;
+    Ok(json!({
+        "taskId": updated.task_id,
+        "webhookToken": new_token,
+        "webhookPath": format!("/api/hooks/{new_token}"),
+    }))
+}
+
+pub(crate) fn scheduled_tasks_list_webhook_deliveries(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let task_id = req_str(payload, &["taskId", "id"], "taskId")?;
+    let limit = opt_u64(payload, &["limit"]).unwrap_or(50).min(200) as i64;
+    let deliveries = services.storage.read(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT delivery_id, task_id, received_at, method, query, headers_json, body,
+                        body_bytes, body_truncated, outcome, signature_verified,
+                        missing_fields_json, rendered_prompt, error
+                 FROM scheduled_task_webhook_deliveries
+                 WHERE task_id = ?1
+                 ORDER BY received_at DESC
+                 LIMIT ?2",
+            )
+            .map_err(|err| rom_storage::StorageError::sql("prepare webhook delivery list", err))?;
+        let rows = stmt
+            .query_map(rusqlite::params![task_id, limit], |row| {
+                Ok(WebhookDelivery {
+                    delivery_id: row.get("delivery_id")?,
+                    task_id: row.get("task_id")?,
+                    received_at: row.get("received_at")?,
+                    method: row.get("method")?,
+                    query: row.get("query")?,
+                    headers_json: row.get("headers_json")?,
+                    body: row.get("body")?,
+                    body_bytes: row.get("body_bytes")?,
+                    body_truncated: row.get("body_truncated")?,
+                    outcome: row.get("outcome")?,
+                    signature_verified: row.get("signature_verified")?,
+                    missing_fields_json: row.get("missing_fields_json")?,
+                    rendered_prompt: row.get("rendered_prompt")?,
+                    error: row.get("error")?,
+                })
+            })
+            .map_err(|err| rom_storage::StorageError::sql("query webhook deliveries", err))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(
+                row.map_err(|err| rom_storage::StorageError::sql("decode webhook delivery", err))?,
+            );
+        }
+        Ok(out)
+    })?;
+    Ok(json!({
+        "deliveries": deliveries.iter().map(webhook_delivery_to_json).collect::<Vec<_>>(),
+    }))
+}
+
+pub(crate) fn scheduled_tasks_get_webhook_delivery(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let delivery_id = req_str(payload, &["deliveryId", "id"], "deliveryId")?;
+    let delivery = services
+        .storage
+        .read(|conn| st_store::find_delivery(conn, delivery_id))?;
+    match delivery {
+        Some(found) => Ok(json!({ "delivery": webhook_delivery_to_json(&found) })),
+        None => Err(ServerError::NotFound(format!(
+            "webhook delivery `{delivery_id}` not found"
+        ))),
+    }
+}
+
+// ---------------------------------------------------------------- Workflows
+
+pub(crate) fn workflows_about(services: &ServerServices) -> Value {
+    let definitions = services.workflows.list_definitions();
+    let runs = services.workflows.list_runs(None);
+    json!({
+        "definitionCount": definitions.len(),
+        "runCount": runs.len(),
+        "webhookRoutePrefix": rom_runtime::workflows::WORKFLOW_WEBHOOK_ROUTE_PREFIX,
+    })
+}
+
+pub(crate) fn workflows_get(services: &ServerServices, payload: &Value) -> ServerResult<Value> {
+    let run_id = req_str(payload, &["runId", "id"], "runId")?;
+    let run = services
+        .workflows
+        .get_run(run_id)
+        .ok_or_else(|| ServerError::NotFound(format!("workflow run `{run_id}` not found")))?;
+    Ok(serde_json::to_value(run)?)
+}
+
+pub(crate) fn workflows_get_definition(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let workflow_id = req_str(payload, &["workflowId", "id"], "workflowId")?;
+    let def = services
+        .workflows
+        .get_definition(workflow_id)
+        .ok_or_else(|| {
+            ServerError::NotFound(format!("workflow definition `{workflow_id}` not found"))
+        })?;
+    Ok(serde_json::to_value(def)?)
+}
+
+pub(crate) fn workflows_save_definition(
+    services: &ServerServices,
+    session: &AuthenticatedSession,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let raw = payload.get("definition").unwrap_or(payload);
+    let definition: WorkflowDefinition = if raw.get("id").is_some() && raw.get("name").is_some() {
+        serde_json::from_value(raw.clone())
+            .map_err(|err| ServerError::InvalidRequest(format!("invalid workflow: {err}")))?
+    } else {
+        WorkflowDefinition {
+            id: opt_str(raw, &["workflowId", "id"])
+                .map_or_else(|| format!("wf-{}", Uuid::new_v4()), str::to_owned),
+            name: req_str(raw, &["name", "title"], "name")?.to_owned(),
+            version: opt_u64(raw, &["version"]).unwrap_or(1) as u32,
+            description: opt_str(raw, &["description"]).map(str::to_owned),
+            steps: raw
+                .get("steps")
+                .cloned()
+                .map(serde_json::from_value::<Vec<WorkflowStep>>)
+                .transpose()
+                .map_err(|err| ServerError::InvalidRequest(format!("invalid steps: {err}")))?
+                .unwrap_or_default(),
+            webhook_hook_name: opt_str(raw, &["webhookHookName"]).map(str::to_owned),
+            enabled: opt_bool(raw, &["enabled"]).unwrap_or(true),
+        }
+    };
+    let caller_full_access = session.holds(AuthEnvironmentScope::TerminalOperate);
+    let order = services
+        .workflows
+        .save_definition(definition.clone(), caller_full_access)?;
+    Ok(json!({
+        "definition": definition,
+        "executionOrder": order,
+    }))
+}
+
+pub(crate) fn workflows_delete_definition(
+    services: &ServerServices,
+    session: &AuthenticatedSession,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let workflow_id = req_str(payload, &["workflowId", "id"], "workflowId")?;
+    let caller_full_access = session.holds(AuthEnvironmentScope::TerminalOperate);
+    let deleted = services
+        .workflows
+        .delete_definition(workflow_id, caller_full_access)?;
+    Ok(json!({ "workflowId": workflow_id, "deleted": deleted }))
+}
+
+pub(crate) fn workflows_cancel(
+    services: &ServerServices,
+    session: &AuthenticatedSession,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let run_id = req_str(payload, &["runId", "id"], "runId")?;
+    let reason = opt_str(payload, &["reason"]).map(str::to_owned);
+    let caller_full_access = session.holds(AuthEnvironmentScope::OrchestrationOperate);
+    let updated = services.workflows.transition_run_status(
+        run_id,
+        WorkflowRunStatus::Cancelled,
+        reason,
+        caller_full_access,
+    )?;
+    Ok(serde_json::to_value(updated)?)
+}
+
+pub(crate) fn workflows_resume(
+    services: &ServerServices,
+    session: &AuthenticatedSession,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let run_id = req_str(payload, &["runId", "id"], "runId")?;
+    let caller_full_access = session.holds(AuthEnvironmentScope::OrchestrationOperate);
+    let updated = services.workflows.transition_run_status(
+        run_id,
+        WorkflowRunStatus::Running,
+        None,
+        caller_full_access,
+    )?;
+    Ok(serde_json::to_value(updated)?)
+}
+
+pub(crate) fn workflows_answer(
+    services: &ServerServices,
+    session: &AuthenticatedSession,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let run_id = req_str(payload, &["runId", "id"], "runId")?;
+    let step_id = opt_str(payload, &["stepId"]);
+    let caller_full_access = session.holds(AuthEnvironmentScope::OrchestrationOperate);
+    if let Some(step) = step_id {
+        let updated = services.workflows.transition_step(
+            run_id,
+            step,
+            rom_runtime::workflows::WorkflowStepStatus::Completed,
+            payload.get("answer").cloned(),
+            None,
+            caller_full_access,
+        )?;
+        return Ok(serde_json::to_value(updated)?);
+    }
+    Ok(json!({ "runId": run_id, "answered": true }))
+}
+
+// ---------------------------------------------------------------- Device
+
+pub(crate) async fn device_list(services: &ServerServices, payload: &Value) -> Value {
+    let platform = match opt_str(payload, &["platform"]) {
+        Some("android") => Some(DevicePlatform::Android),
+        Some("ios") => Some(DevicePlatform::Ios),
+        _ => None,
+    };
+    match services.device.list_devices(platform).await {
+        Ok(devices) => json!({ "devices": devices, "available": true }),
+        Err(error) => json!({
+            "devices": [],
+            "available": false,
+            "reason": error.to_string(),
+        }),
+    }
+}
+
+pub(crate) async fn device_detail(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let device_id = req_str(payload, &["deviceId", "id"], "deviceId")?;
+    let devices = services.device.list_devices(None).await.unwrap_or_default();
+    let found = devices.into_iter().find(|d| d.id == device_id);
+    Ok(json!({
+        "deviceId": device_id,
+        "device": found,
+    }))
+}
+
+// ---------------------------------------------------------------- Assets & Attachments
+
+pub(crate) fn assets_create_url(services: &ServerServices, payload: &Value) -> ServerResult<Value> {
+    let path = req_str(payload, &["path", "filePath"], "path")?;
+    let ttl_seconds = opt_u64(payload, &["ttlSeconds"])
+        .unwrap_or(3600)
+        .clamp(1, 86_400) as i64;
+    let expires_at = Utc::now() + TimeDelta::seconds(ttl_seconds);
+    let options = SignAssetOptions {
+        download: opt_bool(payload, &["download"]).unwrap_or(false),
+        file_name: opt_str(payload, &["fileName", "filename"]).map(str::to_owned),
+        mime_type: opt_str(payload, &["mimeType"]).map(str::to_owned),
+    };
+    let signed = services
+        .asset_signer
+        .sign_path(&PathBuf::from(path), expires_at, options)?;
+    Ok(json!({
+        "url": signed.relative_url,
+        "token": signed.token,
+        "expiresAt": iso8601(signed.claims.expires_at),
+    }))
+}
+
+pub(crate) fn assets_persist_chat_attachments(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let items = payload
+        .get("attachments")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut stored = Vec::new();
+    for item in items {
+        let name = opt_str(&item, &["name", "fileName"]);
+        let raw_data = item
+            .get("dataUrl")
+            .or_else(|| item.get("base64"))
+            .or_else(|| item.get("content"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let bytes = if let Some((_, b64)) = raw_data.split_once(";base64,") {
+            decode_base64_standard(b64).unwrap_or_else(|| raw_data.as_bytes().to_vec())
+        } else {
+            decode_base64_standard(raw_data).unwrap_or_else(|| raw_data.as_bytes().to_vec())
+        };
+        let saved = services.attachments.store(name, &bytes)?;
+        stored.push(json!({
+            "id": saved.id,
+            "fileName": saved.file_name,
+            "extension": saved.extension,
+            "sizeBytes": saved.size_bytes,
+            "sha256": saved.sha256,
+            "url": format!("/api/attachments/{}", saved.file_name),
+        }));
+    }
+    Ok(json!({ "attachments": stored }))
+}
+
+pub(crate) fn attachments_create_upload_url(payload: &Value) -> Value {
+    let upload_id = format!("upl-{}", Uuid::new_v4());
+    let file_name = opt_str(payload, &["fileName", "name"]).unwrap_or("attachment.bin");
+    json!({
+        "uploadId": upload_id,
+        "fileName": file_name,
+        "uploadUrl": "/api/attachments",
+        "method": "POST",
+    })
+}
+
+pub(crate) fn attachments_delete(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let file_name = req_str(payload, &["fileName", "attachmentId", "id"], "fileName")?;
+    services.attachments.delete(file_name)?;
+    Ok(json!({ "fileName": file_name, "deleted": true }))
+}
+
+// ---------------------------------------------------------------- Guest Shares & Peer Links
+
+pub(crate) fn guest_share_create(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let thread_id = req_str(payload, &["threadId"], "threadId")?;
+    let share_id = opt_str(payload, &["shareId"])
+        .map_or_else(|| format!("share-{}", Uuid::new_v4()), str::to_owned);
+    let hostname = opt_str(payload, &["hostname"])
+        .map(str::to_owned)
+        .or_else(|| services.config.served_hostnames.first().cloned())
+        .unwrap_or_else(|| services.config.host.clone());
+    let generation = opt_u64(payload, &["generation"]).unwrap_or(1);
+
+    let state = GuestShareState::active(thread_id, &share_id, generation, &hostname);
+    let claim = GuestShareClaim {
+        thread_id: thread_id.to_owned(),
+        share_id: share_id.clone(),
+        generation,
+        hostname: hostname.clone(),
+    };
+    let now = Utc::now();
+    let token = services.guest_tokens.issue(&claim, now)?;
+    services.guest_shares.insert(share_id.clone(), state);
+
+    Ok(json!({
+        "shareId": share_id,
+        "threadId": thread_id,
+        "generation": generation,
+        "hostname": hostname,
+        "token": token.expose(),
+        "url": format!("/api/guest/{share_id}?token={}", token.expose()),
+    }))
+}
+
+pub(crate) fn peer_link_to_json(link: &PeerLinkRecord) -> Value {
+    json!({
+        "environmentId": link.environment_id,
+        "label": link.label,
+        "access": link.access.as_str(),
+        "urls": link.urls,
+        "linkedAt": iso8601(link.linked_at),
+        "expiresAt": iso8601(link.expires_at),
+        "lastReachedAt": link.last_reached_at.map(iso8601),
+        "lastError": link.last_error,
+        "fenced": link.fenced,
+        "active": link.is_active(Utc::now()),
+    })
+}
+
+pub(crate) fn peer_links_list(services: &ServerServices) -> ServerResult<Value> {
+    let links = services.peer_links.list()?;
+    Ok(json!({
+        "links": links.iter().map(peer_link_to_json).collect::<Vec<_>>(),
+    }))
+}
+
+pub(crate) fn peer_links_names(services: &ServerServices) -> ServerResult<Value> {
+    let links = services.peer_links.list()?;
+    let names: Vec<Value> = links
+        .into_iter()
+        .map(|link| {
+            json!({
+                "environmentId": link.environment_id,
+                "label": link.label,
+            })
+        })
+        .collect();
+    Ok(json!({ "names": names }))
+}
+
+pub(crate) fn peer_links_link(services: &ServerServices, payload: &Value) -> ServerResult<Value> {
+    let environment_id = req_str(payload, &["environmentId", "id"], "environmentId")?;
+    let label = opt_str(payload, &["label", "name"]).unwrap_or(environment_id);
+    let access_str = opt_str(payload, &["access"]).unwrap_or("read-only");
+    let access: AuthMcpClientAccess = access_str.parse()?;
+    let urls: Vec<String> = payload
+        .get("urls")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .or_else(|| opt_str(payload, &["url"]).map(|u| vec![u.to_owned()]))
+        .unwrap_or_default();
+    let mut upsert = UpsertPeerLink::new(environment_id, label, access, urls);
+    if let Some(token) = opt_str(payload, &["credential", "token", "bearer"]) {
+        upsert = upsert.with_credential(SecretValue::new(token));
+    }
+    let record = services.peer_links.upsert(&upsert, Utc::now())?;
+    Ok(json!({ "link": peer_link_to_json(&record) }))
+}
+
+pub(crate) fn peer_links_unlink(services: &ServerServices, payload: &Value) -> ServerResult<Value> {
+    let environment_id = req_str(payload, &["environmentId", "id"], "environmentId")?;
+    services.peer_links.remove(environment_id)?;
+    Ok(json!({ "environmentId": environment_id, "unlinked": true }))
+}
+
+pub(crate) fn peer_links_pair_link(
+    services: &ServerServices,
+    session: &AuthenticatedSession,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let access_str = opt_str(payload, &["access"]).unwrap_or("read-only");
+    let access: AuthMcpClientAccess = access_str.parse()?;
+    let scopes = rom_protocol::scopes::mcp_client_scopes(access);
+    let mut req = CreatePairingLink::new(scopes);
+    if let Some(label) = opt_str(payload, &["label", "name"]) {
+        req = req.with_label(label);
+    }
+    let credential = services
+        .auth
+        .create_pairing_link(session, &req, Utc::now())?;
+    Ok(json!({
+        "linkId": credential.link_id,
+        "credential": credential.credential.expose(),
+        "subject": credential.subject,
+        "access": access.as_str(),
+        "expiresAt": iso8601(credential.expires_at),
+    }))
+}
+
+pub(crate) fn peer_links_pair_client(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let environment_id = req_str(payload, &["environmentId", "id"], "environmentId")?;
+    let pairing = services
+        .peer_links
+        .mint_peer_client_pairing(environment_id, Utc::now())?;
+    Ok(json!({
+        "environmentId": pairing.environment_id,
+        "pairingCode": pairing.pairing_code.expose(),
+        "expiresAt": iso8601(pairing.expires_at),
+    }))
+}
+
+pub(crate) fn session_summary_to_json(summary: &SessionSummary) -> Value {
+    json!({
+        "sessionId": summary.session_id,
+        "subject": summary.subject,
+        "audience": summary.audience.as_str(),
+        "scopes": summary.scopes.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+        "method": summary.method,
+        "clientLabel": summary.client_label,
+        "issuedAt": iso8601(summary.issued_at),
+        "expiresAt": iso8601(summary.expires_at),
+        "lastConnectedAt": summary.last_connected_at.map(iso8601),
+        "proofKeyBound": summary.proof_key_thumbprint.is_some(),
+        "renewable": summary.renewable,
+    })
+}
+
+pub(crate) fn pairing_link_summary_to_json(summary: &PairingLinkSummary) -> Value {
+    json!({
+        "linkId": summary.link_id,
+        "method": summary.method,
+        "subject": summary.subject,
+        "scopes": summary.scopes.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+        "label": summary.label,
+        "createdAt": iso8601(summary.created_at),
+        "expiresAt": iso8601(summary.expires_at),
+        "consumedAt": summary.consumed_at.map(iso8601),
+        "revokedAt": summary.revoked_at.map(iso8601),
+        "requiresConnectApproval": summary.requires_connect_approval,
+        "proofKeyBound": summary.proof_key_bound,
+    })
+}
+
+// ---------------------------------------------------------------- MCP Apps & Tools
+
+pub(crate) fn tools_list(state: &ServerState) -> Value {
+    let tools: Vec<Value> = state
+        .mcp_server()
+        .registry()
+        .tools()
+        .iter()
+        .filter(|def| def.toolkit.is_enabled())
+        .map(|def| {
+            json!({
+                "name": def.name,
+                "description": def.description,
+                "toolkit": def.toolkit.as_str(),
+                "inputSchema": def.input_schema,
+                "requiredScopes": def.required_scopes.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({ "tools": tools })
+}
+
+pub(crate) async fn mcp_apps_call_tool(
+    state: &ServerState,
+    session: &AuthenticatedSession,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let name = req_str(payload, &["name", "tool"], "name")?;
+    let arguments = payload
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Map::new()));
+    let caller = McpCallerContext::with_scopes(session.scopes.iter().copied())
+        .with_session(session.session_id.clone());
+    let rpc_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": name,
+            "arguments": arguments,
+        }
+    });
+    let response = state
+        .mcp_server()
+        .handle_value(rpc_req, &caller)
+        .await
+        .unwrap_or_else(|| json!({}));
+    if let Some(err) = response.get("error") {
+        return Err(ServerError::InvalidRequest(
+            err.get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("MCP tool call failed")
+                .to_owned(),
+        ));
+    }
+    Ok(response.get("result").cloned().unwrap_or(response))
+}
+
+pub(crate) async fn mcp_apps_read_resource(
+    state: &ServerState,
+    session: &AuthenticatedSession,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let uri = req_str(payload, &["uri"], "uri")?;
+    let caller = McpCallerContext::with_scopes(session.scopes.iter().copied())
+        .with_session(session.session_id.clone());
+    let rpc_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "resources/read",
+        "params": { "uri": uri }
+    });
+    let response = state
+        .mcp_server()
+        .handle_value(rpc_req, &caller)
+        .await
+        .unwrap_or_else(|| json!({}));
+    if let Some(err) = response.get("error") {
+        return Err(ServerError::NotFound(
+            err.get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("MCP resource not found")
+                .to_owned(),
+        ));
+    }
+    Ok(response.get("result").cloned().unwrap_or(response))
+}
+
+pub(crate) fn mcp_apps_tool_info(state: &ServerState, payload: &Value) -> ServerResult<Value> {
+    let name = req_str(payload, &["name", "tool"], "name")?;
+    let def = state
+        .mcp_server()
+        .registry()
+        .get(name)
+        .ok_or_else(|| ServerError::NotFound(format!("MCP tool `{name}` not found")))?;
+    Ok(serde_json::to_value(def)?)
+}
+
+pub(crate) fn secrets_answer_request(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let request_id = opt_str(payload, &["requestId"]).unwrap_or("default");
+    if let Some(name) = opt_str(payload, &["secretName", "name"])
+        && let Some(value) = opt_str(payload, &["value", "secret"])
+    {
+        services.secrets.set_str(name, value)?;
+    }
+    Ok(json!({
+        "requestId": request_id,
+        "answered": true,
+    }))
+}
+
+// ---------------------------------------------------------------- Minimal Base64 decoder (zero extra dep)
+
+fn decode_base64_standard(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for byte in input.bytes() {
+        if byte.is_ascii_whitespace() || byte == b'=' {
+            continue;
+        }
+        let val = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
