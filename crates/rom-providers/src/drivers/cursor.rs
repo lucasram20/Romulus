@@ -343,14 +343,12 @@ impl StdioProtocol for CursorProtocol {
                 serde_json::from_value::<RuntimeMode>(Value::from(value.clone())).ok()
             })
             .unwrap_or_default();
-        Ok(SpawnSpec::new(program)
-            .args(build_cursor_turn_args(
-                request,
-                runtime_mode,
-                external_session_id,
-                &launch_args,
-            ))
-            .with_env(&request.env))
+        Ok(SpawnSpec::new(program).args(build_cursor_turn_args(
+            request,
+            runtime_mode,
+            external_session_id,
+            &launch_args,
+        )))
     }
 
     fn prompt_frames(
