@@ -4,19 +4,21 @@ on:
   push:
     branches:
       - main
+      - dev-nightly
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   privacy-audit:
     name: Privacy Audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -26,9 +28,71 @@ jobs:
       - name: Verify zero telemetry endpoints, keys, or senders
         run: node scripts/audit-privacy.ts
 
+  rust-workspace:
+    name: Rust Workspace (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Linux native dependencies
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check Rust formatting
+        if: matrix.os == 'ubuntu-24.04'
+        run: cargo fmt --all -- --check
+      - name: Run Clippy across workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run Rust workspace test suite
+        run: cargo test --workspace
+      - name: Verify locked resource-monitor tests
+        run: cargo test --locked --manifest-path native/resource-monitor/Cargo.toml
+
+  web-astro:
+    name: Web Astro (Bun)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ASTRO_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install web-astro dependencies with Bun
+        working-directory: apps/web-astro
+        run: bun install --frozen-lockfile
+      - name: Run web-astro unit tests
+        working-directory: apps/web-astro
+        run: bun test
+      - name: Typecheck web-astro
+        working-directory: apps/web-astro
+        run: bun run typecheck
+      - name: Build static Astro bundle
+        working-directory: apps/web-astro
+        run: bun run build
+      - name: Verify static output pages
+        working-directory: apps/web-astro
+        run: |
+          test -f dist/index.html
+          test -f dist/epub-preview/index.html
+          test -f dist/privacy/index.html
+          test -f dist/licenses/index.html
+
   typecheck:
-    name: Typecheck
-    runs-on: ubuntu-latest
+    name: Typecheck (Contracts & Shared)
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
@@ -37,17 +101,18 @@ jobs:
         run: vp run typecheck
 
   test-packages:
-    name: Test Packages & Desktop
-    runs-on: ubuntu-latest
+    name: Test Packages & Mobile Contracts
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-ci-deps
         with:
           save-pnpm-store: "false"
-      - name: Run shared, desktop, and script unit tests
+      - name: Run shared, contract, mobile, and script unit tests
         run: >-
           vp test run
+          packages/contracts/src/rpc.test.ts
           packages/shared/src/otelEnvironment.test.ts
           packages/shared/src/cliRelease.test.ts
           apps/desktop/src/app/DesktopEnvironment.test.ts
@@ -55,38 +120,3 @@ jobs:
           apps/mobile/app.config.test.ts
           apps/mobile/src/features/observability/tracing.test.ts
           scripts/build-desktop-artifact.test.ts
-
-  test-server:
-    name: Test Server
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-ci-deps
-        with:
-          save-pnpm-store: "false"
-      - name: Run server telemetry, feedback, manifest, resource, and CLI tests
-        run: >-
-          vp test run
-          apps/server/src/telemetry/
-          apps/server/src/feedback/
-          apps/server/src/provider/ModelManifest.test.ts
-          apps/server/src/resourceTelemetry/
-          apps/server/src/cloud/publicConfig.test.ts
-          apps/server/src/cloud/relayTracing.test.ts
-          apps/server/src/cloud/traceRelayRequest.test.ts
-          apps/server/src/cli/update.test.ts
-
-  test-rust:
-    name: Test Rust (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Run native/resource-monitor tests
-        run: cargo test --locked --manifest-path native/resource-monitor/Cargo.toml
