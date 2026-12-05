@@ -287,6 +287,7 @@ async fn rpc_post(State(state): State<McpHttpState>, headers: HeaderMap, body: B
                 }),
             );
         }
+        issued_session = Some(session_id.to_owned());
         caller = caller.with_session(session_id);
     }
 
