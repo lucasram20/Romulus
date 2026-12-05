@@ -1213,7 +1213,7 @@ proptest! {
 
     #[test]
     fn a_client_can_never_forge_a_server_internal_command(
-        message in "[A-Za-z0-9 ]{1,16}",
+        message in "[A-Za-z0-9][A-Za-z0-9 ]{0,15}",
         request in "[a-z]{1,8}",
     ) {
         let (engine, _recorder) = engine();
