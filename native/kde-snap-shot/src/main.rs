@@ -264,11 +264,11 @@ fn rgba(raw: &[u8], width: usize, height: usize, stride: usize, format: usize) -
     }
     let mut output = Vec::with_capacity(row * height);
     for y in 0..height {
-        for pixel in raw[y * stride..y * stride + row].chunks_exact(4) {
+        for pixel in raw[y * stride..y * stride + row].as_chunks::<4>().0 {
             let (r, g, b, a) = if format >= 17 {
                 (pixel[0], pixel[1], pixel[2], pixel[3])
             } else {
-                let argb = u32::from_ne_bytes(pixel.try_into()?);
+                let argb = u32::from_ne_bytes(*pixel);
                 (
                     (argb >> 16) as u8,
                     (argb >> 8) as u8,
