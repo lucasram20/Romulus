@@ -282,7 +282,7 @@ impl Coalescer {
 /// preserved exactly as the caller supplied it.
 #[must_use]
 pub fn coalesce_deltas(events: impl IntoIterator<Item = LiveEvent>) -> Vec<LiveEvent> {
-    let mut coalescer = Coalescer::new(None, usize::MAX);
+    let mut coalescer = Coalescer::new(Some(DEFAULT_COALESCE_WINDOW), usize::MAX);
     let mut ready = Vec::new();
     for event in events {
         ready.extend(coalescer.push(event));
