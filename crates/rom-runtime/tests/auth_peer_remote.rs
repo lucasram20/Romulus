@@ -476,7 +476,8 @@ fn pairing_links_are_narrowing_only_omit_secrets_and_exchange_atomically() {
     }
     let successes = handles
         .into_iter()
-        .filter(|handle| handle.join().expect("join"))
+        .map(|handle| handle.join().expect("join"))
+        .filter(|succeeded| *succeeded)
         .count();
     assert_eq!(
         successes, 1,
