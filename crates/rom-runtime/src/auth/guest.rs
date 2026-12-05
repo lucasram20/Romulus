@@ -290,7 +290,7 @@ pub fn validate_guest_hostname(hostname: &str, served_hostnames: &[String]) -> R
 
 /// Lowercases a hostname and drops a numeric port and a trailing root dot.
 pub fn normalize_hostname(hostname: &str) -> String {
-    let trimmed = hostname.trim();
+    let trimmed = hostname.trim().trim_end_matches('.');
     let without_port = match trimmed.rsplit_once(':') {
         Some((name, port))
             if !name.contains(':')
