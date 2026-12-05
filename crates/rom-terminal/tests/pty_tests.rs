@@ -952,7 +952,36 @@ async fn resize_and_clear_update_the_snapshot_and_the_stream() {
         Ok(()) => {}
         Err(error) => panic!("{error}"),
     }
-    let before = manager.snapshot(&id).expect("snapshot before resize");
+    let before = manager.snapshot(&id).expect("snapshot before clear");
+
+    // Clear before resizing so Windows ConPTY's asynchronous resize repaint cannot race
+    // pre-clear viewport text back into the fresh post-clear scrollback buffer.
+    manager.clear(&id).expect("clear the terminal");
+    match recorder
+        .wait_for_event(|event| matches!(event, TerminalEvent::Cleared))
+        .await
+    {
+        Ok(event) => assert_eq!(event, TerminalEvent::Cleared),
+        Err(error) => panic!("{error}"),
+    }
+
+    let after_clear = manager.snapshot(&id).expect("snapshot after clear");
+    assert!(
+        after_clear.dropped_bytes >= before.dropped_bytes + before.history.len() as u64,
+        "clearing must account the retained window as dropped: {:?} -> {:?}",
+        before,
+        after_clear
+    );
+    assert!(
+        after_clear.byte_offset >= before.byte_offset,
+        "clearing must not rewind the stream offset"
+    );
+    assert!(
+        !after_clear.history.contains("rom-resize-ready"),
+        "clearing must discard the retained scrollback: {:?} -> {:?}",
+        before.history,
+        after_clear.history
+    );
 
     manager
         .resize(
@@ -981,35 +1010,8 @@ async fn resize_and_clear_update_the_snapshot_and_the_stream() {
     let after_resize = manager.snapshot(&id).expect("snapshot after resize");
     assert_eq!((after_resize.cols, after_resize.rows), (100, 40));
     assert!(
-        after_resize.sequence > before.sequence,
+        after_resize.sequence > after_clear.sequence,
         "a resize advances the session sequence"
-    );
-
-    manager.clear(&id).expect("clear the terminal");
-    match recorder
-        .wait_for_event(|event| matches!(event, TerminalEvent::Cleared))
-        .await
-    {
-        Ok(event) => assert_eq!(event, TerminalEvent::Cleared),
-        Err(error) => panic!("{error}"),
-    }
-
-    let after_clear = manager.snapshot(&id).expect("snapshot after clear");
-    assert!(
-        after_clear.dropped_bytes >= before.dropped_bytes + before.history.len() as u64,
-        "clearing must account the retained window as dropped: {:?} -> {:?}",
-        before,
-        after_clear
-    );
-    assert!(
-        after_clear.byte_offset >= before.byte_offset,
-        "clearing must not rewind the stream offset"
-    );
-    assert!(
-        !after_clear.history.contains("rom-resize-ready"),
-        "clearing must discard the retained scrollback: {:?} -> {:?}",
-        before.history,
-        after_clear.history
     );
 
     // The session is still usable after a resize and a clear.
