@@ -11,20 +11,134 @@ use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use rom_protocol::AuthEnvironmentScope;
 use rom_protocol::http::{
-    ENVIRONMENT_REQUEST_INVALID_TAG, EnvironmentHttpErrorCode, EnvironmentRequestInvalidReason,
+    ENVIRONMENT_REQUEST_INVALID_TAG, EnvironmentAuthInvalidReason, EnvironmentHttpErrorCode,
+    EnvironmentRequestInvalidReason,
 };
 use rom_runtime::assets::{SignAssetOptions, asset_response_headers};
-use serde::Deserialize;
+use rom_runtime::auth::{base64url_decode, base64url_encode};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::error::ServerResult;
 use crate::http::{HttpError, HttpResult, auth, header_by_name, header_str, set_no_store_headers};
-use crate::state::ServerState;
+use crate::state::{ServerServices, ServerState};
 
 const DEFAULT_ATTACHMENT_URL_TTL_SECONDS: i64 = 3_600;
+const ATTACHMENT_UPLOAD_TOKEN_DOMAIN: &str = "romulus-attachment-upload:";
+
+/// Signed claims embedded inside an attachment upload URL token (`/api/attachments/upload/{token}`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AttachmentUploadTokenClaims {
+    pub(crate) upload_id: String,
+    pub(crate) file_name: String,
+    pub(crate) exp: i64,
+}
+
+fn upload_token_domain_message(body: &str) -> Vec<u8> {
+    let mut message = Vec::with_capacity(ATTACHMENT_UPLOAD_TOKEN_DOMAIN.len() + body.len());
+    message.extend_from_slice(ATTACHMENT_UPLOAD_TOKEN_DOMAIN.as_bytes());
+    message.extend_from_slice(body.as_bytes());
+    message
+}
+
+/// Mints a short-lived HMAC-SHA256 upload token bound to `(upload_id, file_name, expires_at)`.
+pub(crate) fn mint_attachment_upload_token(
+    services: &ServerServices,
+    upload_id: &str,
+    file_name: &str,
+    ttl_seconds: i64,
+) -> ServerResult<(String, DateTime<Utc>)> {
+    let expires_at = Utc::now() + TimeDelta::seconds(ttl_seconds.clamp(1, 3_600));
+    let claims = AttachmentUploadTokenClaims {
+        upload_id: upload_id.to_owned(),
+        file_name: file_name.to_owned(),
+        exp: expires_at.timestamp(),
+    };
+    let payload_bytes = serde_json::to_vec(&claims)?;
+    let body = base64url_encode(payload_bytes);
+    let signature = services
+        .auth
+        .signing_key()
+        .sign_base64url(&upload_token_domain_message(&body))?;
+    Ok((format!("{body}.{signature}"), expires_at))
+}
+
+/// Verifies an HMAC-SHA256 upload token and rejects tampered, malformed, or expired tokens.
+pub(crate) fn verify_attachment_upload_token(
+    services: &ServerServices,
+    token: &str,
+    now: DateTime<Utc>,
+) -> HttpResult<AttachmentUploadTokenClaims> {
+    let mut parts = token.trim().split('.');
+    let (Some(body), Some(signature), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(HttpError::auth_invalid(
+            EnvironmentAuthInvalidReason::InvalidCredential,
+            None,
+            "malformed attachment upload token",
+            false,
+        ));
+    };
+    if body.is_empty() || signature.is_empty() {
+        return Err(HttpError::auth_invalid(
+            EnvironmentAuthInvalidReason::InvalidCredential,
+            None,
+            "malformed attachment upload token",
+            false,
+        ));
+    }
+    let valid = services
+        .auth
+        .signing_key()
+        .verify_base64url(&upload_token_domain_message(body), signature)
+        .unwrap_or(false);
+    if !valid {
+        return Err(HttpError::auth_invalid(
+            EnvironmentAuthInvalidReason::InvalidCredential,
+            None,
+            "invalid attachment upload token signature",
+            false,
+        ));
+    }
+    let payload_bytes = base64url_decode(body).map_err(|_| {
+        HttpError::auth_invalid(
+            EnvironmentAuthInvalidReason::InvalidCredential,
+            None,
+            "malformed attachment upload token payload",
+            false,
+        )
+    })?;
+    let claims: AttachmentUploadTokenClaims =
+        serde_json::from_slice(&payload_bytes).map_err(|_| {
+            HttpError::auth_invalid(
+                EnvironmentAuthInvalidReason::InvalidCredential,
+                None,
+                "invalid attachment upload token claims",
+                false,
+            )
+        })?;
+    if claims.upload_id.trim().is_empty() {
+        return Err(HttpError::auth_invalid(
+            EnvironmentAuthInvalidReason::InvalidCredential,
+            None,
+            "attachment upload token is missing an upload id",
+            false,
+        ));
+    }
+    if claims.exp <= now.timestamp() {
+        return Err(HttpError::auth_invalid(
+            EnvironmentAuthInvalidReason::InvalidCredential,
+            None,
+            "attachment upload token has expired",
+            false,
+        ));
+    }
+    Ok(claims)
+}
 
 /// Builds the router for `/api/assets/*` and `/api/attachments/*`.
 pub fn assets_router() -> Router<ServerState> {
@@ -104,7 +218,7 @@ async fn upload_attachment_handler(
 
 async fn upload_attachment_with_token_handler(
     State(state): State<ServerState>,
-    Path(_token): Path<String>,
+    Path(token): Path<String>,
     headers: HeaderMap,
     uri: Uri,
     Query(query): Query<AttachmentUploadQuery>,
@@ -117,7 +231,14 @@ async fn upload_attachment_with_token_handler(
         &headers,
         &[AuthEnvironmentScope::OrchestrationOperate],
     )?;
-    store_uploaded_attachment(&state, &headers, query.file_name.as_deref(), body).await
+    let claims = verify_attachment_upload_token(state.services(), &token, Utc::now())?;
+    let effective_file_name = query
+        .file_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .or(Some(claims.file_name.as_str()));
+    store_uploaded_attachment(&state, &headers, effective_file_name, body).await
 }
 
 async fn store_uploaded_attachment(

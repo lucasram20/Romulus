@@ -241,15 +241,12 @@ impl GuestShareTokens {
                 "the guest token was issued for another hostname",
             ));
         }
-        if !state.status.grants_access() {
-            return Err(unauthorized(format!(
-                "the guest share is {}",
-                state.status.as_str()
-            )));
-        }
-        if claims.s != state.share_id || claims.t != state.thread_id || claims.g != state.generation
+        if !state.status.grants_access()
+            || claims.s != state.share_id
+            || claims.t != state.thread_id
+            || claims.g != state.generation
         {
-            return Err(unauthorized("the guest share was replaced"));
+            return Err(unauthorized("the guest share is no longer active"));
         }
 
         Ok(GuestShareClaim {

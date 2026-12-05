@@ -14,10 +14,10 @@ use rom_runtime::auth::{
     CredentialKind, DpopFailureReason, DpopJwk, DpopProofInput, DpopProofVerifier,
     EnvironmentAuthService, EnvironmentIdentity, ExchangePairingCredential, GuestShareClaim,
     GuestShareState, GuestShareStatus, GuestShareTokens, HttpRoute, MCP_CLIENT_SUBJECT,
-    McpOAuthService, PairingClientMetadata, ReusableDevCredential, ScopeSet, ServerMode,
-    SessionAudience, TokenRequest, all_grantable_scopes, base64url_encode,
+    McpOAuthService, PEER_LINK_SOFTWARE_ID, PairingClientMetadata, ReusableDevCredential, ScopeSet,
+    ServerMode, SessionAudience, TokenRequest, all_grantable_scopes, base64url_encode,
     compute_access_token_hash, compute_jwk_thumbprint, normalize_hostname, pkce_challenge_s256,
-    session_methods, validate_guest_hostname, verify_pkce_s256,
+    public_session_id, session_methods, validate_guest_hostname, verify_pkce_s256,
 };
 use rom_runtime::keyring::{
     FileBackedKeyringStore, MemoryKeyringStore, SecretReference, SecretStore, SecretValue,
@@ -1792,4 +1792,346 @@ async fn remote_route_trust_pr_route_set_hash_and_ssh_ownership_policy() {
             .any(|pair| pair == ["--", "alice@dev.example.com"])
     );
     assert!(SshTunnelDescriptor::new("-oProxyCommand=evil", 43775, 3773, false).is_err());
+}
+
+// ================================================================================================
+// Phase 3E Security Audit Regression Tests (C-3, C-4, H-1, H-3, H-5, M-2, L-2)
+// ================================================================================================
+
+#[test]
+fn security_audit_public_session_ids_redacted_debug_and_revocation() {
+    let now = fixed_now();
+    let (service, _dir) = new_auth_service(None);
+
+    let first = service
+        .issue_local_session(
+            "alice",
+            session_methods::LOCAL,
+            all_grantable_scopes(),
+            None,
+            now,
+        )
+        .expect("issue first session");
+    let second = service
+        .issue_local_session(
+            "bob",
+            session_methods::LOCAL,
+            BTreeSet::from([AuthEnvironmentScope::OrchestrationRead]),
+            None,
+            now,
+        )
+        .expect("issue second session");
+
+    let expected_first_pub = public_session_id(&first.session_id);
+    assert!(expected_first_pub.starts_with("sess_"));
+    assert_ne!(expected_first_pub, first.session_id);
+
+    let sessions = service.list_sessions(now).expect("list sessions");
+    let first_summary = sessions
+        .iter()
+        .find(|s| s.session_id == first.session_id)
+        .expect("first session summary");
+    assert_eq!(first_summary.public_id, expected_first_pub);
+
+    // M-2: Debug formatting must redact raw bearer tokens, cookies, and pairing credentials.
+    let issued_dbg = format!("{first:?}");
+    assert!(!issued_dbg.contains(&first.session_id));
+    assert!(issued_dbg.contains("[REDACTED]"));
+
+    let summary_dbg = format!("{first_summary:?}");
+    assert!(!summary_dbg.contains(&first.session_id));
+    assert!(summary_dbg.contains(&first_summary.public_id));
+    assert!(summary_dbg.contains("[REDACTED]"));
+
+    let req_with_secrets = AuthRequest::new("GET", "https://rom.local/api/auth/session")
+        .with_bearer(&first.session_id)
+        .with_session_cookie("secret-cookie-val")
+        .with_dpop_proof("eyJ.secret.proof");
+    let req_dbg = format!("{req_with_secrets:?}");
+    assert!(!req_dbg.contains(&first.session_id));
+    assert!(!req_dbg.contains("secret-cookie-val"));
+    assert!(!req_dbg.contains("eyJ.secret.proof"));
+
+    let authed = service
+        .authenticate(
+            &AuthRequest::new("GET", "https://rom.local/api/auth/session")
+                .with_bearer(&first.session_id),
+            now,
+        )
+        .expect("authenticate first");
+    let authed_dbg = format!("{authed:?}");
+    assert!(!authed_dbg.contains(&first.session_id));
+    assert!(authed_dbg.contains("[REDACTED]"));
+
+    let exchange = ExchangePairingCredential::new("super-secret-pairing-code");
+    let exchange_dbg = format!("{exchange:?}");
+    assert!(!exchange_dbg.contains("super-secret-pairing-code"));
+    assert!(exchange_dbg.contains("[REDACTED]"));
+
+    let db_session = rom_storage::stores::auth::AuthSession {
+        session_id: "raw-db-session-secret".to_owned(),
+        ..Default::default()
+    };
+    assert!(!format!("{db_session:?}").contains("raw-db-session-secret"));
+    assert!(format!("{db_session:?}").contains("[REDACTED]"));
+
+    let db_pairing = rom_storage::stores::auth::PairingLink {
+        credential: "raw-db-pairing-secret".to_owned(),
+        ..Default::default()
+    };
+    assert!(!format!("{db_pairing:?}").contains("raw-db-pairing-secret"));
+    assert!(format!("{db_pairing:?}").contains("[REDACTED]"));
+
+    let db_task = rom_storage::stores::scheduled_tasks::ScheduledTask {
+        webhook_token: Some("raw-webhook-token-secret".to_owned()),
+        webhook_secret: Some("raw-webhook-hmac-secret".to_owned()),
+        ..Default::default()
+    };
+    let db_task_dbg = format!("{db_task:?}");
+    assert!(!db_task_dbg.contains("raw-webhook-token-secret"));
+    assert!(!db_task_dbg.contains("raw-webhook-hmac-secret"));
+    assert!(db_task_dbg.contains("[REDACTED]"));
+
+    // C-3: Revoking by public session ID invalidates the live session cleanly.
+    let second_pub = public_session_id(&second.session_id);
+    service
+        .revoke_session(&second_pub, now)
+        .expect("revoke by public_id");
+    assert!(matches!(
+        service.authenticate(
+            &AuthRequest::new("GET", "https://rom.local/api/auth/session")
+                .with_bearer(&second.session_id),
+            now,
+        ),
+        Err(RuntimeError::Unauthorized(_))
+    ));
+}
+
+#[test]
+fn security_audit_structured_secret_refs_oauth_revocation_dpop_and_guest_errors() {
+    let now = fixed_now();
+
+    // H-1: Structured Milestone 1 SecretReference objects require providers:manage.
+    let structured_secret = json!({
+        "providers": {
+            "openai": {
+                "apiKey": {
+                    "provider": "1password",
+                    "reference": "op://vault/openai/api-key"
+                }
+            }
+        }
+    });
+    assert!(contains_secret_reference(&structured_secret));
+    assert!(requires_providers_manage(&structured_secret));
+
+    let empty_structured = json!({
+        "provider": "",
+        "reference": "op://vault/openai/api-key"
+    });
+    assert!(!contains_secret_reference(&empty_structured));
+
+    let (service, _dir) = new_auth_service(None);
+    let mut settings_only = admin_caller(&service, now);
+    settings_only.scopes = BTreeSet::from([AuthEnvironmentScope::SettingsWrite]);
+    assert!(matches!(
+        service.authorize_rpc(
+            &settings_only,
+            "server.checkOtlpEndpoint",
+            Some(&structured_secret),
+            false,
+            false,
+        ),
+        Err(RuntimeError::Forbidden(_))
+    ));
+
+    // C-4 & H-3: Peer-link client flag and stateless MCP OAuth token revocation.
+    let oauth = McpOAuthService::new(AuthSigningKey::random());
+    let verifier = "romulus-audit-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz";
+    let challenge = pkce_challenge_s256(verifier);
+
+    let regular_client = oauth
+        .register_client(&ClientMetadata {
+            client_name: Some("Third-Party MCP".to_owned()),
+            redirect_uris: vec!["http://127.0.0.1:4101/callback".to_owned()],
+            software_id: None,
+        })
+        .expect("register regular client");
+    let regular_auth = oauth
+        .validate_authorization(
+            &AuthorizationRequest {
+                client_id: regular_client.client_id.expose().to_owned(),
+                redirect_uri: "http://127.0.0.1:4101/callback".to_owned(),
+                code_challenge: challenge.clone(),
+                code_challenge_method: Some("S256".to_owned()),
+                state: None,
+                scope: None,
+                resource: None,
+            },
+            None,
+        )
+        .expect("validate regular auth");
+    let regular_code = oauth
+        .approve(&regular_auth, AuthMcpClientAccess::FullAccess, now)
+        .expect("approve regular");
+    let regular_grant = oauth
+        .exchange_code(
+            &TokenRequest::new(
+                regular_code.code.expose(),
+                "http://127.0.0.1:4101/callback",
+                regular_client.client_id.expose(),
+                verifier,
+            ),
+            now,
+        )
+        .expect("exchange regular");
+    let regular_claims = oauth
+        .verify_access_token(regular_grant.access_token.expose(), now)
+        .expect("verify regular token");
+    assert!(!regular_claims.peer_link);
+
+    // Revoking an invalid token returns false; revoking a real token invalidates it immediately.
+    assert!(!oauth.revoke_token("forged.token", now));
+    assert!(oauth.revoke_token(regular_grant.access_token.expose(), now));
+    assert!(matches!(
+        oauth.verify_access_token(regular_grant.access_token.expose(), now),
+        Err(RuntimeError::Unauthorized(_))
+    ));
+
+    let peer_client = oauth
+        .register_client(&ClientMetadata {
+            client_name: Some(PEER_LINK_SOFTWARE_ID.to_owned()),
+            redirect_uris: vec!["http://127.0.0.1:4102/callback".to_owned()],
+            software_id: Some(PEER_LINK_SOFTWARE_ID.to_owned()),
+        })
+        .expect("register peer client");
+    let peer_auth = oauth
+        .validate_authorization(
+            &AuthorizationRequest {
+                client_id: peer_client.client_id.expose().to_owned(),
+                redirect_uri: "http://127.0.0.1:4102/callback".to_owned(),
+                code_challenge: challenge,
+                code_challenge_method: Some("S256".to_owned()),
+                state: None,
+                scope: None,
+                resource: None,
+            },
+            None,
+        )
+        .expect("validate peer auth");
+    let peer_code = oauth
+        .approve(&peer_auth, AuthMcpClientAccess::FullAccess, now)
+        .expect("approve peer");
+    let peer_grant = oauth
+        .exchange_code(
+            &TokenRequest::new(
+                peer_code.code.expose(),
+                "http://127.0.0.1:4102/callback",
+                peer_client.client_id.expose(),
+                verifier,
+            ),
+            now,
+        )
+        .expect("exchange peer");
+    let peer_claims = oauth
+        .verify_access_token(peer_grant.access_token.expose(), now)
+        .expect("verify peer token");
+    assert!(peer_claims.peer_link);
+    assert_eq!(
+        peer_claims.client_name.as_deref(),
+        Some(PEER_LINK_SOFTWARE_ID)
+    );
+
+    // H-5: ReusableDevCredential must verify DPoP proof when one is supplied (never silently skip).
+    let dev_raw_token = "dev-secret-token-for-dpop";
+    let dev_cred = ReusableDevCredential::from_config(
+        ServerMode::Web,
+        Some("http://localhost:5173"),
+        Some(dev_raw_token),
+    )
+    .expect("web dev mode resolves credential");
+    let (dev_service, _dev_dir) = new_auth_service(Some(dev_cred));
+    let dev_url = "https://rom.local/api/auth/session";
+    assert!(
+        dev_service
+            .authenticate(
+                &AuthRequest::new("GET", dev_url).with_bearer(dev_raw_token),
+                now,
+            )
+            .is_ok()
+    );
+    assert!(matches!(
+        dev_service.authenticate(
+            &AuthRequest::new("GET", dev_url)
+                .with_bearer(dev_raw_token)
+                .with_dpop_proof("not-a-valid-dpop-jwt"),
+            now,
+        ),
+        Err(RuntimeError::Unauthorized(_))
+    ));
+    let (dpop_key, dpop_jwk, _thumbprint) = p256_keypair(23);
+    let dev_ath = compute_access_token_hash(dev_raw_token);
+    let valid_dev_proof = mint_dpop_proof(
+        &dpop_key,
+        &dpop_jwk,
+        "GET",
+        dev_url,
+        "jti-dev-1",
+        now.timestamp(),
+        Some(&dev_ath),
+    );
+    assert!(
+        dev_service
+            .authenticate(
+                &AuthRequest::new("GET", dev_url)
+                    .with_bearer(dev_raw_token)
+                    .with_dpop_proof(&valid_dev_proof),
+                now,
+            )
+            .is_ok()
+    );
+
+    // L-2: Closed, replaced, archived, and generation-bumped guest shares return one uniform message.
+    let guest_tokens = GuestShareTokens::new(service.signing_key().clone());
+    let claim = GuestShareClaim {
+        thread_id: "thread-uniform".to_owned(),
+        share_id: "share-uniform".to_owned(),
+        generation: 1,
+        hostname: "share.example.com".to_owned(),
+    };
+    let guest_token = guest_tokens.issue(&claim, now).expect("issue guest token");
+    let served = vec!["share.example.com".to_owned()];
+    let active = GuestShareState::active("thread-uniform", "share-uniform", 1, "share.example.com");
+
+    let mut inactive_messages = Vec::new();
+    for status in [
+        GuestShareStatus::Closed,
+        GuestShareStatus::Replaced,
+        GuestShareStatus::Archived,
+    ] {
+        let Err(RuntimeError::Unauthorized(msg)) = guest_tokens.verify(
+            guest_token.expose(),
+            "share.example.com",
+            &active.clone().with_status(status),
+            &served,
+            now,
+        ) else {
+            panic!("expected Unauthorized for status {status:?}");
+        };
+        inactive_messages.push(msg);
+    }
+    let bumped = GuestShareState::active("thread-uniform", "share-uniform", 2, "share.example.com");
+    let Err(RuntimeError::Unauthorized(gen_msg)) = guest_tokens.verify(
+        guest_token.expose(),
+        "share.example.com",
+        &bumped,
+        &served,
+        now,
+    ) else {
+        panic!("expected Unauthorized for generation mismatch");
+    };
+    inactive_messages.push(gen_msg);
+    for msg in &inactive_messages {
+        assert_eq!(msg, "the guest share is no longer active");
+    }
 }

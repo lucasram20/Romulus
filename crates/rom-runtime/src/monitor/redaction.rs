@@ -157,7 +157,7 @@ pub fn redact_process_command(command: &str) -> String {
 
         let lower = part.trim_start_matches(['"', '\'']).to_ascii_lowercase();
         if after_authorization_header {
-            if matches!(lower.as_str(), "bearer" | "basic" | "token") {
+            if matches!(lower.as_str(), "bearer" | "basic" | "token" | "dpop") {
                 out.push_str(part);
                 redact_next = true;
             } else {
@@ -203,7 +203,7 @@ pub fn redact_process_argv<S: AsRef<OsStr>>(args: &[S]) -> String {
 
         let lower = raw.trim_start_matches(['"', '\'']).to_ascii_lowercase();
         if after_authorization_header {
-            if matches!(lower.as_str(), "bearer" | "basic" | "token") {
+            if matches!(lower.as_str(), "bearer" | "basic" | "token" | "dpop") {
                 redacted.push(raw.into_owned());
                 redact_next = true;
             } else {

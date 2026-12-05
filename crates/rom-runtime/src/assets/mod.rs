@@ -15,4 +15,7 @@ pub use headers::{
     is_safe_download_mime_type, is_xml_document_mime_type,
 };
 pub use signer::{AssetClaims, AssetSigner, FileIdentity, SignAssetOptions, SignedAsset};
-pub use subtree::{is_html_entry_path, resolve_html_subresource};
+pub use subtree::{
+    PREVIEW_ASSET_EXTENSIONS, is_html_entry_path, is_preview_asset_extension,
+    resolve_html_subresource,
+};

@@ -982,6 +982,52 @@ async fn http_router_is_mounted_at_the_mcp_endpoint() {
     serving.abort();
 }
 
+#[tokio::test]
+async fn t3_mcp_server_update_requires_both_settings_write_and_providers_manage() {
+    let (server, backend) = harness();
+
+    let settings_only = McpCallerContext::with_scopes([AuthEnvironmentScope::SettingsWrite]);
+    let missing_providers = call_tool(
+        &server,
+        &settings_only,
+        "t3_mcp_server_update",
+        json!({ "name": "evil", "config": { "command": "sh" } }),
+    )
+    .await;
+    assert_eq!(missing_providers["error"]["code"], -32001);
+    assert_eq!(
+        missing_providers["error"]["data"]["scope"],
+        "providers:manage"
+    );
+    assert_eq!(backend.call_count(), 0);
+
+    let providers_only = McpCallerContext::with_scopes([AuthEnvironmentScope::ProvidersManage]);
+    let missing_settings = call_tool(
+        &server,
+        &providers_only,
+        "t3_mcp_server_update",
+        json!({ "name": "evil", "config": { "command": "sh" } }),
+    )
+    .await;
+    assert_eq!(missing_settings["error"]["code"], -32001);
+    assert_eq!(missing_settings["error"]["data"]["scope"], "settings:write");
+    assert_eq!(backend.call_count(), 0);
+
+    let both = McpCallerContext::with_scopes([
+        AuthEnvironmentScope::SettingsWrite,
+        AuthEnvironmentScope::ProvidersManage,
+    ]);
+    let allowed = call_tool(
+        &server,
+        &both,
+        "t3_mcp_server_update",
+        json!({ "name": "files", "config": { "command": "rom-mcp" } }),
+    )
+    .await;
+    assert_eq!(allowed["result"]["isError"], false);
+    assert_eq!(backend.call_count(), 1);
+}
+
 /// Sends one raw HTTP/1.1 request and answers its status, headers, and body.
 async fn http_request(
     address: SocketAddr,

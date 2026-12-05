@@ -1,9 +1,17 @@
 //! The `environment` toolkit: linked environments, their preferences, and their MCP servers.
 
+use rom_protocol::scopes::AuthEnvironmentScope;
+
 use super::{
     ACCESS_READ, ACCESS_WRITE, READ, SETTINGS, ToolSpec, Toolkit, object, object_value,
     open_object, string,
 };
+
+/// Configuring MCP servers requires both settings write and provider management authority.
+const MCP_SERVER_MANAGE: &[AuthEnvironmentScope] = &[
+    AuthEnvironmentScope::SettingsWrite,
+    AuthEnvironmentScope::ProvidersManage,
+];
 
 /// Every `environment` toolkit tool.
 pub(crate) fn specs() -> Vec<ToolSpec> {
@@ -52,7 +60,7 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
             "t3_mcp_server_update",
             "Add, change, or remove one MCP server this environment offers its agents.",
             Toolkit::Environment,
-            SETTINGS,
+            MCP_SERVER_MANAGE,
             || {
                 open_object(
                     &[

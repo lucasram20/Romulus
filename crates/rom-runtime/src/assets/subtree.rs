@@ -5,6 +5,25 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::{RuntimeError, RuntimeResult};
 
+/// Allowlisted file extensions permitted as HTML preview sub-resources.
+///
+/// Mirrors `PREVIEW_ASSET_EXTENSIONS` in `apps/server/src/assets/AssetAccess.ts` so inline HTML
+/// grants cannot read sibling source files (`.rs`, `.toml`, `.ts`, `.json`, etc.).
+pub const PREVIEW_ASSET_EXTENSIONS: &[&str] = &[
+    ".htm", ".html", ".pdf", ".avif", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".svg", ".webp",
+    ".m4v", ".mp4", ".ogv", ".webm", ".aac", ".flac", ".m4a", ".mp3", ".oga", ".ogg", ".opus",
+    ".wav", ".css", ".js", ".mjs", ".otf", ".ttf", ".woff", ".woff2",
+];
+
+/// Returns `true` if `path` has an allowlisted preview sub-resource extension.
+pub fn is_preview_asset_extension(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    let dotted = format!(".{}", ext.to_ascii_lowercase());
+    PREVIEW_ASSET_EXTENSIONS.contains(&dotted.as_str())
+}
+
 /// Returns `true` if `path` has an HTML file extension (`.html`, `.htm`, or `.shtml`).
 pub fn is_html_entry_path(path: &Path) -> bool {
     path.extension()
@@ -102,6 +121,11 @@ pub fn resolve_html_subresource(entry_file: &Path, rel_path: &str) -> RuntimeRes
     let canonical_base = dunce::canonicalize(entry_dir)?;
 
     let relative = normalize_subresource_rel_path(rel_path)?;
+    if !is_preview_asset_extension(&relative) {
+        return Err(RuntimeError::Forbidden(format!(
+            "HTML sub-resource extension is not allowlisted: {rel_path}"
+        )));
+    }
     let candidate = canonical_base.join(&relative);
 
     let canonical_target = dunce::canonicalize(&candidate).map_err(|err| {
@@ -111,6 +135,12 @@ pub fn resolve_html_subresource(entry_file: &Path, rel_path: &str) -> RuntimeRes
             RuntimeError::Io(err)
         }
     })?;
+
+    if !is_preview_asset_extension(&canonical_target) {
+        return Err(RuntimeError::Forbidden(
+            "HTML sub-resource resolves to a non-allowlisted file extension".into(),
+        ));
+    }
 
     let Ok(resolved_rel) = canonical_target.strip_prefix(&canonical_base) else {
         return Err(RuntimeError::Forbidden(

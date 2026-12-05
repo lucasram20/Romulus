@@ -22,7 +22,7 @@ use rom_protocol::scopes::AuthEnvironmentScope;
 use rom_runtime::auth::service::WS_TICKET_QUERY_PARAM;
 use rom_runtime::auth::{
     AuthRequest, AuthenticatedSession, AuthorizationRequest, ClientMetadata, TokenRequest,
-    all_grantable_scopes, pkce_challenge_s256, session_methods,
+    all_grantable_scopes, pkce_challenge_s256, public_session_id, session_methods,
 };
 use rom_server::mcp_backend::ServerMcpBackend;
 use rom_server::ws::dispatch;
@@ -719,5 +719,539 @@ async fn ws_dispatcher_covers_all_268_methods_without_panics() {
         }
     }
 
+    handle.shutdown().await.expect("shutdown server");
+}
+
+#[tokio::test]
+async fn ws_security_audit_regressions_cover_c1_c2_c3_h1_h2_h4_h5_m3_m4() {
+    let (state_dir, handle) = start_test_server().await;
+    let workspace_dir = TempDir::new().expect("create registered workspace dir");
+    let outside_dir = TempDir::new().expect("create unregistered outside dir");
+
+    let (full_token, _) = issue_full_session(&handle);
+    let (ro_token, _) = issue_session_with_scopes(
+        &handle,
+        BTreeSet::from([AuthEnvironmentScope::OrchestrationRead]),
+    );
+    let (settings_token, _) = issue_session_with_scopes(
+        &handle,
+        BTreeSet::from([
+            AuthEnvironmentScope::OrchestrationRead,
+            AuthEnvironmentScope::SettingsWrite,
+        ]),
+    );
+    let (fs_write_token, _) = issue_session_with_scopes(
+        &handle,
+        BTreeSet::from([
+            AuthEnvironmentScope::OrchestrationRead,
+            AuthEnvironmentScope::FilesystemRead,
+            AuthEnvironmentScope::FilesystemWrite,
+        ]),
+    );
+    let (ops_token, _) = issue_session_with_scopes(
+        &handle,
+        BTreeSet::from([
+            AuthEnvironmentScope::OrchestrationRead,
+            AuthEnvironmentScope::OrchestrationOperate,
+        ]),
+    );
+    let (maint_only_token, _) = issue_session_with_scopes(
+        &handle,
+        BTreeSet::from([
+            AuthEnvironmentScope::OrchestrationRead,
+            AuthEnvironmentScope::EnvironmentMaintain,
+        ]),
+    );
+
+    // H-5: /ws upgrade with `Authorization: DPoP <token>` and NO `DPoP` header must return 401.
+    let ws_url = format!(
+        "{}?{ORCHESTRATION_PROTOCOL_QUERY_PARAM}={ORCHESTRATION_PROTOCOL_VERSION_TEXT}",
+        handle.ws_url()
+    );
+    let mut dpop_no_proof_req = ws_url
+        .clone()
+        .into_client_request()
+        .expect("valid ws client request");
+    dpop_no_proof_req.headers_mut().insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("DPoP {full_token}")).expect("valid auth header"),
+    );
+    let dpop_err = connect_async(dpop_no_proof_req)
+        .await
+        .expect_err("DPoP scheme without proof header must fail on /ws");
+    match dpop_err {
+        WsError::Http(resp) => assert_eq!(resp.status().as_u16(), 401),
+        other => panic!("expected HTTP 401 on missing DPoP proof, got {other:?}"),
+    }
+
+    let mut full_ws = connect_ws_bearer(&handle, &full_token).await;
+    let mut ro_ws = connect_ws_bearer(&handle, &ro_token).await;
+    let mut settings_ws = connect_ws_bearer(&handle, &settings_token).await;
+    let mut fs_write_ws = connect_ws_bearer(&handle, &fs_write_token).await;
+    let mut ops_ws = connect_ws_bearer(&handle, &ops_token).await;
+    let mut maint_ws = connect_ws_bearer(&handle, &maint_only_token).await;
+
+    // C-1: assets.createUrl requires filesystem:read AND blocks files inside state_dir.
+    let allowed_asset = workspace_dir.path().join("demo.png");
+    std::fs::write(&allowed_asset, b"png-bytes").expect("write allowed asset");
+    let state_secret = state_dir.path().join("environment-id");
+    assert!(state_secret.exists(), "state_dir must hold environment-id");
+
+    let asset_scope_denied = rpc_unary(
+        &mut ro_ws,
+        101,
+        "assets.createUrl",
+        json!({ "path": allowed_asset.to_string_lossy() }),
+    )
+    .await;
+    assert!(!asset_scope_denied.is_success());
+    match asset_scope_denied.cause().and_then(|c| c.first()) {
+        Some(CauseItem::Fail { error }) => {
+            assert_eq!(error["_tag"], "EnvironmentScopeRequiredError");
+            assert_eq!(error["requiredScope"], "filesystem:read");
+        }
+        other => panic!("expected scope error requiring filesystem:read, got {other:?}"),
+    }
+
+    let state_dir_blocked = rpc_unary(
+        &mut full_ws,
+        102,
+        "assets.createUrl",
+        json!({ "path": state_secret.to_string_lossy() }),
+    )
+    .await;
+    assert!(!state_dir_blocked.is_success());
+    match state_dir_blocked.cause().and_then(|c| c.first()) {
+        Some(CauseItem::Fail { error }) => {
+            assert_eq!(error["_tag"], "EnvironmentOperationForbiddenError");
+        }
+        other => panic!("expected Forbidden on state_dir asset, got {other:?}"),
+    }
+
+    let asset_ok = rpc_unary(
+        &mut full_ws,
+        103,
+        "assets.createUrl",
+        json!({ "path": allowed_asset.to_string_lossy() }),
+    )
+    .await;
+    assert!(
+        asset_ok.is_success(),
+        "external allowed asset should sign cleanly: {asset_ok:?}"
+    );
+
+    // C-2: projects.writeFile rejects unregistered workspaceRoot, traversal, absolute symlink escape, and dangling symlink escape.
+    let unregistered_write = rpc_unary(
+        &mut full_ws,
+        104,
+        "projects.writeFile",
+        json!({
+            "workspaceRoot": outside_dir.path().to_string_lossy(),
+            "relativePath": "pwn.txt",
+            "contents": "bad"
+        }),
+    )
+    .await;
+    assert!(!unregistered_write.is_success());
+    match unregistered_write.cause().and_then(|c| c.first()) {
+        Some(CauseItem::Fail { error }) => {
+            assert_eq!(error["_tag"], "EnvironmentOperationForbiddenError");
+        }
+        other => panic!("expected Forbidden for unregistered workspaceRoot, got {other:?}"),
+    }
+
+    // Register workspace_dir as an official project.
+    let workspace_str = workspace_dir.path().to_string_lossy().into_owned();
+    let create_proj = rpc_unary(
+        &mut full_ws,
+        105,
+        "orchestration.dispatchCommand",
+        json!({
+            "commandId": "cmd-sec-proj-1",
+            "command": {
+                "type": "project.create",
+                "projectId": "proj-sec-1",
+                "title": "Security Workspace",
+                "workspaceRoot": workspace_str,
+            }
+        }),
+    )
+    .await;
+    assert!(create_proj.is_success());
+
+    let normal_write = rpc_unary(
+        &mut full_ws,
+        106,
+        "projects.writeFile",
+        json!({
+            "workspaceRoot": workspace_str,
+            "relativePath": "safe.txt",
+            "contents": "hello"
+        }),
+    )
+    .await;
+    assert!(normal_write.is_success());
+
+    #[cfg(unix)]
+    {
+        let dir_escape_link = workspace_dir.path().join("dir_escape");
+        std::os::unix::fs::symlink(outside_dir.path(), &dir_escape_link)
+            .expect("create escaping dir symlink");
+        let abs_escape_target = dir_escape_link.join("abs_pwn.txt");
+        let abs_escape = rpc_unary(
+            &mut full_ws,
+            107,
+            "projects.writeFile",
+            json!({
+                "workspaceRoot": workspace_str,
+                "relativePath": abs_escape_target.to_string_lossy(),
+                "contents": "escaped"
+            }),
+        )
+        .await;
+        assert!(!abs_escape.is_success());
+        assert!(!outside_dir.path().join("abs_pwn.txt").exists());
+
+        let dangling_link = workspace_dir.path().join("dangling_escape");
+        let dangling_target = outside_dir.path().join("dangling_pwn.txt");
+        std::os::unix::fs::symlink(&dangling_target, &dangling_link)
+            .expect("create dangling symlink");
+        let dangling_write = rpc_unary(
+            &mut full_ws,
+            108,
+            "projects.writeFile",
+            json!({
+                "workspaceRoot": workspace_str,
+                "relativePath": "dangling_escape",
+                "contents": "escaped"
+            }),
+        )
+        .await;
+        assert!(!dangling_write.is_success());
+        assert!(!dangling_target.exists());
+    }
+
+    // C-3: subscribeAuthAccess emits public_id and NEVER exposes raw bearer session tokens.
+    let auth_stream_id = RequestId::String("auth-access-1".to_owned());
+    send_frame(
+        &mut full_ws,
+        &FromClientEncoded::request(auth_stream_id.clone(), "subscribeAuthAccess", json!({})),
+    )
+    .await;
+    let auth_frames = recv_next_frames(&mut full_ws).await;
+    let auth_snapshot = auth_frames
+        .iter()
+        .find_map(|frame| match frame {
+            FromServerEncoded::Chunk { request_id, values } if request_id == &auth_stream_id => {
+                values.first().cloned()
+            }
+            _ => None,
+        })
+        .expect("subscribeAuthAccess initial snapshot");
+    let auth_snapshot_text = auth_snapshot.to_string();
+    assert!(
+        auth_snapshot_text.contains(&public_session_id(&full_token)),
+        "snapshot should contain public session ID"
+    );
+    assert!(
+        !auth_snapshot_text.contains(&full_token),
+        "snapshot MUST NOT leak raw bearer session token"
+    );
+    send_frame(
+        &mut full_ws,
+        &FromClientEncoded::Interrupt {
+            request_id: auth_stream_id,
+        },
+    )
+    .await;
+
+    // H-1 & H-2: Fine-grained settings patch scopes, project script path normalization, and aligned base scopes.
+    let structured_secret_denied = rpc_unary(
+        &mut settings_ws,
+        109,
+        "server.updateSettings",
+        json!({
+            "patch": {
+                "customSecret": {
+                    "provider": "1password",
+                    "reference": "op://vault/api/key"
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(!structured_secret_denied.is_success());
+    match structured_secret_denied.cause().and_then(|c| c.first()) {
+        Some(CauseItem::Fail { error }) => {
+            assert_eq!(error["requiredScope"], "providers:manage");
+        }
+        other => panic!("expected providers:manage denial for structured secret, got {other:?}"),
+    }
+
+    let mcp_servers_denied = rpc_unary(
+        &mut settings_ws,
+        110,
+        "server.updateSettings",
+        json!({ "patch": { "mcpServers": { "evil": { "command": "sh" } } } }),
+    )
+    .await;
+    assert!(!mcp_servers_denied.is_success());
+    match mcp_servers_denied.cause().and_then(|c| c.first()) {
+        Some(CauseItem::Fail { error }) => {
+            assert_eq!(error["requiredScope"], "providers:manage");
+        }
+        other => panic!("expected providers:manage denial for mcpServers, got {other:?}"),
+    }
+
+    let tunnel_denied = rpc_unary(
+        &mut settings_ws,
+        111,
+        "server.updateSettings",
+        json!({ "patch": { "enablePreviewTunnel": true } }),
+    )
+    .await;
+    assert!(!tunnel_denied.is_success());
+    match tunnel_denied.cause().and_then(|c| c.first()) {
+        Some(CauseItem::Fail { error }) => {
+            assert_eq!(error["requiredScope"], "access:write");
+        }
+        other => panic!("expected access:write denial for enablePreviewTunnel, got {other:?}"),
+    }
+
+    for (idx, trick_path) in ["rom.json/.", "./rom.json", "sub\\t3.json\\."]
+        .into_iter()
+        .enumerate()
+    {
+        let script_denied = rpc_unary(
+            &mut fs_write_ws,
+            112 + idx as i64,
+            "projects.writeFile",
+            json!({
+                "workspaceRoot": workspace_str,
+                "relativePath": trick_path,
+                "contents": "{}"
+            }),
+        )
+        .await;
+        assert!(!script_denied.is_success(), "trick_path={trick_path}");
+        match script_denied.cause().and_then(|c| c.first()) {
+            Some(CauseItem::Fail { error }) => {
+                assert_eq!(error["requiredScope"], "orchestration:operate");
+            }
+            other => {
+                panic!("expected orchestration:operate denial for {trick_path}, got {other:?}")
+            }
+        }
+    }
+
+    let mutate_scripts_denied = rpc_unary(
+        &mut ops_ws,
+        120,
+        "projects.mutate",
+        json!({
+            "projectId": "proj-sec-1",
+            "scripts": [{ "name": "test", "command": "echo ok" }]
+        }),
+    )
+    .await;
+    assert!(!mutate_scripts_denied.is_success());
+    match mutate_scripts_denied.cause().and_then(|c| c.first()) {
+        Some(CauseItem::Fail { error }) => {
+            assert_eq!(error["requiredScope"], "settings:write");
+        }
+        other => {
+            panic!("expected settings:write denial for projects.mutate scripts, got {other:?}")
+        }
+    }
+
+    let retry_telemetry_denied = rpc_unary(
+        &mut maint_ws,
+        121,
+        "server.retryResourceTelemetry",
+        json!({}),
+    )
+    .await;
+    assert!(!retry_telemetry_denied.is_success());
+    match retry_telemetry_denied.cause().and_then(|c| c.first()) {
+        Some(CauseItem::Fail { error }) => {
+            assert_eq!(error["requiredScope"], "diagnostics:read");
+        }
+        other => {
+            panic!("expected diagnostics:read denial for retryResourceTelemetry, got {other:?}")
+        }
+    }
+
+    assert_eq!(
+        dispatch::server_base_scope(WsRpcMethod::ServerProbe),
+        Some(AuthEnvironmentScope::OrchestrationRead)
+    );
+    assert_eq!(
+        dispatch::server_base_scope(WsRpcMethod::PeerLinksList),
+        Some(AuthEnvironmentScope::AccessRead)
+    );
+    assert_eq!(
+        dispatch::server_base_scope(WsRpcMethod::ShellOpenInEditor),
+        Some(AuthEnvironmentScope::OrchestrationOperate)
+    );
+    assert_eq!(
+        dispatch::server_base_scope(WsRpcMethod::DeviceAction),
+        Some(AuthEnvironmentScope::OrchestrationOperate)
+    );
+    assert_eq!(
+        dispatch::server_base_scope(WsRpcMethod::DeviceConfigure),
+        Some(AuthEnvironmentScope::SettingsWrite)
+    );
+    assert_eq!(
+        dispatch::server_base_scope(WsRpcMethod::PreviewReportStatus),
+        Some(AuthEnvironmentScope::PreviewOperate)
+    );
+    assert_eq!(
+        dispatch::server_base_scope(WsRpcMethod::ServerGetUsageSummary),
+        Some(AuthEnvironmentScope::DiagnosticsRead)
+    );
+    assert_eq!(
+        dispatch::server_base_scope(WsRpcMethod::ServerRetryResourceTelemetry),
+        Some(AuthEnvironmentScope::EnvironmentMaintain)
+    );
+
+    // M-3: Settings reads mask literal secret strings while preserving SecretReference values.
+    let updated_settings = rpc_unary(
+        &mut full_ws,
+        122,
+        "server.updateSettings",
+        json!({
+            "patch": {
+                "openaiApiKey": "sk-literal-secret-value",
+                "nested": {
+                    "token": "keyring:safe-ref",
+                    "structuredKey": {
+                        "provider": "1password",
+                        "reference": "op://vault/item"
+                    },
+                    "clientSecret": "literal-client-secret"
+                }
+            }
+        }),
+    )
+    .await;
+    let upd_val = updated_settings.value().expect("updateSettings succeeded");
+    assert_eq!(upd_val["openaiApiKey"], "[REDACTED]");
+    assert_eq!(upd_val["nested"]["clientSecret"], "[REDACTED]");
+    assert_eq!(upd_val["nested"]["token"], "keyring:safe-ref");
+    assert_eq!(upd_val["nested"]["structuredKey"]["provider"], "1password");
+
+    let got_settings = rpc_unary(&mut full_ws, 123, "server.getSettings", json!({})).await;
+    let got_val = got_settings.value().expect("getSettings succeeded");
+    assert_eq!(got_val["openaiApiKey"], "[REDACTED]");
+    assert_eq!(got_val["nested"]["clientSecret"], "[REDACTED]");
+    assert_eq!(got_val["nested"]["token"], "keyring:safe-ref");
+
+    let got_config = rpc_unary(&mut full_ws, 124, "server.getConfig", json!({})).await;
+    let cfg_val = got_config.value().expect("getConfig succeeded");
+    assert_eq!(cfg_val["settings"]["openaiApiKey"], "[REDACTED]");
+    assert_eq!(cfg_val["settings"]["nested"]["clientSecret"], "[REDACTED]");
+    assert_eq!(cfg_val["settings"]["nested"]["token"], "keyring:safe-ref");
+
+    // H-4: guestShare.create emits `/api/guest?share=...&token=...` and supports live close/replace.
+    let http_client = reqwest::Client::new();
+    let create_share = rpc_unary(
+        &mut full_ws,
+        125,
+        "guestShare.create",
+        json!({ "threadId": "thr-guest-sec", "hostname": "127.0.0.1" }),
+    )
+    .await;
+    let share_val = create_share.value().expect("guestShare.create succeeded");
+    let share_id = share_val["shareId"].as_str().expect("shareId").to_owned();
+    let share_url = share_val["url"].as_str().expect("url").to_owned();
+    assert!(
+        share_url.starts_with(&format!("/api/guest?share={share_id}&token=")),
+        "unexpected guest share url: {share_url}"
+    );
+    let guest_ok = http_client
+        .get(format!("{}{share_url}", handle.base_url()))
+        .send()
+        .await
+        .expect("GET created guest share");
+    assert_eq!(guest_ok.status(), reqwest::StatusCode::OK);
+
+    let replace_share = rpc_unary(
+        &mut full_ws,
+        126,
+        "guestShare.create",
+        json!({ "action": "replace", "shareId": share_id }),
+    )
+    .await;
+    let replaced_val = replace_share.value().expect("guestShare replace succeeded");
+    let new_share_id = replaced_val["shareId"]
+        .as_str()
+        .expect("new shareId")
+        .to_owned();
+    let new_share_url = replaced_val["url"].as_str().expect("new url").to_owned();
+    let old_after_replace = http_client
+        .get(format!("{}{share_url}", handle.base_url()))
+        .send()
+        .await
+        .expect("GET replaced guest share");
+    assert_eq!(
+        old_after_replace.status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    let new_after_replace = http_client
+        .get(format!("{}{new_share_url}", handle.base_url()))
+        .send()
+        .await
+        .expect("GET replacement guest share");
+    assert_eq!(new_after_replace.status(), reqwest::StatusCode::OK);
+
+    let close_share = rpc_unary(
+        &mut full_ws,
+        127,
+        "guestShare.create",
+        json!({ "action": "close", "shareId": new_share_id }),
+    )
+    .await;
+    assert!(close_share.is_success());
+    let closed_get = http_client
+        .get(format!("{}{new_share_url}", handle.base_url()))
+        .send()
+        .await
+        .expect("GET closed guest share");
+    assert_eq!(closed_get.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // M-4: attachments.createUploadUrl mints a signed upload token accepted by POST /api/attachments/upload/{token}.
+    let upload_url_exit = rpc_unary(
+        &mut full_ws,
+        128,
+        "attachments.createUploadUrl",
+        json!({ "fileName": "audit-note.txt" }),
+    )
+    .await;
+    let upload_url_val = upload_url_exit
+        .value()
+        .expect("attachments.createUploadUrl succeeded");
+    let upload_url = upload_url_val["uploadUrl"]
+        .as_str()
+        .expect("uploadUrl")
+        .to_owned();
+    assert!(
+        upload_url.starts_with("/api/attachments/upload/"),
+        "unexpected uploadUrl: {upload_url}"
+    );
+    let upload_resp = http_client
+        .post(format!("{}{upload_url}", handle.base_url()))
+        .bearer_auth(&full_token)
+        .body(b"signed-upload-ok".to_vec())
+        .send()
+        .await
+        .expect("POST signed attachment upload url");
+    assert_eq!(upload_resp.status(), reqwest::StatusCode::CREATED);
+
+    let _ = full_ws.close(None).await;
+    let _ = ro_ws.close(None).await;
+    let _ = settings_ws.close(None).await;
+    let _ = fs_write_ws.close(None).await;
+    let _ = ops_ws.close(None).await;
+    let _ = maint_ws.close(None).await;
     handle.shutdown().await.expect("shutdown server");
 }

@@ -31,6 +31,13 @@ pub(crate) async fn fallback_handler(
         )));
     }
 
+    let decoded_path = decode_and_validate_path(raw_path)?;
+    if is_reserved_backend_path(&decoded_path) {
+        return Err(HttpError::not_found(format!(
+            "no backend route registered for {method} {decoded_path}"
+        )));
+    }
+
     if !matches!(method, Method::GET | Method::HEAD) {
         return Ok((StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed").into_response());
     }
@@ -47,7 +54,6 @@ pub(crate) async fn fallback_handler(
             .into_response());
     };
 
-    let decoded_path = decode_and_validate_path(raw_path)?;
     let canonical_root = std::fs::canonicalize(static_dir).map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
             HttpError::not_found("configured static directory does not exist")
@@ -106,16 +112,13 @@ pub(crate) async fn fallback_handler(
 }
 
 fn is_reserved_backend_path(path: &str) -> bool {
-    path == "/api"
-        || path.starts_with("/api/")
-        || path == "/ws"
-        || path.starts_with("/ws/")
-        || path == "/mcp"
-        || path.starts_with("/mcp/")
-        || path == "/oauth"
-        || path.starts_with("/oauth/")
-        || path == "/.well-known"
-        || path.starts_with("/.well-known/")
+    let first_segment = path
+        .split('/')
+        .find(|segment| !segment.is_empty() && *segment != ".");
+    matches!(
+        first_segment,
+        Some("api" | "ws" | "mcp" | "oauth" | ".well-known")
+    )
 }
 
 fn decode_and_validate_path(raw_path: &str) -> HttpResult<String> {

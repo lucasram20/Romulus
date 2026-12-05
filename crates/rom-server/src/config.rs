@@ -1,5 +1,6 @@
 //! Server configuration and running server handle shared by `rom-cli` and `apps/desktop-tauri`.
 
+use std::fmt;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -18,7 +19,7 @@ pub const DEFAULT_BIND_HOST: &str = "127.0.0.1";
 pub const DEFAULT_BIND_PORT: u16 = 3773;
 
 /// Configuration for starting an embedded or standalone `rom-server`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ServerConfig {
     /// Interface IP/host to bind (`127.0.0.1` by default; `0.0.0.0` for LAN exposure).
     pub host: String,
@@ -42,6 +43,27 @@ pub struct ServerConfig {
     pub trace_max_bytes: u64,
     /// Uses an in-memory SQLite database and memory keyring (for unit/integration tests).
     pub in_memory: bool,
+}
+
+impl fmt::Debug for ServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("state_dir", &self.state_dir)
+            .field("static_dir", &self.static_dir)
+            .field("mode", &self.mode)
+            .field(
+                "dev_auth_token",
+                &self.dev_auth_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("dev_url", &self.dev_url)
+            .field("served_hostnames", &self.served_hostnames)
+            .field("max_attachment_bytes", &self.max_attachment_bytes)
+            .field("trace_max_bytes", &self.trace_max_bytes)
+            .field("in_memory", &self.in_memory)
+            .finish()
+    }
 }
 
 impl Default for ServerConfig {

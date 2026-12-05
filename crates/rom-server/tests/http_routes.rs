@@ -12,15 +12,17 @@ use rom_protocol::http::{
     ENVIRONMENT_AUTH_INVALID_TAG, ENVIRONMENT_OPERATION_FORBIDDEN_TAG, EnvironmentAuthInvalidError,
 };
 use rom_protocol::{
-    AuthEnvironmentScope, ORCHESTRATION_PROTOCOL_HEADER, ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+    AuthEnvironmentScope, AuthMcpClientAccess, ORCHESTRATION_PROTOCOL_HEADER,
+    ORCHESTRATION_PROTOCOL_VERSION_TEXT,
 };
 use rom_runtime::assets::{
     ASSET_CACHE_CONTROL, DOWNLOAD_CONTENT_SECURITY_POLICY, HTML_CONTENT_SECURITY_POLICY,
     SVG_CONTENT_SECURITY_POLICY, SignAssetOptions,
 };
 use rom_runtime::auth::{
-    GuestShareClaim, GuestShareState, GuestShareStatus, MCP_CLIENT_SUBJECT, all_grantable_scopes,
-    pkce_challenge_s256, session_methods,
+    AuthorizationRequest, ClientMetadata, GuestShareClaim, GuestShareState, GuestShareStatus,
+    MCP_CLIENT_SUBJECT, PEER_LINK_SOFTWARE_ID, TokenRequest, all_grantable_scopes,
+    pkce_challenge_s256, public_session_id, session_methods,
 };
 use rom_runtime::scheduler::{ScheduledTask, sign_webhook_body};
 use rom_server::http::{
@@ -234,7 +236,11 @@ async fn full_auth_lifecycle_and_revocation() {
         .await
         .expect("parse admin session");
     assert_eq!(admin_session["authenticated"], Value::Bool(true));
-    assert_eq!(admin_session["sessionId"], json!(admin.session_id));
+    assert_eq!(
+        admin_session["sessionId"],
+        json!(public_session_id(&admin.session_id))
+    );
+    assert_ne!(admin_session["sessionId"], json!(admin.session_id));
 
     // Mint a narrowed pairing credential via POST /api/auth/pairing-token.
     let pairing_resp = client
@@ -358,26 +364,31 @@ async fn full_auth_lifecycle_and_revocation() {
     assert!(set_cookie.contains("SameSite=Lax"));
     assert!(set_cookie.contains("Path=/"));
 
-    // Admin cannot self-revoke (403 EnvironmentOperationForbiddenError).
-    let self_revoke = client
-        .post(format!("{}/api/auth/clients/revoke", handle.base_url()))
-        .bearer_auth(&admin.session_id)
-        .json(&json!({ "sessionId": admin.session_id }))
-        .send()
-        .await
-        .expect("self revoke attempt");
-    assert_eq!(self_revoke.status(), StatusCode::FORBIDDEN);
-    let self_revoke_body: Value = self_revoke.json().await.expect("parse self revoke error");
-    assert_eq!(
-        self_revoke_body["_tag"],
-        json!(ENVIRONMENT_OPERATION_FORBIDDEN_TAG)
-    );
+    // Admin cannot self-revoke (either by raw sessionId or public sessionId -> 403).
+    for self_id in [
+        admin.session_id.clone(),
+        public_session_id(&admin.session_id),
+    ] {
+        let self_revoke = client
+            .post(format!("{}/api/auth/clients/revoke", handle.base_url()))
+            .bearer_auth(&admin.session_id)
+            .json(&json!({ "sessionId": self_id }))
+            .send()
+            .await
+            .expect("self revoke attempt");
+        assert_eq!(self_revoke.status(), StatusCode::FORBIDDEN);
+        let self_revoke_body: Value = self_revoke.json().await.expect("parse self revoke error");
+        assert_eq!(
+            self_revoke_body["_tag"],
+            json!(ENVIRONMENT_OPERATION_FORBIDDEN_TAG)
+        );
+    }
 
-    // Revoke the paired session via POST /api/auth/clients/revoke.
+    // Revoke the paired session via POST /api/auth/clients/revoke using its public sessionId.
     let revoke_resp = client
         .post(format!("{}/api/auth/clients/revoke", handle.base_url()))
         .bearer_auth(&admin.session_id)
-        .json(&json!({ "sessionId": paired_token }))
+        .json(&json!({ "sessionId": public_session_id(&paired_token) }))
         .send()
         .await
         .expect("POST /api/auth/clients/revoke");
@@ -1196,6 +1207,467 @@ async fn static_astro_dist_hosting_and_spa_fallback() {
     // Encoded path traversal out of static_dir is rejected with 400.
     let traversal_status = raw_http_get_status(handle.addr(), "/%2e%2e/secret.txt").await;
     assert_eq!(traversal_status, 400);
+
+    handle.shutdown().await.expect("shutdown server");
+}
+
+async fn raw_http_exchange(addr: SocketAddr, request_bytes: &[u8]) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr)
+        .await
+        .expect("connect raw tcp stream");
+    stream
+        .write_all(request_bytes)
+        .await
+        .expect("write raw request");
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .await
+        .expect("read raw response");
+    let text = String::from_utf8_lossy(&response).into_owned();
+    let status = text
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0);
+    (status, text)
+}
+
+#[tokio::test]
+async fn security_audit_http_regressions_cover_c4_h2_h3_h4_h5_m1_m2_m4_l1_l3() {
+    let state_dir = tempdir().expect("create temp state dir");
+    let dist_dir = tempdir().expect("create temp dist dir");
+    let workspace = tempdir().expect("create temp workspace dir");
+    fs::write(
+        dist_dir.path().join("index.html"),
+        "<!doctype html><html><body>Romulus SPA</body></html>",
+    )
+    .expect("write index.html");
+
+    // M-2: ServerConfig Debug output must redact dev_auth_token.
+    let mut cfg_for_debug = ServerConfig::ephemeral_for_tests(state_dir.path());
+    cfg_for_debug.dev_auth_token = Some("super-secret-dev-token-999".to_owned());
+    let cfg_dbg = format!("{cfg_for_debug:?}");
+    assert!(!cfg_dbg.contains("super-secret-dev-token-999"));
+    assert!(cfg_dbg.contains("[REDACTED]"));
+
+    let config =
+        ServerConfig::ephemeral_for_tests(state_dir.path()).with_static_dir(dist_dir.path());
+    let handle = RomServer::start(config)
+        .await
+        .expect("start server for security audit http tests");
+    let client = test_client();
+    let services = handle.state().services();
+    let now = Utc::now();
+
+    let admin = services
+        .auth
+        .issue_local_session(
+            "local-admin",
+            session_methods::LOCAL,
+            all_grantable_scopes(),
+            None,
+            now,
+        )
+        .expect("issue admin session");
+    let ro = services
+        .auth
+        .issue_local_session(
+            "read-only",
+            session_methods::LOCAL,
+            BTreeSet::from([AuthEnvironmentScope::OrchestrationRead]),
+            None,
+            now,
+        )
+        .expect("issue read-only session");
+    let ops = services
+        .auth
+        .issue_local_session(
+            "operator",
+            session_methods::LOCAL,
+            BTreeSet::from([
+                AuthEnvironmentScope::OrchestrationRead,
+                AuthEnvironmentScope::OrchestrationOperate,
+            ]),
+            None,
+            now,
+        )
+        .expect("issue operator session");
+    let providers_only = services
+        .auth
+        .issue_local_session(
+            "providers-only",
+            session_methods::LOCAL,
+            BTreeSet::from([
+                AuthEnvironmentScope::OrchestrationRead,
+                AuthEnvironmentScope::ProvidersManage,
+            ]),
+            None,
+            now,
+        )
+        .expect("issue providers-only session");
+    let narrow_access_writer = services
+        .auth
+        .issue_local_session(
+            "access-writer",
+            session_methods::LOCAL,
+            BTreeSet::from([
+                AuthEnvironmentScope::OrchestrationRead,
+                AuthEnvironmentScope::AccessWrite,
+            ]),
+            None,
+            now,
+        )
+        .expect("issue access-writer session");
+
+    // Issue both a third-party FullAccess MCP OAuth token AND an official peer-link FullAccess token.
+    let verifier = "romulus-http-audit-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz";
+    let challenge = pkce_challenge_s256(verifier);
+
+    let regular_client = services
+        .mcp_oauth
+        .register_client(&ClientMetadata {
+            client_name: Some("Third Party MCP".to_owned()),
+            redirect_uris: vec!["http://127.0.0.1:4201/callback".to_owned()],
+            software_id: None,
+        })
+        .expect("register regular mcp client");
+    let regular_auth = services
+        .mcp_oauth
+        .validate_authorization(
+            &AuthorizationRequest {
+                client_id: regular_client.client_id.expose().to_owned(),
+                redirect_uri: "http://127.0.0.1:4201/callback".to_owned(),
+                code_challenge: challenge.clone(),
+                code_challenge_method: Some("S256".to_owned()),
+                state: None,
+                scope: None,
+                resource: None,
+            },
+            None,
+        )
+        .expect("validate regular auth");
+    let regular_approved = services
+        .mcp_oauth
+        .approve(&regular_auth, AuthMcpClientAccess::FullAccess, now)
+        .expect("approve regular");
+    let regular_mcp_token = services
+        .mcp_oauth
+        .exchange_code(
+            &TokenRequest::new(
+                regular_approved.code.expose(),
+                "http://127.0.0.1:4201/callback",
+                regular_client.client_id.expose(),
+                verifier,
+            ),
+            now,
+        )
+        .expect("exchange regular mcp code")
+        .access_token
+        .expose()
+        .to_owned();
+
+    let peer_client = services
+        .mcp_oauth
+        .register_client(&ClientMetadata {
+            client_name: Some(PEER_LINK_SOFTWARE_ID.to_owned()),
+            redirect_uris: vec!["http://127.0.0.1:4202/callback".to_owned()],
+            software_id: Some(PEER_LINK_SOFTWARE_ID.to_owned()),
+        })
+        .expect("register peer mcp client");
+    let peer_auth = services
+        .mcp_oauth
+        .validate_authorization(
+            &AuthorizationRequest {
+                client_id: peer_client.client_id.expose().to_owned(),
+                redirect_uri: "http://127.0.0.1:4202/callback".to_owned(),
+                code_challenge: challenge,
+                code_challenge_method: Some("S256".to_owned()),
+                state: None,
+                scope: None,
+                resource: None,
+            },
+            None,
+        )
+        .expect("validate peer auth");
+    let peer_approved = services
+        .mcp_oauth
+        .approve(&peer_auth, AuthMcpClientAccess::FullAccess, now)
+        .expect("approve peer");
+    let peer_mcp_token = services
+        .mcp_oauth
+        .exchange_code(
+            &TokenRequest::new(
+                peer_approved.code.expose(),
+                "http://127.0.0.1:4202/callback",
+                peer_client.client_id.expose(),
+                verifier,
+            ),
+            now,
+        )
+        .expect("exchange peer mcp code")
+        .access_token
+        .expose()
+        .to_owned();
+
+    // C-4: POST /api/peer-link/client-pairing rejects Origin, third-party MCP tokens, and scope widening.
+    let origin_rejected = client
+        .post(format!(
+            "{}/api/peer-link/client-pairing",
+            handle.base_url()
+        ))
+        .bearer_auth(&admin.session_id)
+        .header("origin", "https://evil.example")
+        .json(&json!({
+            "clientLabel": "Browser Attack",
+            "scopes": ["orchestration:read"]
+        }))
+        .send()
+        .await
+        .expect("POST peer-link pairing with Origin");
+    assert_eq!(origin_rejected.status(), StatusCode::FORBIDDEN);
+
+    let third_party_rejected = client
+        .post(format!(
+            "{}/api/peer-link/client-pairing",
+            handle.base_url()
+        ))
+        .bearer_auth(&regular_mcp_token)
+        .json(&json!({
+            "clientLabel": "Escalation Attempt",
+            "scopes": ["orchestration:read"]
+        }))
+        .send()
+        .await
+        .expect("POST peer-link pairing with regular mcp token");
+    assert_eq!(third_party_rejected.status(), StatusCode::FORBIDDEN);
+
+    let widen_rejected = client
+        .post(format!(
+            "{}/api/peer-link/client-pairing",
+            handle.base_url()
+        ))
+        .bearer_auth(&narrow_access_writer.session_id)
+        .json(&json!({
+            "clientLabel": "Widening Attempt",
+            "scopes": ["providers:manage"]
+        }))
+        .send()
+        .await
+        .expect("POST peer-link pairing widening scope");
+    assert_eq!(widen_rejected.status(), StatusCode::FORBIDDEN);
+
+    let peer_link_ok = client
+        .post(format!(
+            "{}/api/peer-link/client-pairing",
+            handle.base_url()
+        ))
+        .bearer_auth(&peer_mcp_token)
+        .json(&json!({
+            "clientLabel": "Peer Client",
+            "scopes": ["orchestration:read"]
+        }))
+        .send()
+        .await
+        .expect("POST peer-link pairing with official peer token");
+    assert_eq!(peer_link_ok.status(), StatusCode::OK);
+
+    // H-2: POST /api/projects/mutate with `scripts` requires settings:write in addition to orchestration:operate.
+    let project_payload = json!({
+        "type": "project.create",
+        "projectId": "proj-scripts-h2",
+        "title": "Scripts Project",
+        "workspaceRoot": workspace.path().display().to_string(),
+        "scripts": [{ "name": "build", "command": "echo hi" }]
+    });
+    let scripts_denied = client
+        .post(format!("{}/api/projects/mutate", handle.base_url()))
+        .bearer_auth(&ops.session_id)
+        .json(&project_payload)
+        .send()
+        .await
+        .expect("POST projects/mutate scripts without settings:write");
+    assert_eq!(scripts_denied.status(), StatusCode::FORBIDDEN);
+
+    let scripts_allowed = client
+        .post(format!("{}/api/projects/mutate", handle.base_url()))
+        .bearer_auth(&admin.session_id)
+        .json(&project_payload)
+        .send()
+        .await
+        .expect("POST projects/mutate scripts with admin");
+    assert_eq!(scripts_allowed.status(), StatusCode::OK);
+
+    // H-2: Voice cloud endpoints enforce orchestration:operate and providers:manage + settings:write.
+    for (method_kind, path) in [
+        ("GET", "/api/voice/cloud/keys"),
+        ("GET", "/api/voice/cloud/openrouter/models"),
+        ("POST", "/api/voice/cloud/openai/transcribe"),
+    ] {
+        let ro_req = if method_kind == "GET" {
+            client.get(format!("{}{path}", handle.base_url()))
+        } else {
+            client
+                .post(format!("{}{path}", handle.base_url()))
+                .body(b"audio-bytes".to_vec())
+        };
+        let ro_resp = ro_req
+            .bearer_auth(&ro.session_id)
+            .send()
+            .await
+            .expect("voice request with ro");
+        assert_eq!(ro_resp.status(), StatusCode::FORBIDDEN, "path={path}");
+    }
+    let voice_keys_ops = client
+        .get(format!("{}/api/voice/cloud/keys", handle.base_url()))
+        .bearer_auth(&ops.session_id)
+        .send()
+        .await
+        .expect("voice keys with ops");
+    assert_eq!(voice_keys_ops.status(), StatusCode::OK);
+
+    let voice_set_denied = client
+        .post(format!("{}/api/voice/cloud/openai/key", handle.base_url()))
+        .bearer_auth(&providers_only.session_id)
+        .json(&json!({ "key": "sk-test-voice-key" }))
+        .send()
+        .await
+        .expect("voice set key missing settings:write");
+    assert_eq!(voice_set_denied.status(), StatusCode::FORBIDDEN);
+
+    let voice_set_ok = client
+        .post(format!("{}/api/voice/cloud/openai/key", handle.base_url()))
+        .bearer_auth(&admin.session_id)
+        .json(&json!({ "key": "sk-test-voice-key" }))
+        .send()
+        .await
+        .expect("voice set key with admin");
+    assert_eq!(voice_set_ok.status(), StatusCode::NO_CONTENT);
+
+    // H-3: POST /oauth/mcp/revoke immediately invalidates stateless MCP OAuth tokens on /mcp.
+    let mcp_before = client
+        .post(format!("{}/mcp", handle.base_url()))
+        .bearer_auth(&regular_mcp_token)
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+        .send()
+        .await
+        .expect("POST /mcp before revoke");
+    assert_eq!(mcp_before.status(), StatusCode::OK);
+
+    let revoke_mcp = client
+        .post(format!("{}/oauth/mcp/revoke", handle.base_url()))
+        .form(&[("token", regular_mcp_token.as_str())])
+        .send()
+        .await
+        .expect("POST /oauth/mcp/revoke");
+    assert_eq!(revoke_mcp.status(), StatusCode::OK);
+
+    let mcp_after = client
+        .post(format!("{}/mcp", handle.base_url()))
+        .bearer_auth(&regular_mcp_token)
+        .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }))
+        .send()
+        .await
+        .expect("POST /mcp after revoke");
+    assert_eq!(mcp_after.status(), StatusCode::UNAUTHORIZED);
+
+    // H-4: Spoofed X-Forwarded-Host must NEVER bypass guest hostname validation.
+    let share_state = GuestShareState::active("thread-h4", "share-h4", 1, "127.0.0.1");
+    services
+        .guest_shares
+        .insert("share-h4".to_owned(), share_state);
+    let guest_token = services
+        .guest_tokens
+        .issue(
+            &GuestShareClaim {
+                thread_id: "thread-h4".to_owned(),
+                share_id: "share-h4".to_owned(),
+                generation: 1,
+                hostname: "127.0.0.1".to_owned(),
+            },
+            now,
+        )
+        .expect("issue guest token");
+    let spoofed_guest_req = format!(
+        "GET /api/guest/thread?share=share-h4&token={} HTTP/1.1\r\nHost: evil.example:1234\r\nX-Forwarded-Host: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        guest_token.expose()
+    );
+    let (spoofed_status, _) = raw_http_exchange(handle.addr(), spoofed_guest_req.as_bytes()).await;
+    assert_eq!(spoofed_status, 401);
+
+    // H-5: `Authorization: DPoP <mcp_token>` without a `DPoP` proof header returns 401 (no bearer fallback).
+    let dpop_missing_proof = client
+        .get(format!("{}/api/links/thread/history", handle.base_url()))
+        .header("authorization", format!("DPoP {peer_mcp_token}"))
+        .send()
+        .await
+        .expect("GET peer history with DPoP scheme and no proof");
+    assert_eq!(dpop_missing_proof.status(), StatusCode::UNAUTHORIZED);
+
+    // M-1: HTML subresource serving rejects non-preview extensions (.rs, .toml) with 403.
+    let preview_dir = workspace.path().join("preview-m1");
+    fs::create_dir_all(&preview_dir).expect("create preview-m1 dir");
+    let html_path = preview_dir.join("index.html");
+    fs::write(&html_path, "<!doctype html><h1>M1</h1>").expect("write html");
+    fs::write(preview_dir.join("secret.rs"), "fn secret() {}").expect("write rs");
+    fs::write(preview_dir.join("Cargo.toml"), "[package]").expect("write toml");
+    let signed_html = services
+        .asset_signer
+        .sign_path(
+            &html_path,
+            now + TimeDelta::seconds(3_600),
+            SignAssetOptions::default(),
+        )
+        .expect("sign html");
+    for disallowed in ["secret.rs", "Cargo.toml"] {
+        let resp = client
+            .get(format!(
+                "{}{}/{disallowed}",
+                handle.base_url(),
+                signed_html.relative_url
+            ))
+            .send()
+            .await
+            .expect("GET disallowed html subresource");
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "file={disallowed}");
+    }
+
+    // M-4: Forged unsigned attachment upload token is rejected with 401.
+    let forged_upload = client
+        .post(format!(
+            "{}/api/attachments/upload/forged-unsigned-token",
+            handle.base_url()
+        ))
+        .bearer_auth(&admin.session_id)
+        .body(b"bad-upload".to_vec())
+        .send()
+        .await
+        .expect("POST forged attachment upload token");
+    assert_eq!(forged_upload.status(), StatusCode::UNAUTHORIZED);
+
+    // L-1: Non-UTF-8 Origin header on /mcp is rejected with 403.
+    let mut non_utf8_origin = b"POST /mcp HTTP/1.1\r\nHost: ".to_vec();
+    non_utf8_origin.extend_from_slice(handle.addr().to_string().as_bytes());
+    non_utf8_origin.extend_from_slice(b"\r\nOrigin: ");
+    non_utf8_origin.extend_from_slice(&[0xff, 0xfe]);
+    non_utf8_origin.extend_from_slice(
+        b"\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+    );
+    let (non_utf8_status, _) = raw_http_exchange(handle.addr(), &non_utf8_origin).await;
+    assert_eq!(non_utf8_status, 403);
+
+    // L-3: Percent-encoded reserved backend prefix `/%61pi/does-not-exist` returns JSON 404 (not SPA index.html).
+    let encoded_api_req = format!(
+        "GET /%61pi/does-not-exist HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        handle.addr()
+    );
+    let (encoded_api_status, encoded_api_raw) =
+        raw_http_exchange(handle.addr(), encoded_api_req.as_bytes()).await;
+    assert_eq!(encoded_api_status, 404);
+    assert!(!encoded_api_raw.contains("Romulus SPA"));
 
     handle.shutdown().await.expect("shutdown server");
 }

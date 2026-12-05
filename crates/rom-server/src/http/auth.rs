@@ -1,6 +1,7 @@
 //! Authentication, pairing, OAuth token exchange, MCP OAuth 2.1, and guest share HTTP routes.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::str::FromStr;
 
 use axum::Json;
@@ -21,8 +22,8 @@ use rom_protocol::{AuthEnvironmentScope, AuthMcpClientAccess};
 use rom_runtime::auth::{
     AuthRequest, AuthenticatedSession, AuthorizationRequest, ClientMetadata, CreatePairingLink,
     CredentialKind, DPOP_HEADER_NAME, DpopProofInput, ExchangePairingCredential, GuestShareClaim,
-    HttpRoute, PairingClientMetadata, SESSION_COOKIE_NAME, ScopeSet, ServerMode, TokenRequest,
-    format_scope_list, iso8601,
+    HttpRoute, PEER_LINK_SOFTWARE_ID, PairingClientMetadata, SESSION_COOKIE_NAME, ScopeSet,
+    ServerMode, TokenRequest, format_scope_list, iso8601, public_session_id,
 };
 use rom_storage::stores::auth as auth_store;
 use rom_storage::stores::projections;
@@ -42,14 +43,29 @@ const MCP_APPROVAL_CSRF_DOMAIN: &str = "mcp-approval-csrf:";
 
 /// Resolved caller for routes that accept either an environment session or an MCP client token
 /// (such as `/api/links/thread/*` and `/api/peer-link/client-pairing`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct PeerOrEnvSession {
     pub(crate) session_id: String,
     pub(crate) subject: String,
     pub(crate) scopes: ScopeSet,
     pub(crate) is_mcp_client: bool,
+    pub(crate) is_peer_link: bool,
     pub(crate) mcp_access: Option<AuthMcpClientAccess>,
     pub(crate) expires_at: DateTime<Utc>,
+}
+
+impl fmt::Debug for PeerOrEnvSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PeerOrEnvSession")
+            .field("session_id", &"[REDACTED]")
+            .field("subject", &self.subject)
+            .field("scopes", &self.scopes)
+            .field("is_mcp_client", &self.is_mcp_client)
+            .field("is_peer_link", &self.is_peer_link)
+            .field("mcp_access", &self.mcp_access)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 impl PeerOrEnvSession {
@@ -319,6 +335,14 @@ pub(crate) fn authenticate_peer_or_env(
             creds.is_dpop_scheme,
         ));
     }
+    if creds.is_dpop_scheme && creds.dpop_proof.is_none() {
+        return Err(HttpError::auth_invalid(
+            EnvironmentAuthInvalidReason::InvalidCredential,
+            Some(WireDpopFailureReason::InvalidProof),
+            "DPoP authorization scheme requires a DPoP proof header",
+            true,
+        ));
+    }
 
     let services = state.services();
     let now = Utc::now();
@@ -326,6 +350,26 @@ pub(crate) fn authenticate_peer_or_env(
     if let Some(token) = creds.bearer
         && let Ok(claims) = services.mcp_oauth.verify_access_token(token, now)
     {
+        if creds.is_dpop_scheme || creds.dpop_proof.is_some() {
+            let full_url = absolute_request_url(headers, uri, state);
+            let input =
+                DpopProofInput::new(creds.dpop_proof, method, &full_url).with_access_token(token);
+            if let Err(failure) = services.auth.dpop_verifier().verify(&input, now) {
+                let wire_reason = parse_dpop_reason(&failure.to_string());
+                return Err(HttpError::auth_invalid(
+                    EnvironmentAuthInvalidReason::InvalidCredential,
+                    Some(wire_reason),
+                    failure.to_string(),
+                    true,
+                ));
+            }
+            return Err(HttpError::auth_invalid(
+                EnvironmentAuthInvalidReason::InvalidCredential,
+                Some(WireDpopFailureReason::InvalidProof),
+                "MCP OAuth tokens are not bound to a DPoP proof key",
+                true,
+            ));
+        }
         for &scope in required_scopes {
             if !claims.scopes.contains(&scope) {
                 return Err(HttpError::scope_required(
@@ -334,11 +378,14 @@ pub(crate) fn authenticate_peer_or_env(
                 ));
             }
         }
+        let is_peer_link =
+            claims.peer_link || claims.client_name.as_deref() == Some(PEER_LINK_SOFTWARE_ID);
         return Ok(PeerOrEnvSession {
             session_id: claims.token_id,
             subject: claims.subject,
             scopes: claims.scopes,
             is_mcp_client: true,
+            is_peer_link,
             mcp_access: Some(claims.access),
             expires_at: claims.expires_at,
         });
@@ -370,6 +417,7 @@ pub(crate) fn authenticate_peer_or_env(
 
     Ok(PeerOrEnvSession {
         is_mcp_client: session.is_mcp_client(),
+        is_peer_link: false,
         session_id: session.session_id,
         subject: session.subject,
         scopes: session.scopes,
@@ -583,7 +631,7 @@ async fn auth_session_handler(
         "scopes": legacy_scopes,
         "permissions": permissions,
         "sessionMethod": wire_session_method(session.credential),
-        "sessionId": session.session_id,
+        "sessionId": public_session_id(&session.session_id),
         "expiresAt": iso8601(session.expires_at),
     }))
     .into_response();
@@ -591,10 +639,18 @@ async fn auth_session_handler(
     Ok(response)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BrowserSessionRequest {
     credential: String,
+}
+
+impl fmt::Debug for BrowserSessionRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BrowserSessionRequest")
+            .field("credential", &"[REDACTED]")
+            .finish()
+    }
 }
 
 async fn auth_browser_session_handler(
@@ -685,7 +741,7 @@ async fn auth_browser_session_handler(
         &session_id,
         expires_at,
         now,
-        is_https_request(&headers),
+        is_https_request(&uri),
     ) {
         response.headers_mut().append(SET_COOKIE, cookie);
     }
@@ -1040,7 +1096,9 @@ async fn auth_revoke_client_handler(
         &headers,
         &[AuthEnvironmentScope::AccessWrite],
     )?;
-    if payload.session_id == session.session_id {
+    if payload.session_id == session.session_id
+        || payload.session_id == public_session_id(&session.session_id)
+    {
         return Err(HttpError::forbidden(
             Some(EnvironmentOperationForbiddenReason::CurrentSessionRevokeNotAllowed),
             "a session cannot revoke itself",
@@ -1690,7 +1748,9 @@ async fn mcp_oauth_revoke_handler(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        let _ = state.services().auth.revoke_session(token, Utc::now());
+        let now = Utc::now();
+        let _ = state.services().mcp_oauth.revoke_token(token, now);
+        let _ = state.services().auth.revoke_session(token, now);
     }
     let mut response = StatusCode::OK.into_response();
     set_no_store_headers(response.headers_mut());
@@ -1757,9 +1817,7 @@ fn verify_guest_request(
             )
         })?;
 
-    let presented_host = header_by_name(headers, "x-forwarded-host")
-        .or_else(|| header_str(headers, &HOST))
-        .unwrap_or_default();
+    let presented_host = header_str(headers, &HOST).unwrap_or_default();
 
     let services = state.services();
     let Some(share_state) = services

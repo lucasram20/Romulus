@@ -1,7 +1,7 @@
 //! Providers, ACP registry, settings, diagnostics, traces, scheduler, workflows, device,
 //! assets/attachments, peer links, guest shares, MCP apps, and zero-telemetry guards.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{TimeDelta, Utc};
 use rom_mcp::McpCallerContext;
@@ -11,8 +11,8 @@ use rom_protocol::scopes::AuthEnvironmentScope;
 use rom_providers::manifest::ModelManifest;
 use rom_runtime::assets::SignAssetOptions;
 use rom_runtime::auth::{
-    AuthenticatedSession, CreatePairingLink, GuestShareClaim, GuestShareState, PairingLinkSummary,
-    SessionSummary, iso8601,
+    AuthenticatedSession, CreatePairingLink, GuestShareClaim, GuestShareState, GuestShareStatus,
+    PairingLinkSummary, SessionSummary, iso8601, public_session_id,
 };
 use rom_runtime::device::DevicePlatform;
 use rom_runtime::keyring::{SecretReference, SecretValue};
@@ -114,11 +114,65 @@ fn merge_json_patch(target: &mut Value, patch: &Value) {
     }
 }
 
+fn is_secret_setting_key(key: &str) -> bool {
+    let normalized: String = key
+        .chars()
+        .filter(|ch| *ch != '_' && *ch != '-')
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    matches!(
+        normalized.as_str(),
+        "apikey"
+            | "token"
+            | "secret"
+            | "password"
+            | "clientsecret"
+            | "privatekey"
+            | "accesstoken"
+            | "refreshtoken"
+            | "authorization"
+    ) || normalized.ends_with("apikey")
+        || normalized.ends_with("secret")
+        || normalized.ends_with("password")
+        || normalized.ends_with("privatekey")
+        || normalized.ends_with("accesstoken")
+        || normalized.ends_with("refreshtoken")
+        || normalized.ends_with("token")
+}
+
+/// Recursively masks non-empty literal secret values in settings snapshots while preserving
+/// `keyring:` / `env:` strings and structured `{ "provider", "reference" }` secret references.
+pub(crate) fn redact_settings_secrets(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (key, val) in map {
+                let redacted = if is_secret_setting_key(key) {
+                    match val {
+                        Value::String(text)
+                            if !text.trim().is_empty() && SecretReference::parse(text).is_err() =>
+                        {
+                            Value::String("[REDACTED]".to_owned())
+                        }
+                        other => redact_settings_secrets(other),
+                    }
+                } else {
+                    redact_settings_secrets(val)
+                };
+                out.insert(key.clone(), redacted);
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(redact_settings_secrets).collect()),
+        other => other.clone(),
+    }
+}
+
 // ---------------------------------------------------------------- Server & Config
 
 pub(crate) async fn server_get_config(services: &ServerServices) -> ServerResult<Value> {
     let providers = services.providers.probe_all_with_models().await;
-    let settings = read_settings(services)?;
+    let settings = redact_settings_secrets(&read_settings(services)?);
     let keybindings = read_keybindings(services)?;
     let speech_caps = SpeechPlatformCapabilities::detect();
     let speech_models = services.speech_models.list_models().unwrap_or_default();
@@ -152,7 +206,7 @@ pub(crate) async fn server_get_config(services: &ServerServices) -> ServerResult
 }
 
 pub(crate) fn server_get_settings(services: &ServerServices) -> ServerResult<Value> {
-    read_settings(services)
+    Ok(redact_settings_secrets(&read_settings(services)?))
 }
 
 pub(crate) fn server_update_settings(
@@ -166,7 +220,7 @@ pub(crate) fn server_update_settings(
     let mut current = read_settings(services)?;
     merge_json_patch(&mut current, patch);
     write_settings(services, &current)?;
-    Ok(current)
+    Ok(redact_settings_secrets(&current))
 }
 
 pub(crate) fn server_upsert_keybinding(
@@ -968,6 +1022,28 @@ pub(crate) async fn device_detail(
 
 pub(crate) fn assets_create_url(services: &ServerServices, payload: &Value) -> ServerResult<Value> {
     let path = req_str(payload, &["path", "filePath"], "path")?;
+    if path.contains('\0') {
+        return Err(ServerError::Forbidden(
+            "asset path must not contain NUL bytes".to_owned(),
+        ));
+    }
+    let canonical_target = dunce::canonicalize(Path::new(path)).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            ServerError::NotFound(format!("asset `{path}` not found"))
+        } else {
+            ServerError::Forbidden(format!("asset path `{path}` cannot be resolved"))
+        }
+    })?;
+    let canonical_state_dir = dunce::canonicalize(&services.config.state_dir)
+        .unwrap_or_else(|_| rom_vcs::canonicalize(&services.config.state_dir));
+    if canonical_target.starts_with(&canonical_state_dir)
+        || canonical_target.starts_with(Path::new("/dev/fd"))
+    {
+        return Err(ServerError::Forbidden(
+            "access to server internal state directory is forbidden".to_owned(),
+        ));
+    }
+
     let ttl_seconds = opt_u64(payload, &["ttlSeconds"])
         .unwrap_or(3600)
         .clamp(1, 86_400) as i64;
@@ -979,7 +1055,7 @@ pub(crate) fn assets_create_url(services: &ServerServices, payload: &Value) -> S
     };
     let signed = services
         .asset_signer
-        .sign_path(&PathBuf::from(path), expires_at, options)?;
+        .sign_path(&canonical_target, expires_at, options)?;
     Ok(json!({
         "url": signed.relative_url,
         "token": signed.token,
@@ -1023,15 +1099,28 @@ pub(crate) fn assets_persist_chat_attachments(
     Ok(json!({ "attachments": stored }))
 }
 
-pub(crate) fn attachments_create_upload_url(payload: &Value) -> Value {
+pub(crate) fn attachments_create_upload_url(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
     let upload_id = format!("upl-{}", Uuid::new_v4());
     let file_name = opt_str(payload, &["fileName", "name"]).unwrap_or("attachment.bin");
-    json!({
+    let ttl_seconds = opt_u64(payload, &["ttlSeconds"])
+        .unwrap_or(300)
+        .clamp(1, 3_600) as i64;
+    let (token, expires_at) = crate::http::assets::mint_attachment_upload_token(
+        services,
+        &upload_id,
+        file_name,
+        ttl_seconds,
+    )?;
+    Ok(json!({
         "uploadId": upload_id,
         "fileName": file_name,
-        "uploadUrl": "/api/attachments",
+        "uploadUrl": format!("/api/attachments/upload/{token}"),
+        "expiresAt": iso8601(expires_at),
         "method": "POST",
-    })
+    }))
 }
 
 pub(crate) fn attachments_delete(
@@ -1049,34 +1138,156 @@ pub(crate) fn guest_share_create(
     services: &ServerServices,
     payload: &Value,
 ) -> ServerResult<Value> {
-    let thread_id = req_str(payload, &["threadId"], "threadId")?;
-    let share_id = opt_str(payload, &["shareId"])
-        .map_or_else(|| format!("share-{}", Uuid::new_v4()), str::to_owned);
-    let hostname = opt_str(payload, &["hostname"])
-        .map(str::to_owned)
-        .or_else(|| services.config.served_hostnames.first().cloned())
-        .unwrap_or_else(|| services.config.host.clone());
-    let generation = opt_u64(payload, &["generation"]).unwrap_or(1);
+    let action = opt_str(payload, &["action"]).unwrap_or("create");
+    match action {
+        "close" | "archive" => {
+            let next_status = if action == "archive" {
+                GuestShareStatus::Archived
+            } else {
+                GuestShareStatus::Closed
+            };
+            let share_id = if let Some(id) = opt_str(payload, &["shareId"]) {
+                id.to_owned()
+            } else if let Some(thread_id) = opt_str(payload, &["threadId"]) {
+                services
+                    .guest_shares
+                    .iter()
+                    .find(|entry| {
+                        entry.value().thread_id == thread_id
+                            && entry.value().status == GuestShareStatus::Active
+                    })
+                    .map(|entry| entry.key().clone())
+                    .ok_or_else(|| {
+                        ServerError::NotFound(format!(
+                            "no active guest share found for thread `{thread_id}`"
+                        ))
+                    })?
+            } else {
+                return Err(ServerError::InvalidRequest(
+                    "missing required `shareId` or `threadId`".to_owned(),
+                ));
+            };
 
-    let state = GuestShareState::active(thread_id, &share_id, generation, &hostname);
-    let claim = GuestShareClaim {
-        thread_id: thread_id.to_owned(),
-        share_id: share_id.clone(),
-        generation,
-        hostname: hostname.clone(),
-    };
-    let now = Utc::now();
-    let token = services.guest_tokens.issue(&claim, now)?;
-    services.guest_shares.insert(share_id.clone(), state);
+            let updated = {
+                let Some(mut entry) = services.guest_shares.get_mut(&share_id) else {
+                    return Err(ServerError::NotFound(format!(
+                        "guest share `{share_id}` not found"
+                    )));
+                };
+                let next = entry.value().clone().with_status(next_status);
+                *entry.value_mut() = next.clone();
+                next
+            };
 
-    Ok(json!({
-        "shareId": share_id,
-        "threadId": thread_id,
-        "generation": generation,
-        "hostname": hostname,
-        "token": token.expose(),
-        "url": format!("/api/guest/{share_id}?token={}", token.expose()),
-    }))
+            Ok(json!({
+                "shareId": updated.share_id,
+                "threadId": updated.thread_id,
+                "generation": updated.generation,
+                "hostname": updated.hostname,
+                "status": next_status.as_str(),
+                "revoked": true,
+            }))
+        }
+        "replace" => {
+            let prior_id = opt_str(payload, &["shareId", "replaceShareId"]).map(str::to_owned);
+            let prior = match &prior_id {
+                Some(id) => services
+                    .guest_shares
+                    .get(id)
+                    .map(|entry| entry.value().clone()),
+                None => opt_str(payload, &["threadId"]).and_then(|thread_id| {
+                    services
+                        .guest_shares
+                        .iter()
+                        .find(|entry| {
+                            entry.value().thread_id == thread_id
+                                && entry.value().status == GuestShareStatus::Active
+                        })
+                        .map(|entry| entry.value().clone())
+                }),
+            };
+
+            let thread_id = opt_str(payload, &["threadId"])
+                .map(str::to_owned)
+                .or_else(|| prior.as_ref().map(|state| state.thread_id.clone()))
+                .ok_or_else(|| {
+                    ServerError::InvalidRequest("missing required `threadId` string".to_owned())
+                })?;
+
+            if let Some(old_state) = &prior {
+                services.guest_shares.insert(
+                    old_state.share_id.clone(),
+                    old_state.clone().with_status(GuestShareStatus::Replaced),
+                );
+            }
+
+            let new_share_id = opt_str(payload, &["newShareId"])
+                .map_or_else(|| format!("share-{}", Uuid::new_v4()), str::to_owned);
+            let hostname = opt_str(payload, &["hostname"])
+                .map(str::to_owned)
+                .or_else(|| prior.as_ref().map(|state| state.hostname.clone()))
+                .or_else(|| services.config.served_hostnames.first().cloned())
+                .unwrap_or_else(|| services.config.host.clone());
+            let generation = opt_u64(payload, &["generation"])
+                .unwrap_or_else(|| prior.as_ref().map_or(1, |state| state.generation + 1));
+
+            let state = GuestShareState::active(&thread_id, &new_share_id, generation, &hostname);
+            let claim = GuestShareClaim {
+                thread_id: thread_id.clone(),
+                share_id: new_share_id.clone(),
+                generation,
+                hostname: hostname.clone(),
+            };
+            let now = Utc::now();
+            let token = services.guest_tokens.issue(&claim, now)?;
+            services.guest_shares.insert(new_share_id.clone(), state);
+
+            Ok(json!({
+                "shareId": new_share_id,
+                "replacedShareId": prior.map(|state| state.share_id),
+                "threadId": thread_id,
+                "generation": generation,
+                "hostname": hostname,
+                "status": "active",
+                "token": token.expose(),
+                "url": format!("/api/guest?share={new_share_id}&token={}", token.expose()),
+            }))
+        }
+        "create" => {
+            let thread_id = req_str(payload, &["threadId"], "threadId")?;
+            let share_id = opt_str(payload, &["shareId"])
+                .map_or_else(|| format!("share-{}", Uuid::new_v4()), str::to_owned);
+            let hostname = opt_str(payload, &["hostname"])
+                .map(str::to_owned)
+                .or_else(|| services.config.served_hostnames.first().cloned())
+                .unwrap_or_else(|| services.config.host.clone());
+            let generation = opt_u64(payload, &["generation"]).unwrap_or(1);
+
+            let state = GuestShareState::active(thread_id, &share_id, generation, &hostname);
+            let claim = GuestShareClaim {
+                thread_id: thread_id.to_owned(),
+                share_id: share_id.clone(),
+                generation,
+                hostname: hostname.clone(),
+            };
+            let now = Utc::now();
+            let token = services.guest_tokens.issue(&claim, now)?;
+            services.guest_shares.insert(share_id.clone(), state);
+
+            Ok(json!({
+                "shareId": share_id,
+                "threadId": thread_id,
+                "generation": generation,
+                "hostname": hostname,
+                "status": "active",
+                "token": token.expose(),
+                "url": format!("/api/guest?share={share_id}&token={}", token.expose()),
+            }))
+        }
+        other => Err(ServerError::InvalidRequest(format!(
+            "unsupported guestShare action `{other}`"
+        ))),
+    }
 }
 
 pub(crate) fn peer_link_to_json(link: &PeerLinkRecord) -> Value {
@@ -1186,7 +1397,7 @@ pub(crate) fn peer_links_pair_client(
 
 pub(crate) fn session_summary_to_json(summary: &SessionSummary) -> Value {
     json!({
-        "sessionId": summary.session_id,
+        "sessionId": summary.public_id,
         "subject": summary.subject,
         "audience": summary.audience.as_str(),
         "scopes": summary.scopes.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
@@ -1249,7 +1460,7 @@ pub(crate) async fn mcp_apps_call_tool(
         .cloned()
         .unwrap_or_else(|| Value::Object(Map::new()));
     let caller = McpCallerContext::with_scopes(session.scopes.iter().copied())
-        .with_session(session.session_id.clone());
+        .with_session(public_session_id(&session.session_id));
     let rpc_req = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -1282,7 +1493,7 @@ pub(crate) async fn mcp_apps_read_resource(
 ) -> ServerResult<Value> {
     let uri = req_str(payload, &["uri"], "uri")?;
     let caller = McpCallerContext::with_scopes(session.scopes.iter().copied())
-        .with_session(session.session_id.clone());
+        .with_session(public_session_id(&session.session_id));
     let rpc_req = json!({
         "jsonrpc": "2.0",
         "id": 1,

@@ -83,8 +83,18 @@ impl CredentialKind {
     }
 }
 
+/// Derives a stable, non-secret public identifier for a raw bearer session token.
+///
+/// Emitted in access listings, session metadata responses, and diagnostic logs so `access:read`
+/// callers and logs never observe raw bearer credentials while revocation by public id still works.
+pub fn public_session_id(raw_session_id: &str) -> String {
+    let digest = hex::encode(super::sha256(raw_session_id.as_bytes()));
+    let prefix = digest.get(..24).unwrap_or(&digest);
+    format!("sess_{prefix}")
+}
+
 /// A validated caller.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AuthenticatedSession {
     /// The session id, which is also the bearer credential.
     pub session_id: String,
@@ -104,6 +114,23 @@ pub struct AuthenticatedSession {
     pub expires_at: DateTime<Utc>,
     /// Whether the session may renew itself in place.
     pub renewable: bool,
+}
+
+impl fmt::Debug for AuthenticatedSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthenticatedSession")
+            .field("session_id", &"[REDACTED]")
+            .field("public_id", &public_session_id(&self.session_id))
+            .field("subject", &self.subject)
+            .field("audience", &self.audience)
+            .field("scopes", &self.scopes)
+            .field("method", &self.method)
+            .field("credential", &self.credential)
+            .field("proof_key_thumbprint", &self.proof_key_thumbprint)
+            .field("expires_at", &self.expires_at)
+            .field("renewable", &self.renewable)
+            .finish()
+    }
 }
 
 impl AuthenticatedSession {
@@ -138,7 +165,7 @@ impl AuthenticatedSession {
 }
 
 /// Which credential a request presented, if any.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct AuthRequest<'a> {
     /// The request method, checked against a proof's `htm`.
     pub method: &'a str,
@@ -150,6 +177,18 @@ pub struct AuthRequest<'a> {
     pub session_cookie: Option<&'a str>,
     /// A `DPoP` proof.
     pub dpop_proof: Option<&'a str>,
+}
+
+impl fmt::Debug for AuthRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("bearer", &self.bearer.map(|_| "[REDACTED]"))
+            .field("session_cookie", &self.session_cookie.map(|_| "[REDACTED]"))
+            .field("dpop_proof", &self.dpop_proof.map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 impl<'a> AuthRequest<'a> {
@@ -316,7 +355,7 @@ impl PairingLinkSummary {
 }
 
 /// A request to exchange a pairing credential for a session.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ExchangePairingCredential<'a> {
     /// The single-use credential the link was created with.
     pub credential: &'a str,
@@ -328,6 +367,18 @@ pub struct ExchangePairingCredential<'a> {
     pub client: PairingClientMetadata,
     /// Overrides [`DEFAULT_SESSION_TTL_SECONDS`].
     pub session_ttl_seconds: Option<i64>,
+}
+
+impl fmt::Debug for ExchangePairingCredential<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExchangePairingCredential")
+            .field("credential", &"[REDACTED]")
+            .field("requested_scopes", &self.requested_scopes)
+            .field("proof_key_thumbprint", &self.proof_key_thumbprint)
+            .field("client", &self.client)
+            .field("session_ttl_seconds", &self.session_ttl_seconds)
+            .finish()
+    }
 }
 
 impl<'a> ExchangePairingCredential<'a> {
@@ -365,7 +416,7 @@ impl<'a> ExchangePairingCredential<'a> {
 }
 
 /// A newly issued session.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct IssuedSession {
     /// The session id, which the client presents as its bearer credential.
     pub session_id: String,
@@ -381,11 +432,27 @@ pub struct IssuedSession {
     pub proof_key_thumbprint: Option<String>,
 }
 
+impl fmt::Debug for IssuedSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IssuedSession")
+            .field("session_id", &"[REDACTED]")
+            .field("public_id", &public_session_id(&self.session_id))
+            .field("subject", &self.subject)
+            .field("scopes", &self.scopes)
+            .field("expires_at", &self.expires_at)
+            .field("method", &self.method)
+            .field("proof_key_thumbprint", &self.proof_key_thumbprint)
+            .finish()
+    }
+}
+
 /// A session as an access listing shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SessionSummary {
-    /// The session id.
+    /// Raw session id (internal use only; redacted in `Debug`, never emit to `access:read` clients).
     pub session_id: String,
+    /// Non-secret public identifier safe to emit in access listings and logs.
+    pub public_id: String,
     /// Who the session belongs to.
     pub subject: String,
     /// Which trust boundary it belongs to.
@@ -408,6 +475,25 @@ pub struct SessionSummary {
     pub renewable: bool,
 }
 
+impl fmt::Debug for SessionSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionSummary")
+            .field("session_id", &"[REDACTED]")
+            .field("public_id", &self.public_id)
+            .field("subject", &self.subject)
+            .field("audience", &self.audience)
+            .field("scopes", &self.scopes)
+            .field("method", &self.method)
+            .field("client_label", &self.client_label)
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .field("last_connected_at", &self.last_connected_at)
+            .field("proof_key_thumbprint", &self.proof_key_thumbprint)
+            .field("renewable", &self.renewable)
+            .finish()
+    }
+}
+
 /// A short-lived, single-use WebSocket ticket.
 #[derive(Debug, Clone)]
 pub struct WsTicket {
@@ -417,11 +503,21 @@ pub struct WsTicket {
     pub expires_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct WsTicketRecord {
     session_id: String,
     expires_at: DateTime<Utc>,
     proof_key_thumbprint: Option<String>,
+}
+
+impl fmt::Debug for WsTicketRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WsTicketRecord")
+            .field("session_id", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .field("proof_key_thumbprint", &self.proof_key_thumbprint)
+            .finish()
+    }
 }
 
 /// The environment's auth service.
@@ -843,6 +939,17 @@ impl EnvironmentAuthService {
             .read(|connection| auth_store::find_session(connection, credential))?;
         let Some(row) = found else {
             if let Some(dev) = self.dev.as_ref().filter(|dev| dev.matches(credential)) {
+                if let Some(proof) = request.dpop_proof {
+                    let input = DpopProofInput {
+                        proof: Some(proof),
+                        method: request.method,
+                        url: request.url,
+                        access_token: Some(credential),
+                        expected_thumbprint: None,
+                        max_clock_skew_seconds: None,
+                    };
+                    self.dpop.verify(&input, now).map_err(RuntimeError::from)?;
+                }
                 let row = self.ensure_dev_session(dev, now)?;
                 return self.to_session(row, CredentialKind::ReusableDevCredential, now);
             }
@@ -873,6 +980,7 @@ impl EnvironmentAuthService {
             .read(|connection| auth_store::list_active_sessions(connection, &iso8601(now)))?;
         rows.into_iter()
             .map(|row| -> RuntimeResult<SessionSummary> {
+                let public_id = public_session_id(&row.session_id);
                 Ok(SessionSummary {
                     audience: SessionAudience::for_subject(&row.subject),
                     scopes: parse_scopes(&row.scopes),
@@ -889,20 +997,32 @@ impl EnvironmentAuthService {
                     method: row.method,
                     subject: row.subject,
                     session_id: row.session_id,
+                    public_id,
                 })
             })
             .collect()
     }
 
-    /// Revokes a session. Revoking is not capped by the caller's scopes.
+    /// Revokes a session by either its raw session id or its non-secret [`public_session_id`].
+    /// Revoking is not capped by the caller's scopes.
     pub fn revoke_session(&self, session_id: &str, now: DateTime<Utc>) -> RuntimeResult<()> {
+        let now_iso = iso8601(now);
         let revoked = self.storage.write(|connection| {
-            auth_store::revoke_session(connection, session_id, &iso8601(now))
+            if auth_store::revoke_session(connection, session_id, &now_iso)? {
+                return Ok(true);
+            }
+            let active = auth_store::list_active_sessions(connection, &now_iso)?;
+            for row in active {
+                if public_session_id(&row.session_id) == session_id {
+                    return auth_store::revoke_session(connection, &row.session_id, &now_iso);
+                }
+            }
+            Ok(false)
         })?;
         if !revoked {
-            return Err(RuntimeError::NotFound(format!(
-                "session `{session_id}` is unknown or already revoked"
-            )));
+            return Err(RuntimeError::NotFound(
+                "the session is unknown or already revoked".to_owned(),
+            ));
         }
         Ok(())
     }

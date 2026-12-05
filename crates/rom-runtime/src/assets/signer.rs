@@ -135,7 +135,7 @@ pub struct AssetClaims {
 }
 
 /// Result of signing an asset path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SignedAsset {
     /// Compact `<base64url-payload>.<base64url-hmac>` token.
     pub token: String,
@@ -143,6 +143,16 @@ pub struct SignedAsset {
     pub relative_url: String,
     /// Decoded claims bound into `token`.
     pub claims: AssetClaims,
+}
+
+impl fmt::Debug for SignedAsset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignedAsset")
+            .field("token", &"[REDACTED]")
+            .field("relative_url", &"[REDACTED]")
+            .field("claims", &self.claims)
+            .finish()
+    }
 }
 
 /// Signs and verifies asset URLs with HMAC-SHA256, expiry checks, and serve-time `FileIdentity`

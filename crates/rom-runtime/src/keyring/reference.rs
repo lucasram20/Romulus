@@ -97,15 +97,33 @@ impl std::fmt::Display for SecretReference {
     }
 }
 
-/// Whether any string inside `value` names a secret for the server to read.
+/// Whether `fields` carries the structured Milestone 1 `SecretReference` shape
+/// (`{ "provider": "<non-empty>", "reference": "<non-empty>" }`).
+fn is_structured_secret_reference(fields: &serde_json::Map<String, Value>) -> bool {
+    let has_provider = fields
+        .get("provider")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty());
+    let has_reference = fields
+        .get("reference")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty());
+    has_provider && has_reference
+}
+
+/// Whether any string or structured secret reference inside `value` names a secret for the server
+/// to read.
 ///
-/// Walks objects and arrays, so a reference nested in a provider patch or a settings patch is
-/// still found. Numbers, booleans and null are never references.
+/// Walks objects and arrays, so a `keyring:`/`env:` string or structured `{ provider, reference }`
+/// object nested in a provider patch or settings patch is still found. Numbers, booleans, and null
+/// are never references.
 pub fn contains_secret_reference(value: &Value) -> bool {
     match value {
         Value::String(text) => SecretReference::parse(text).is_ok(),
         Value::Array(items) => items.iter().any(contains_secret_reference),
-        Value::Object(fields) => fields.values().any(contains_secret_reference),
+        Value::Object(fields) => {
+            is_structured_secret_reference(fields) || fields.values().any(contains_secret_reference)
+        }
         Value::Null | Value::Bool(_) | Value::Number(_) => false,
     }
 }

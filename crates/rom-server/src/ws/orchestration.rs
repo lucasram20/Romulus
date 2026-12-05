@@ -1541,12 +1541,33 @@ pub(crate) fn resolve_workspace_root(
     payload: &Value,
 ) -> ServerResult<PathBuf> {
     if let Some(cwd) = opt_str(payload, &["workspaceRoot", "workspace_root", "cwd"]) {
-        return Ok(PathBuf::from(cwd));
+        if cwd.contains('\0') {
+            return Err(ServerError::Forbidden(
+                "workspace path must not contain NUL bytes".to_owned(),
+            ));
+        }
+        let canonical_cwd = dunce::canonicalize(Path::new(cwd)).map_err(|_| {
+            ServerError::Forbidden(format!(
+                "workspace root `{cwd}` is not a registered project directory"
+            ))
+        })?;
+        let projects = services.storage.read(projections::list_active_projects)?;
+        let allowed = projects.iter().any(|project| {
+            dunce::canonicalize(Path::new(&project.workspace_root))
+                .is_ok_and(|root| canonical_cwd.starts_with(&root))
+        });
+        if !allowed {
+            return Err(ServerError::Forbidden(format!(
+                "workspace root `{cwd}` is not inside any registered project"
+            )));
+        }
+        return Ok(canonical_cwd);
     }
     if let Some(project_id) = opt_str(payload, &["projectId"])
         && let Some(project) = services
             .storage
             .read(|conn| projections::get_project(conn, project_id))?
+        && project.deleted_at.is_none()
     {
         return Ok(PathBuf::from(project.workspace_root));
     }
@@ -1559,7 +1580,7 @@ pub(crate) fn resolve_workspace_root(
 }
 
 /// Resolves `relative_path` strictly inside `workspace_root`, rejecting absolute escapes, `..`
-/// traversal, NUL bytes, and symlink escapes outside the workspace root.
+/// traversal, NUL bytes, dangling symlinks, and symlink escapes outside the workspace root.
 pub(crate) fn resolve_contained_path(
     workspace_root: &Path,
     relative_path: &str,
@@ -1570,71 +1591,128 @@ pub(crate) fn resolve_contained_path(
             "path must not contain NUL bytes".to_owned(),
         ));
     }
-    let canonical_root = canonicalize(workspace_root);
+    let canonical_root = dunce::canonicalize(workspace_root).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            ServerError::NotFound(format!(
+                "workspace root `{}` not found",
+                workspace_root.display()
+            ))
+        } else {
+            ServerError::Io(err)
+        }
+    })?;
+
     let candidate_rel = Path::new(relative_path);
-    if candidate_rel.is_absolute() {
-        let canonical_target = canonicalize(candidate_rel);
-        if !canonical_target.starts_with(&canonical_root) {
+    let candidate = if candidate_rel.is_absolute() {
+        if candidate_rel
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+        {
             return Err(ServerError::Forbidden(format!(
                 "path `{relative_path}` escapes workspace root"
             )));
         }
-        return Ok(canonical_target);
-    }
+        candidate_rel.to_path_buf()
+    } else {
+        let mut joined = canonical_root.clone();
+        for component in candidate_rel.components() {
+            match component {
+                Component::CurDir => {}
+                Component::Normal(segment) => joined.push(segment),
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(ServerError::Forbidden(format!(
+                        "path `{relative_path}` escapes workspace root"
+                    )));
+                }
+            }
+        }
+        joined
+    };
 
-    let mut joined = canonical_root.clone();
-    for component in candidate_rel.components() {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(segment) => joined.push(segment),
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+    match dunce::canonicalize(&candidate) {
+        Ok(canonical_target) => {
+            if !canonical_target.starts_with(&canonical_root) {
                 return Err(ServerError::Forbidden(format!(
                     "path `{relative_path}` escapes workspace root"
                 )));
             }
+            Ok(canonical_target)
         }
-    }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if std::fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.file_type().is_symlink())
+            {
+                return Err(ServerError::Forbidden(format!(
+                    "dangling symlink `{relative_path}` cannot be accessed"
+                )));
+            }
+            if must_exist {
+                return Err(ServerError::NotFound(format!(
+                    "file `{relative_path}` not found"
+                )));
+            }
 
-    if must_exist {
-        if !joined.exists() {
-            return Err(ServerError::NotFound(format!(
-                "file `{relative_path}` not found"
-            )));
-        }
-        let canonical_target = canonicalize(&joined);
-        if !canonical_target.starts_with(&canonical_root) {
-            return Err(ServerError::Forbidden(format!(
-                "symlink target for `{relative_path}` escapes workspace root"
-            )));
-        }
-        return Ok(canonical_target);
-    }
+            // Walk upward from `candidate` without lexical fallback, verifying every existing
+            // ancestor (and any symlink component) resolves strictly inside `canonical_root`.
+            let mut tail: Vec<std::ffi::OsString> = Vec::new();
+            let mut cursor = candidate.as_path();
+            let canonical_ancestor = loop {
+                match std::fs::symlink_metadata(cursor) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() {
+                            let resolved = dunce::canonicalize(cursor).map_err(|_| {
+                                ServerError::Forbidden(format!(
+                                    "symlink component in `{relative_path}` escapes workspace root"
+                                ))
+                            })?;
+                            break resolved;
+                        }
+                        break dunce::canonicalize(cursor).map_err(|_| {
+                            ServerError::Forbidden(format!(
+                                "target parent for `{relative_path}` escapes workspace root"
+                            ))
+                        })?;
+                    }
+                    Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
+                        let Some(name) = cursor.file_name() else {
+                            return Err(ServerError::Forbidden(format!(
+                                "path `{relative_path}` escapes workspace root"
+                            )));
+                        };
+                        tail.push(name.to_os_string());
+                        let Some(parent) = cursor.parent() else {
+                            return Err(ServerError::Forbidden(format!(
+                                "path `{relative_path}` escapes workspace root"
+                            )));
+                        };
+                        cursor = parent;
+                    }
+                    Err(_) => {
+                        return Err(ServerError::Forbidden(format!(
+                            "path `{relative_path}` cannot be verified inside workspace root"
+                        )));
+                    }
+                }
+            };
 
-    // For writes to new files, verify the deepest existing ancestor stays inside `canonical_root`.
-    let mut ancestor = joined.as_path();
-    while !ancestor.exists() {
-        match ancestor.parent() {
-            Some(parent) => ancestor = parent,
-            None => break,
+            if !canonical_ancestor.starts_with(&canonical_root) {
+                return Err(ServerError::Forbidden(format!(
+                    "target parent for `{relative_path}` escapes workspace root"
+                )));
+            }
+
+            let mut safe_target = canonical_ancestor;
+            for segment in tail.into_iter().rev() {
+                safe_target.push(segment);
+            }
+            if !safe_target.starts_with(&canonical_root) {
+                return Err(ServerError::Forbidden(format!(
+                    "path `{relative_path}` escapes workspace root"
+                )));
+            }
+            Ok(safe_target)
         }
+        Err(err) => Err(ServerError::Io(err)),
     }
-    if ancestor.exists() {
-        let canonical_ancestor = canonicalize(ancestor);
-        if !canonical_ancestor.starts_with(&canonical_root) {
-            return Err(ServerError::Forbidden(format!(
-                "target parent for `{relative_path}` escapes workspace root"
-            )));
-        }
-    }
-    if joined.exists() {
-        let canonical_existing = canonicalize(&joined);
-        if !canonical_existing.starts_with(&canonical_root) {
-            return Err(ServerError::Forbidden(format!(
-                "existing target `{relative_path}` escapes workspace root"
-            )));
-        }
-    }
-    Ok(joined)
 }
 
 // ---------------------------------------------------------------- Projects & Filesystem

@@ -1,5 +1,6 @@
 //! The HTTP plumbing every forge and issue-tracker adapter shares.
 
+use std::fmt;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -23,7 +24,7 @@ pub enum AuthScheme {
 }
 
 /// What an adapter needs to reach one host.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ForgeConfig {
     pub base_url: url::Url,
     pub token: Option<String>,
@@ -32,6 +33,19 @@ pub struct ForgeConfig {
     pub auth_scheme: AuthScheme,
     pub user_agent: String,
     pub timeout: Duration,
+}
+
+impl fmt::Debug for ForgeConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ForgeConfig")
+            .field("base_url", &self.base_url)
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .field("username", &self.username)
+            .field("auth_scheme", &self.auth_scheme)
+            .field("user_agent", &self.user_agent)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 impl ForgeConfig {

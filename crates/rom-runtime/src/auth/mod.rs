@@ -50,14 +50,14 @@ pub use identity::{ENVIRONMENT_ID_FILE, EnvironmentIdentity};
 pub use oauth::{
     AccessTokenGrant, ApprovedAuthorization, AuthorizationRequest, ClientMetadata,
     MCP_ACCESS_TOKEN_TTL_SECONDS, MCP_CLIENT_SUBJECT, MCP_OAUTH_SIGNING_SECRET_NAME,
-    McpOAuthService, McpOAuthTokenClaims, RegisteredClient, TokenRequest, VerifiedAuthorization,
-    pkce_challenge_s256, verify_pkce_s256,
+    McpOAuthService, McpOAuthTokenClaims, PEER_LINK_SOFTWARE_ID, RegisteredClient, TokenRequest,
+    VerifiedAuthorization, pkce_challenge_s256, verify_pkce_s256,
 };
 pub use service::{
     AuthRequest, AuthenticatedSession, CreatePairingLink, CredentialKind,
     DEFAULT_PAIRING_TTL_SECONDS, DEFAULT_SESSION_TTL_SECONDS, EnvironmentAuthService,
     ExchangePairingCredential, HttpRoute, IssuedSession, PairingClientMetadata, PairingCredential,
-    PairingLinkSummary, SessionSummary, WS_TICKET_TTL_SECONDS, WsTicket,
+    PairingLinkSummary, SessionSummary, WS_TICKET_TTL_SECONDS, WsTicket, public_session_id,
 };
 
 /// Name of the browser session cookie.

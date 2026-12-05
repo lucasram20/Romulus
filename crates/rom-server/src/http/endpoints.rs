@@ -3,6 +3,7 @@
 //! relay routes (`/api/links/thread/{stream,history,item}`).
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::Path as FsPath;
 use std::str::FromStr;
 
@@ -10,7 +11,7 @@ use axum::Json;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ORIGIN};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -23,7 +24,8 @@ use rom_protocol::{
     ORCHESTRATION_PROTOCOL_VERSION, validate_protocol_header,
 };
 use rom_runtime::auth::{
-    DEFAULT_PAIRING_TTL_SECONDS, ScopeSet, encode_scopes, iso8601, value_requires_providers_manage,
+    DEFAULT_PAIRING_TTL_SECONDS, ScopeSet, encode_scopes, iso8601, public_session_id,
+    value_requires_providers_manage,
 };
 use rom_runtime::keyring::SecretValue;
 use rom_runtime::peer::relay::LINK_EXPIRES_AT_HEADER;
@@ -710,6 +712,12 @@ async fn projects_mutate_handler(
     Json(payload): Json<Value>,
 ) -> HttpResult<Json<Value>> {
     let mut required = vec![AuthEnvironmentScope::OrchestrationOperate];
+    if payload
+        .get("scripts")
+        .is_some_and(|scripts| !scripts.is_null())
+    {
+        required.push(AuthEnvironmentScope::SettingsWrite);
+    }
     if value_requires_providers_manage(&payload) {
         required.push(AuthEnvironmentScope::ProvidersManage);
     }
@@ -999,6 +1007,13 @@ async fn peer_link_client_pairing_handler(
     uri: Uri,
     Json(payload): Json<PeerLinkClientPairingPayload>,
 ) -> HttpResult<Response> {
+    if headers.contains_key(ORIGIN) {
+        return Err(HttpError::forbidden(
+            None,
+            "browser cross-origin requests to /api/peer-link/client-pairing are not permitted",
+        ));
+    }
+
     let caller = auth::authenticate_peer_or_env(
         &state,
         "POST",
@@ -1008,7 +1023,7 @@ async fn peer_link_client_pairing_handler(
     )?;
 
     if caller.is_mcp_client {
-        if !caller.is_full_access() {
+        if !caller.is_peer_link || !caller.is_full_access() {
             return Err(HttpError::forbidden(
                 None,
                 "only a full-access peer link may mint a client pairing credential",
@@ -1037,27 +1052,50 @@ async fn peer_link_client_pairing_handler(
         parsed
     };
 
-    // Narrowing-only intersection with caller's own scopes.
-    let granted: ScopeSet = requested
-        .into_iter()
-        .filter(|scope| scope.is_grantable() && caller.holds(*scope))
-        .collect();
-    if granted.is_empty() {
-        return Err(HttpError::forbidden(
-            None,
-            "caller does not hold any of the requested pairing scopes",
+    if requested.is_empty() {
+        return Err(HttpError::invalid_request(
+            EnvironmentRequestInvalidReason::InvalidScope,
+            "at least one pairing scope is required",
         ));
+    }
+
+    let mut granted = ScopeSet::new();
+    for scope in requested {
+        if !scope.is_grantable() {
+            return Err(HttpError::forbidden(
+                None,
+                format!(
+                    "scope `{}` cannot be granted via peer pairing",
+                    scope.as_str()
+                ),
+            ));
+        }
+        if !caller.holds(scope) {
+            return Err(HttpError::scope_required(
+                scope,
+                format!(
+                    "caller does not hold requested pairing scope `{}`",
+                    scope.as_str()
+                ),
+            ));
+        }
+        granted.insert(scope);
     }
 
     let now = Utc::now();
     let expires_at = now + TimeDelta::seconds(DEFAULT_PAIRING_TTL_SECONDS);
     let raw_credential = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let caller_id = if caller.is_mcp_client {
+        caller.session_id.clone()
+    } else {
+        public_session_id(&caller.session_id)
+    };
     let link = auth_store::PairingLink {
         id: format!("pairing-{}", Uuid::new_v4().simple()),
         credential: raw_credential.clone(),
         method: "peer-link".to_owned(),
         scopes: encode_scopes(&granted),
-        subject: format!("{}:{}", caller.subject, caller.session_id),
+        subject: format!("{}:{caller_id}", caller.subject),
         label: Some(payload.client_label.trim().to_owned()),
         created_at: iso8601(now),
         expires_at: iso8601(expires_at),
@@ -1440,7 +1478,7 @@ async fn connect_link_proof_handler(
     Ok(Json(Value::String(signature)))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ConnectRelayConfigPayload {
     relay_url: String,
@@ -1448,6 +1486,17 @@ struct ConnectRelayConfigPayload {
     relay_issuer: Option<String>,
     cloud_user_id: String,
     environment_credential: String,
+}
+
+impl fmt::Debug for ConnectRelayConfigPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectRelayConfigPayload")
+            .field("relay_url", &self.relay_url)
+            .field("relay_issuer", &self.relay_issuer)
+            .field("cloud_user_id", &self.cloud_user_id)
+            .field("environment_credential", &"[REDACTED]")
+            .finish()
+    }
 }
 
 async fn connect_relay_config_handler(
@@ -2148,7 +2197,7 @@ async fn voice_cloud_keys_handler(
         "GET",
         &uri,
         &headers,
-        &[AuthEnvironmentScope::OrchestrationRead],
+        &[AuthEnvironmentScope::OrchestrationOperate],
     )?;
     let secrets = &state.services().secrets;
     let openai = secrets
@@ -2167,9 +2216,17 @@ async fn voice_cloud_keys_handler(
     })))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct VoiceSetCloudKeyPayload {
     key: Option<String>,
+}
+
+impl fmt::Debug for VoiceSetCloudKeyPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VoiceSetCloudKeyPayload")
+            .field("key", &self.key.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 async fn voice_set_cloud_key_handler(
@@ -2184,7 +2241,10 @@ async fn voice_set_cloud_key_handler(
         "POST",
         &uri,
         &headers,
-        &[AuthEnvironmentScope::ProvidersManage],
+        &[
+            AuthEnvironmentScope::ProvidersManage,
+            AuthEnvironmentScope::SettingsWrite,
+        ],
     )?;
     let canonical = validate_cloud_speech_provider(provider.trim())?;
     let secret_name = cloud_key_secret_name(canonical);
@@ -2213,7 +2273,7 @@ async fn voice_cloud_models_handler(
         "GET",
         &uri,
         &headers,
-        &[AuthEnvironmentScope::OrchestrationRead],
+        &[AuthEnvironmentScope::OrchestrationOperate],
     )?;
     Ok(Json(json!({ "models": [] })))
 }
@@ -2230,7 +2290,7 @@ async fn voice_transcribe_cloud_handler(
         "POST",
         &uri,
         &headers,
-        &[AuthEnvironmentScope::OrchestrationRead],
+        &[AuthEnvironmentScope::OrchestrationOperate],
     )?;
     let canonical = validate_cloud_speech_provider(provider.trim())?;
     let bytes = axum::body::to_bytes(body, MAX_VOICE_AUDIO_BYTES)

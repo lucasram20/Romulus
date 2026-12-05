@@ -340,7 +340,8 @@ else
   archive=
   expected=
   for candidate in "$native_archive" "$legacy_archive"; do
-    sum_match="$(grep " \*\{0,1\}${candidate}\$" "${staging}/SHA256SUMS" | head -n 1 | cut -d' ' -f1 || true)"
+    escaped_candidate="$(printf '%s' "$candidate" | sed 's#[][\.^$*+?(){}|/]#\\&#g')"
+    sum_match="$(tr -d '\r' < "${staging}/SHA256SUMS" | grep -iE "^[0-9a-f]{64}[[:space:]]+\*?${escaped_candidate}\$" | head -n 1 | sed 's/[[:space:]].*//' | tr 'A-F' 'a-f' || true)"
     if [ -n "$sum_match" ]; then
       archive="$candidate"
       expected="$sum_match"
@@ -351,7 +352,7 @@ else
   download "${base_url}/v${version}/${archive}" "${staging}/${archive}" || fail "could not download ${archive}"
 
   step "Verifying the download..."
-  actual="$(checksum "${staging}/${archive}")"
+  actual="$(checksum "${staging}/${archive}" | tr 'A-F' 'a-f')"
   [ "$actual" = "$expected" ] || fail "checksum mismatch for ${archive}"
 
   step "Extracting Romulus..."

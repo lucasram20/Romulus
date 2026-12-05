@@ -418,15 +418,17 @@ async fn security_and_cors_middleware(
 ) -> Response {
     let path = request.uri().path().to_owned();
     let method = request.method().clone();
+    let has_origin_header = request.headers().contains_key(ORIGIN);
     let request_origin = request
         .headers()
         .get(ORIGIN)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
 
-    // `/mcp` refuses every browser Origin with 403; non-browser MCP clients send no Origin.
+    // `/mcp` refuses every browser Origin (including non-UTF-8 headers) with 403; non-browser MCP
+    // clients send no Origin.
     if path == rom_mcp::MCP_ENDPOINT {
-        if request_origin.is_some() {
+        if has_origin_header {
             return HttpError::forbidden(
                 None,
                 "browser cross-origin requests to /mcp are not permitted",
@@ -568,21 +570,13 @@ fn apply_baseline_security_headers(path: &str, headers: &mut HeaderMap) {
     }
 }
 
-/// Derives the single-origin base URL (`scheme://host[:port]`) for metadata and DPoP checks.
+/// Derives the single-origin base URL (`http://host[:port]`) from the `Host` header for metadata
+/// and DPoP checks without trusting caller-spoofable `X-Forwarded-*` headers.
 pub(crate) fn request_origin(headers: &HeaderMap, state: &ServerState) -> String {
-    let scheme = headers
-        .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|raw| raw.split(',').next())
-        .map(str::trim)
-        .filter(|proto| matches!(*proto, "http" | "https"))
-        .unwrap_or("http");
-
+    let scheme = "http";
     let host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get(axum::http::header::HOST))
+        .get(axum::http::header::HOST)
         .and_then(|value| value.to_str().ok())
-        .and_then(|raw| raw.split(',').next())
         .map(str::trim)
         .filter(|value| !value.is_empty());
 
@@ -606,13 +600,11 @@ pub(crate) fn absolute_request_url(
     format!("{origin}{path_and_query}")
 }
 
-/// Returns whether the request arrived over HTTPS (directly or via `X-Forwarded-Proto: https`).
-pub(crate) fn is_https_request(headers: &HeaderMap) -> bool {
-    headers
-        .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|raw| raw.split(',').next())
-        .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"))
+/// Returns whether the request arrived directly over HTTPS (never trusting spoofable
+/// `X-Forwarded-Proto` headers from untrusted callers).
+pub(crate) fn is_https_request(uri: &axum::http::Uri) -> bool {
+    uri.scheme_str()
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"))
 }
 
 /// Reads an ASCII header value trimmed, returning `None` when absent or empty.

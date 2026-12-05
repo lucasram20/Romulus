@@ -14,7 +14,8 @@ use rom_runtime::assets::{
     ASSET_CACHE_CONTROL, ASSET_ROUTE_PREFIX, AssetSigner, AttachmentStore,
     DOWNLOAD_CONTENT_SECURITY_POLICY, HTML_CONTENT_SECURITY_POLICY, SVG_CONTENT_SECURITY_POLICY,
     SignAssetOptions, asset_response_headers, download_content_disposition,
-    is_safe_download_mime_type, resolve_html_subresource, safe_attachment_extension,
+    is_preview_asset_extension, is_safe_download_mime_type, resolve_html_subresource,
+    safe_attachment_extension,
 };
 use rom_runtime::monitor::{
     HostResourceSnapshot, REDACTED, ResourceHistory, ResourceMonitor, redact_process_argv,
@@ -801,4 +802,79 @@ fn analytics_facade_is_permanent_noop() {
     assert!(!analytics.record("app.started", Some(&json!({ "version": "0.2.0" }))));
     assert!(!analytics.record("turn.completed", None));
     assert!(analytics.flush().is_ok());
+}
+
+#[test]
+fn security_audit_preview_extension_allowlist_signed_asset_debug_and_dpop_redaction() {
+    // M-1: HTML subresource allowlist blocks source/config files (.rs, .toml, .pem) and
+    // symlinks masquerading as allowed extensions.
+    assert!(is_preview_asset_extension(Path::new("styles.css")));
+    assert!(is_preview_asset_extension(Path::new("assets/app.JS")));
+    assert!(is_preview_asset_extension(Path::new("photo.png")));
+    assert!(!is_preview_asset_extension(Path::new("main.rs")));
+    assert!(!is_preview_asset_extension(Path::new("Cargo.toml")));
+    assert!(!is_preview_asset_extension(Path::new("id_rsa.pem")));
+
+    let dir = tempdir().expect("tempdir");
+    let site_dir = dir.path().join("site");
+    fs::create_dir_all(&site_dir).expect("create site dir");
+    let html_entry = site_dir.join("index.html");
+    let css_file = site_dir.join("app.css");
+    let rs_file = site_dir.join("lib.rs");
+    let toml_file = site_dir.join("Cargo.toml");
+    fs::write(&html_entry, b"<html></html>").expect("write html");
+    fs::write(&css_file, b"body {}").expect("write css");
+    fs::write(&rs_file, b"fn main() {}").expect("write rs");
+    fs::write(&toml_file, b"[package]").expect("write toml");
+
+    assert!(resolve_html_subresource(&html_entry, "app.css").is_ok());
+    assert!(matches!(
+        resolve_html_subresource(&html_entry, "lib.rs"),
+        Err(RuntimeError::Forbidden(_))
+    ));
+    assert!(matches!(
+        resolve_html_subresource(&html_entry, "Cargo.toml"),
+        Err(RuntimeError::Forbidden(_))
+    ));
+
+    #[cfg(unix)]
+    {
+        let disguised = site_dir.join("disguised.css");
+        std::os::unix::fs::symlink(&rs_file, &disguised).expect("create disguised symlink");
+        assert!(matches!(
+            resolve_html_subresource(&html_entry, "disguised.css"),
+            Err(RuntimeError::Forbidden(_))
+        ));
+    }
+
+    // M-2: SignedAsset Debug output redacts token and relative_url.
+    let signer = AssetSigner::generate();
+    let signed = signer
+        .sign_path(
+            &html_entry,
+            Utc::now() + Duration::minutes(5),
+            SignAssetOptions::default(),
+        )
+        .expect("sign html");
+    let signed_dbg = format!("{signed:?}");
+    assert!(!signed_dbg.contains(&signed.token));
+    assert!(!signed_dbg.contains(&signed.relative_url));
+    assert!(signed_dbg.contains("[REDACTED]"));
+
+    // L-4: Process command and argv redaction covers `Authorization: DPoP <jwt>`.
+    assert_eq!(
+        redact_process_command("curl -H Authorization: DPoP eyJhbGciOiJFUzI1NiJ9.payload.sig"),
+        "curl -H Authorization: DPoP [REDACTED]"
+    );
+    let argv = vec![
+        "curl".to_owned(),
+        "-H".to_owned(),
+        "Authorization:".to_owned(),
+        "DPoP".to_owned(),
+        "eyJhbGciOiJFUzI1NiJ9.payload.sig".to_owned(),
+    ];
+    assert_eq!(
+        redact_process_argv(&argv),
+        format!("curl -H Authorization: DPoP {REDACTED}")
+    );
 }

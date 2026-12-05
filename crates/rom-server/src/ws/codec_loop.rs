@@ -12,7 +12,7 @@ use rom_protocol::catalog::WsRpcMethod;
 use rom_protocol::codec::{decode_client_frame, encode_server_frame};
 use rom_protocol::frames::{ExitEncoded, FromClientEncoded, FromServerEncoded, RequestId};
 use rom_protocol::handshake::ClientCapabilities;
-use rom_runtime::auth::AuthenticatedSession;
+use rom_runtime::auth::{AuthenticatedSession, public_session_id};
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::AbortHandle;
@@ -43,7 +43,7 @@ pub(crate) async fn run_connection(
     let (out_tx, mut out_rx) = mpsc::channel::<FromServerEncoded>(OUTBOUND_CHANNEL_CAPACITY);
 
     tracing::debug!(
-        session_id = %session.session_id,
+        session_id = %public_session_id(&session.session_id),
         subject = %session.subject,
         capabilities = ?capabilities.advertised(),
         "accepted /ws Effect-RPC connection"

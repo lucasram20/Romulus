@@ -12,7 +12,7 @@ use rom_providers::registry::ProviderRegistry;
 use rom_runtime::assets::{AssetSigner, AttachmentStore};
 use rom_runtime::auth::{
     AuthRequest, AuthSigningKey, EnvironmentAuthService, EnvironmentIdentity, GuestShareState,
-    GuestShareTokens, McpOAuthService, ReusableDevCredential,
+    GuestShareTokens, McpOAuthService, ReusableDevCredential, public_session_id,
 };
 use rom_runtime::device::DeviceBridge;
 use rom_runtime::keyring::{FileBackedKeyringStore, MemoryKeyringStore, SecretStore, SecretValue};
@@ -269,9 +269,8 @@ impl McpScopeResolver for AuthMcpScopeResolver {
         let mut req = AuthRequest::new("POST", "http://localhost/mcp");
         req.bearer = Some(token);
         match self.auth.authenticate(&req, now) {
-            Ok(session) => {
-                Ok(McpCallerContext::with_scopes(session.scopes).with_session(session.session_id))
-            }
+            Ok(session) => Ok(McpCallerContext::with_scopes(session.scopes)
+                .with_session(public_session_id(&session.session_id))),
             Err(error) => Err(McpError::Unauthorized {
                 message: error.to_string(),
             }),

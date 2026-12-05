@@ -110,7 +110,12 @@ fn authenticate_ws_upgrade(
             .map_err(|error| unauthorized_response(&error.to_string()));
     }
 
-    let bearer = extract_bearer_or_dpop_token(headers);
+    let (bearer, is_dpop_scheme) = extract_bearer_or_dpop_token(headers);
+    if is_dpop_scheme && dpop_proof.is_none() {
+        return Err(unauthorized_response(
+            "DPoP authorization scheme requires a DPoP proof header",
+        ));
+    }
     if let Some(token) = bearer
         && services.mcp_oauth.verify_access_token(token, now).is_ok()
     {
@@ -181,16 +186,25 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .filter(|value| !value.is_empty())
 }
 
-fn extract_bearer_or_dpop_token(headers: &HeaderMap) -> Option<&str> {
-    let raw = headers.get(AUTHORIZATION)?.to_str().ok()?.trim();
-    let (scheme, token) = raw.split_once(' ')?;
-    if scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("dpop") {
+fn extract_bearer_or_dpop_token(headers: &HeaderMap) -> (Option<&str>, bool) {
+    let Some(raw) = headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+    else {
+        return (None, false);
+    };
+    let Some((scheme, token)) = raw.split_once(' ') else {
+        return (None, false);
+    };
+    let is_dpop = scheme.eq_ignore_ascii_case("dpop");
+    if scheme.eq_ignore_ascii_case("bearer") || is_dpop {
         let token = token.trim();
         if !token.is_empty() {
-            return Some(token);
+            return (Some(token), is_dpop);
         }
     }
-    None
+    (None, is_dpop)
 }
 
 fn extract_cookie<'a>(headers: &'a HeaderMap, cookie_name: &str) -> Option<&'a str> {
@@ -214,21 +228,16 @@ fn extract_cookie<'a>(headers: &'a HeaderMap, cookie_name: &str) -> Option<&'a s
 }
 
 fn headers_origin(headers: &HeaderMap, state: &ServerState) -> String {
-    let scheme = header_str(headers, "x-forwarded-proto")
-        .and_then(|raw| raw.split(',').next())
-        .map(str::trim)
-        .filter(|proto| matches!(*proto, "http" | "https"))
-        .unwrap_or("http");
-    let host = header_str(headers, "x-forwarded-host")
-        .or_else(|| headers.get(HOST).and_then(|value| value.to_str().ok()))
-        .and_then(|raw| raw.split(',').next())
+    let host = headers
+        .get(HOST)
+        .and_then(|value| value.to_str().ok())
         .map(str::trim)
         .filter(|value| !value.is_empty());
     match host {
-        Some(host) => format!("{scheme}://{host}"),
+        Some(host) => format!("http://{host}"),
         None => {
             let config = &state.services().config;
-            format!("{scheme}://{}:{}", config.host, config.port)
+            format!("http://{}:{}", config.host, config.port)
         }
     }
 }

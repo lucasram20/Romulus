@@ -7,8 +7,8 @@
 //! the person approved. Every token it issues has the subject `mcp-client`, which is what makes a
 //! non-`/mcp` route refuse it.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use parking_lot::Mutex;
@@ -113,6 +113,12 @@ struct TokenPayload {
     x: i64,
     /// Token id.
     j: String,
+    /// Whether this token belongs to a registered peer-link client.
+    #[serde(default, skip_serializing_if = "is_false")]
+    p: bool,
+    /// Registered client name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    n: Option<String>,
 }
 
 /// What a client asks to register.
@@ -259,6 +265,10 @@ pub struct McpOAuthTokenClaims {
     pub expires_at: DateTime<Utc>,
     /// The token id.
     pub token_id: String,
+    /// Whether this token was issued to a registered peer-link client.
+    pub peer_link: bool,
+    /// Registered client name, when present in the token.
+    pub client_name: Option<String>,
 }
 
 /// The MCP authorization server.
@@ -267,6 +277,8 @@ pub struct McpOAuthService {
     signing: AuthSigningKey,
     /// Codes already redeemed, mapped to the Unix second they stop mattering.
     spent_codes: Mutex<HashMap<String, i64>>,
+    /// Revoked access tokens, keyed by both `token_id` and raw token SHA-256 hex.
+    revoked_tokens: Mutex<HashSet<String>>,
 }
 
 impl McpOAuthService {
@@ -275,6 +287,7 @@ impl McpOAuthService {
         Self {
             signing,
             spent_codes: Mutex::new(HashMap::new()),
+            revoked_tokens: Mutex::new(HashSet::new()),
         }
     }
 
@@ -425,7 +438,7 @@ impl McpOAuthService {
                 "unsupported_grant_type: only authorization_code is supported".to_owned(),
             ));
         }
-        self.client_from_id(request.client_id)?;
+        let client = self.client_from_id(request.client_id)?;
         let payload: CodePayload = self
             .verify_payload("mcp-authorization-code", request.code)
             .ok_or_else(|| invalid_grant("the authorization code is invalid or expired"))?;
@@ -479,6 +492,8 @@ impl McpOAuthService {
             i: now.timestamp(),
             x: token_expires_at.timestamp(),
             j: crate::keyring::random_hex(16),
+            p: client.peer_link,
+            n: Some(client.name),
         };
         let access_token = self.sign_payload("mcp-access-token", &token_payload)?;
         Ok(AccessTokenGrant {
@@ -490,21 +505,56 @@ impl McpOAuthService {
         })
     }
 
+    /// Revokes an MCP access token so subsequent verification rejects it immediately.
+    ///
+    /// Only tokens signed by this server are recorded so unauthenticated callers on
+    /// `/oauth/mcp/revoke` cannot grow revocation state with arbitrary strings.
+    pub fn revoke_token(&self, token: &str, now: DateTime<Utc>) -> bool {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Some(payload) = self.verify_payload::<TokenPayload>("mcp-access-token", trimmed) else {
+            return false;
+        };
+        if payload.s != MCP_CLIENT_SUBJECT {
+            return false;
+        }
+        if unix_seconds(payload.x).is_ok_and(|expires_at| is_expired(expires_at, now)) {
+            return false;
+        }
+        let token_hash = hex::encode(sha256(trimmed.as_bytes()));
+        let mut revoked = self.revoked_tokens.lock();
+        let inserted_id = revoked.insert(payload.j);
+        let inserted_hash = revoked.insert(token_hash);
+        inserted_id || inserted_hash
+    }
+
     /// Verifies an MCP access token and returns what it grants.
     pub fn verify_access_token(
         &self,
         token: &str,
         now: DateTime<Utc>,
     ) -> RuntimeResult<McpOAuthTokenClaims> {
-        let payload: TokenPayload =
-            self.verify_payload("mcp-access-token", token)
-                .ok_or_else(|| {
-                    RuntimeError::Unauthorized("the access token is not valid".to_owned())
-                })?;
+        let trimmed = token.trim();
+        let payload: TokenPayload = self
+            .verify_payload("mcp-access-token", trimmed)
+            .ok_or_else(|| {
+                RuntimeError::Unauthorized("the access token is not valid".to_owned())
+            })?;
         if payload.s != MCP_CLIENT_SUBJECT {
             return Err(RuntimeError::Unauthorized(
                 "the access token carries another subject".to_owned(),
             ));
+        }
+        let token_hash = hex::encode(sha256(trimmed.as_bytes()));
+        {
+            let revoked = self.revoked_tokens.lock();
+            if revoked.contains(&payload.j) || revoked.contains(&token_hash) {
+                return Err(RuntimeError::Unauthorized(
+                    "the access token has been revoked".to_owned(),
+                ));
+            }
         }
         let expires_at = unix_seconds(payload.x)?;
         if is_expired(expires_at, now) {
@@ -526,6 +576,8 @@ impl McpOAuthService {
             scopes,
             expires_at,
             token_id: payload.j,
+            peer_link: payload.p,
+            client_name: payload.n,
         })
     }
 

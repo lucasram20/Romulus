@@ -4,12 +4,14 @@
 //! per `relay_delivery_id`; both are `INSERT OR IGNORE` against a primary key, so duplicate
 //! deliveries are rejected by the database rather than by a race-prone read.
 
+use std::fmt;
+
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::error::{SqlResultExt, StorageResult};
 
 /// One scheduled task (`scheduled_tasks`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ScheduledTask {
     /// Stable task id.
     pub task_id: String,
@@ -63,6 +65,51 @@ pub struct ScheduledTask {
     pub pending_outcome_thread_id: Option<String>,
     /// Message created by the pending outcome, when one is in flight.
     pub pending_outcome_message_id: Option<String>,
+}
+
+impl fmt::Debug for ScheduledTask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScheduledTask")
+            .field("task_id", &self.task_id)
+            .field("title", &self.title)
+            .field("prompt", &self.prompt)
+            .field("enabled", &self.enabled)
+            .field("schedule_json", &self.schedule_json)
+            .field("project_id", &self.project_id)
+            .field("thread_id", &self.thread_id)
+            .field("workspace_strategy_json", &self.workspace_strategy_json)
+            .field("model_selection_json", &self.model_selection_json)
+            .field("runtime_mode", &self.runtime_mode)
+            .field("interaction_mode", &self.interaction_mode)
+            .field("created_by", &self.created_by)
+            .field("creation_source", &self.creation_source)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .field("next_run_at", &self.next_run_at)
+            .field("last_run_at", &self.last_run_at)
+            .field("last_run_status", &self.last_run_status)
+            .field("last_run_error", &self.last_run_error)
+            .field("run_count", &self.run_count)
+            .field(
+                "webhook_token",
+                &self.webhook_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "webhook_secret",
+                &self.webhook_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "last_run_webhook_delivery_id",
+                &self.last_run_webhook_delivery_id,
+            )
+            .field("thread_mode", &self.thread_mode)
+            .field("pending_outcome_thread_id", &self.pending_outcome_thread_id)
+            .field(
+                "pending_outcome_message_id",
+                &self.pending_outcome_message_id,
+            )
+            .finish()
+    }
 }
 
 /// The outcome of one scheduled fire, applied to the task row.

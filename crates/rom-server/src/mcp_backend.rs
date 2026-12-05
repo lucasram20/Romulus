@@ -27,8 +27,8 @@ use crate::ws::orchestration::{
 };
 use crate::ws::providers_runtime::{
     attachments_create_upload_url, attachments_delete, device_list, list_all_scheduled_tasks,
-    peer_link_to_json, read_settings, scheduled_task_to_json, scheduled_tasks_delete,
-    scheduled_tasks_run_now, scheduled_tasks_upsert, write_settings,
+    peer_link_to_json, read_settings, redact_settings_secrets, scheduled_task_to_json,
+    scheduled_tasks_delete, scheduled_tasks_run_now, scheduled_tasks_upsert, write_settings,
 };
 
 /// Real backend serving built-in Romulus MCP toolkits over live workspace services.
@@ -487,7 +487,7 @@ impl ServerMcpBackend {
                 write_settings(services, &current)?;
                 Ok(McpToolResult::json(json!({
                     "ok": true,
-                    "preferences": current,
+                    "preferences": redact_settings_secrets(&current),
                 })))
             }
 
@@ -516,7 +516,7 @@ impl ServerMcpBackend {
                 let current = read_settings(services)?;
                 let servers = current
                     .get("mcpServers")
-                    .cloned()
+                    .map(redact_settings_secrets)
                     .unwrap_or_else(|| json!({}));
                 Ok(McpToolResult::json(json!({ "mcpServers": servers })))
             }
@@ -778,9 +778,9 @@ impl ServerMcpBackend {
             }))),
 
             // ---- Attachment toolkit ----
-            "t3_attachment_prepare_upload" => {
-                Ok(McpToolResult::json(attachments_create_upload_url(&args)))
-            }
+            "t3_attachment_prepare_upload" => Ok(McpToolResult::json(
+                attachments_create_upload_url(services, &args)?,
+            )),
             "t3_attachment_discard" => {
                 Ok(McpToolResult::json(attachments_delete(services, &args)?))
             }

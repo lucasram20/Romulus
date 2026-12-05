@@ -19,6 +19,22 @@ use crate::error::{ServerError, ServerResult};
 use crate::state::ServerState;
 use crate::ws::{git_terminal, orchestration, providers_runtime};
 
+fn normalized_terminal_segment(path: &str) -> Option<String> {
+    let mut segments: Vec<&str> = Vec::new();
+    for raw in path.split(['/', '\\']) {
+        let seg = raw.trim();
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            segments.pop();
+        } else {
+            segments.push(seg);
+        }
+    }
+    segments.last().map(|seg| seg.to_ascii_lowercase())
+}
+
 /// Returns `true` when `payload` saves or modifies a project script (which requires
 /// `orchestration:operate` because the host executes project scripts).
 pub fn payload_contains_project_script(method: WsRpcMethod, payload: &Value) -> bool {
@@ -29,13 +45,10 @@ pub fn payload_contains_project_script(method: WsRpcMethod, payload: &Value) -> 
         WsRpcMethod::ProjectsWriteFile => {
             orchestration::opt_str(payload, &["relativePath", "path", "filePath"]).is_some_and(
                 |path| {
-                    let lower = path.to_ascii_lowercase();
-                    lower == "rom.json"
-                        || lower == "t3.json"
-                        || lower.ends_with("/rom.json")
-                        || lower.ends_with("/t3.json")
-                        || lower.ends_with("\\rom.json")
-                        || lower.ends_with("\\t3.json")
+                    matches!(
+                        normalized_terminal_segment(path).as_deref(),
+                        Some("rom.json" | "t3.json")
+                    )
                 },
             )
         }
@@ -48,17 +61,79 @@ pub fn payload_contains_project_script(method: WsRpcMethod, payload: &Value) -> 
     }
 }
 
+/// Computes additional fine-grained scopes required by sensitive fields inside a
+/// `server.updateSettings` payload (parity with Milestone 1 `RpcAuthorization.ts`).
+pub fn required_scopes_for_settings_patch(payload: &Value) -> Vec<AuthEnvironmentScope> {
+    let mut extra = Vec::new();
+    let mut push_unique = |scope: AuthEnvironmentScope| {
+        if !extra.contains(&scope) {
+            extra.push(scope);
+        }
+    };
+
+    let patch_root = payload
+        .get("patch")
+        .or_else(|| payload.get("settings"))
+        .unwrap_or(payload);
+
+    let targets: [Option<&Value>; 2] = [Some(payload), Some(patch_root)];
+    for target in targets.into_iter().flatten() {
+        let Some(obj) = target.as_object() else {
+            continue;
+        };
+
+        let touches_providers = obj.contains_key("providers")
+            || obj.contains_key("providerInstances")
+            || obj.contains_key("providerInstanceMutation")
+            || obj.contains_key("mcpServers")
+            || obj.contains_key("secretProviders")
+            || obj.contains_key("textGenerators")
+            || obj.contains_key("usageLimitSources");
+        if touches_providers {
+            push_unique(AuthEnvironmentScope::ProvidersManage);
+        }
+
+        if let Some(overrides) = obj
+            .get("projectSettingsOverrides")
+            .and_then(Value::as_object)
+        {
+            for override_entry in overrides.values() {
+                if override_entry
+                    .get("mcpServers")
+                    .is_some_and(|servers| !servers.is_null())
+                {
+                    push_unique(AuthEnvironmentScope::ProvidersManage);
+                }
+            }
+        }
+
+        if obj.contains_key("requireConnectDeviceApproval")
+            || obj.contains_key("enablePreviewTunnel")
+        {
+            push_unique(AuthEnvironmentScope::AccessWrite);
+        }
+
+        if obj
+            .get("defaultProjectScripts")
+            .is_some_and(|scripts| !scripts.is_null())
+        {
+            push_unique(AuthEnvironmentScope::OrchestrationOperate);
+        }
+    }
+
+    extra
+}
+
 /// Server-authoritative base scope for every one of the 268 `WsRpcMethod`s.
 ///
 /// Exhaustive match (no wildcard `_ =>`) guarantees that adding any new RPC method forces an
 /// explicit authorization decision at compile time.
 pub const fn server_base_scope(method: WsRpcMethod) -> Option<AuthEnvironmentScope> {
     match method {
-        // Public-to-authenticated-session probes
-        WsRpcMethod::ServerProbe | WsRpcMethod::ServerReportClientActivity => None,
-
         // Orchestration read
-        WsRpcMethod::OrchestrationGetArchivedShellSnapshot
+        WsRpcMethod::ServerProbe
+        | WsRpcMethod::ServerReportClientActivity
+        | WsRpcMethod::OrchestrationGetArchivedShellSnapshot
         | WsRpcMethod::OrchestrationGetFullThreadDiff
         | WsRpcMethod::OrchestrationGetNativeChildWork
         | WsRpcMethod::OrchestrationGetOlderSettledThreads
@@ -78,12 +153,8 @@ pub const fn server_base_scope(method: WsRpcMethod) -> Option<AuthEnvironmentSco
         | WsRpcMethod::OrchestrationSubscribeShell
         | WsRpcMethod::OrchestrationSubscribeThread
         | WsRpcMethod::AgentSessionsScan
-        | WsRpcMethod::AssetsCreateUrl
         | WsRpcMethod::DeviceDetail
-        | WsRpcMethod::DeviceEasAccount
         | WsRpcMethod::DeviceList
-        | WsRpcMethod::DeviceSimlockIdentity
-        | WsRpcMethod::DeviceTestHost
         | WsRpcMethod::GitResolvePullRequest
         | WsRpcMethod::IssuesCandidates
         | WsRpcMethod::IssuesComments
@@ -94,14 +165,11 @@ pub const fn server_base_scope(method: WsRpcMethod) -> Option<AuthEnvironmentSco
         | WsRpcMethod::IssueTrackersList
         | WsRpcMethod::McpAppsReadResource
         | WsRpcMethod::McpAppsToolInfo
-        | WsRpcMethod::PeerLinksList
         | WsRpcMethod::PeerLinksNames
         | WsRpcMethod::PeerLinksSubscribeThread
         | WsRpcMethod::PeerLinksThreadHistoryPage
         | WsRpcMethod::PeerLinksThreadItem
         | WsRpcMethod::PreviewList
-        | WsRpcMethod::PreviewReportProfiles
-        | WsRpcMethod::PreviewReportStatus
         | WsRpcMethod::PullRequestsActivity
         | WsRpcMethod::PullRequestsChangeBreakdown
         | WsRpcMethod::PullRequestsChecks
@@ -125,11 +193,6 @@ pub const fn server_base_scope(method: WsRpcMethod) -> Option<AuthEnvironmentSco
         | WsRpcMethod::PullRequestsSubscribeRefreshes
         | WsRpcMethod::PullRequestsSummary
         | WsRpcMethod::PullRequestsThreadComments
-        | WsRpcMethod::ReviewGetBranchCommits
-        | WsRpcMethod::ReviewGetDiffFileContents
-        | WsRpcMethod::ReviewGetDiffPreview
-        | WsRpcMethod::ScheduledTasksGetWebhookDelivery
-        | WsRpcMethod::ScheduledTasksListWebhookDeliveries
         | WsRpcMethod::ScheduledTasksSubscribe
         | WsRpcMethod::ServerDiscoverSourceControl
         | WsRpcMethod::ServerGetConfig
@@ -138,13 +201,10 @@ pub const fn server_base_scope(method: WsRpcMethod) -> Option<AuthEnvironmentSco
         | WsRpcMethod::ServerGetProviderRuntimeModeLimits
         | WsRpcMethod::ServerGetSettings
         | WsRpcMethod::ServerGetStorageCleanupReport
-        | WsRpcMethod::ServerGetUsageSummary
         | WsRpcMethod::ServerListAcpRegistryProviders
         | WsRpcMethod::ServerListAcpRegistrySessions
         | WsRpcMethod::ServerRefreshProviders
-        | WsRpcMethod::ServerRefreshUsageRates
         | WsRpcMethod::ServerSearchAcpRegistry
-        | WsRpcMethod::ShellOpenInEditor
         | WsRpcMethod::SourceControlAppAccess
         | WsRpcMethod::SourceControlLookupRepository
         | WsRpcMethod::SourceControlStarred
@@ -166,12 +226,7 @@ pub const fn server_base_scope(method: WsRpcMethod) -> Option<AuthEnvironmentSco
         | WsRpcMethod::WorkflowsAbout
         | WsRpcMethod::WorkflowsCounts
         | WsRpcMethod::WorkflowsGet
-        | WsRpcMethod::WorkflowsGetDefinition
-        | WsRpcMethod::WorkflowsSubscribe
-        | WsRpcMethod::WorkspaceLayoutCommands
-        | WsRpcMethod::WorkspaceListFolders
-        | WsRpcMethod::WorkspaceScanFolders
-        | WsRpcMethod::WorkspaceTaskFolder => Some(AuthEnvironmentScope::OrchestrationRead),
+        | WsRpcMethod::WorkflowsSubscribe => Some(AuthEnvironmentScope::OrchestrationRead),
 
         // Orchestration operate
         WsRpcMethod::AgentFeedbackAnswerRequest
@@ -179,6 +234,10 @@ pub const fn server_base_scope(method: WsRpcMethod) -> Option<AuthEnvironmentSco
         | WsRpcMethod::AssetsPersistChatAttachments
         | WsRpcMethod::AttachmentsCreateUploadUrl
         | WsRpcMethod::AttachmentsDelete
+        | WsRpcMethod::DeviceAction
+        | WsRpcMethod::DeviceClose
+        | WsRpcMethod::DeviceOpen
+        | WsRpcMethod::DeviceShutdown
         | WsRpcMethod::McpAppsCallTool
         | WsRpcMethod::McpAppsUpdateModelContext
         | WsRpcMethod::OrchestrationDispatchCommand
@@ -191,11 +250,14 @@ pub const fn server_base_scope(method: WsRpcMethod) -> Option<AuthEnvironmentSco
         | WsRpcMethod::ProjectsMutate
         | WsRpcMethod::PullRequestsGenerateReviewGuide
         | WsRpcMethod::ScheduledTasksDelete
+        | WsRpcMethod::ScheduledTasksGetWebhookDelivery
+        | WsRpcMethod::ScheduledTasksListWebhookDeliveries
         | WsRpcMethod::ScheduledTasksRotateWebhookToken
         | WsRpcMethod::ScheduledTasksRunNow
         | WsRpcMethod::ScheduledTasksSetEnabled
         | WsRpcMethod::ScheduledTasksUpsert
         | WsRpcMethod::ServerPrepareTriage
+        | WsRpcMethod::ShellOpenInEditor
         | WsRpcMethod::ThreadHandoffAdopt
         | WsRpcMethod::ThreadHandoffCancel
         | WsRpcMethod::ThreadHandoffStart
@@ -206,13 +268,22 @@ pub const fn server_base_scope(method: WsRpcMethod) -> Option<AuthEnvironmentSco
         | WsRpcMethod::WorktreeSetupCancel => Some(AuthEnvironmentScope::OrchestrationOperate),
 
         // Filesystem read / write
-        WsRpcMethod::FilesystemBrowse
+        WsRpcMethod::AssetsCreateUrl
+        | WsRpcMethod::FilesystemBrowse
         | WsRpcMethod::FilesystemGetMetadata
         | WsRpcMethod::ProjectsListEntries
         | WsRpcMethod::ProjectsListIgnoredFiles
         | WsRpcMethod::ProjectsReadFile
         | WsRpcMethod::ProjectsSearchContents
-        | WsRpcMethod::ProjectsSearchEntries => Some(AuthEnvironmentScope::FilesystemRead),
+        | WsRpcMethod::ProjectsSearchEntries
+        | WsRpcMethod::ReviewGetBranchCommits
+        | WsRpcMethod::ReviewGetDiffFileContents
+        | WsRpcMethod::ReviewGetDiffPreview
+        | WsRpcMethod::WorkflowsGetDefinition
+        | WsRpcMethod::WorkspaceLayoutCommands
+        | WsRpcMethod::WorkspaceListFolders
+        | WsRpcMethod::WorkspaceScanFolders
+        | WsRpcMethod::WorkspaceTaskFolder => Some(AuthEnvironmentScope::FilesystemRead),
         WsRpcMethod::ProjectsWriteFile => Some(AuthEnvironmentScope::FilesystemWrite),
 
         // Terminal read / operate
@@ -268,7 +339,11 @@ pub const fn server_base_scope(method: WsRpcMethod) -> Option<AuthEnvironmentSco
         }
 
         // Settings write
-        WsRpcMethod::IssueTrackersBindProject
+        WsRpcMethod::DeviceConfigure
+        | WsRpcMethod::DeviceEasAccount
+        | WsRpcMethod::DeviceSimlockIdentity
+        | WsRpcMethod::DeviceTestHost
+        | WsRpcMethod::IssueTrackersBindProject
         | WsRpcMethod::IssueTrackersConnect
         | WsRpcMethod::ServerCheckOtlpEndpoint
         | WsRpcMethod::ServerCheckSecretSource
@@ -312,7 +387,9 @@ pub const fn server_base_scope(method: WsRpcMethod) -> Option<AuthEnvironmentSco
         | WsRpcMethod::ServerUpdateProvider => Some(AuthEnvironmentScope::ProvidersManage),
 
         // Access read / write
-        WsRpcMethod::SubscribeAuthAccess => Some(AuthEnvironmentScope::AccessRead),
+        WsRpcMethod::PeerLinksList | WsRpcMethod::SubscribeAuthAccess => {
+            Some(AuthEnvironmentScope::AccessRead)
+        }
         WsRpcMethod::GuestShareCreate
         | WsRpcMethod::PeerLinksAnswerRequest
         | WsRpcMethod::PeerLinksLink
@@ -320,16 +397,13 @@ pub const fn server_base_scope(method: WsRpcMethod) -> Option<AuthEnvironmentSco
         | WsRpcMethod::PeerLinksPairLink
         | WsRpcMethod::PeerLinksUnlink => Some(AuthEnvironmentScope::AccessWrite),
 
-        // Preview / Device operate
-        WsRpcMethod::DeviceAction
-        | WsRpcMethod::DeviceClose
-        | WsRpcMethod::DeviceConfigure
-        | WsRpcMethod::DeviceOpen
-        | WsRpcMethod::DeviceShutdown
-        | WsRpcMethod::PreviewAdjust
+        // Preview operate
+        WsRpcMethod::PreviewAdjust
         | WsRpcMethod::PreviewClearProfile
         | WsRpcMethod::PreviewClose
         | WsRpcMethod::PreviewOpen
+        | WsRpcMethod::PreviewReportProfiles
+        | WsRpcMethod::PreviewReportStatus
         | WsRpcMethod::PreviewResize => Some(AuthEnvironmentScope::PreviewOperate),
 
         // Diagnostics read
@@ -338,12 +412,14 @@ pub const fn server_base_scope(method: WsRpcMethod) -> Option<AuthEnvironmentSco
         | WsRpcMethod::ServerGetProcessResourceHistory
         | WsRpcMethod::ServerGetResourceTelemetryHistory
         | WsRpcMethod::ServerGetTraceDiagnostics
-        | WsRpcMethod::ServerRetryResourceTelemetry
+        | WsRpcMethod::ServerGetUsageSummary
+        | WsRpcMethod::ServerRefreshUsageRates
         | WsRpcMethod::SubscribeResourceTelemetry => Some(AuthEnvironmentScope::DiagnosticsRead),
 
         // Environment maintenance
         WsRpcMethod::ServerCommitDesktopUpdate
         | WsRpcMethod::ServerReclaimDatabaseSpace
+        | WsRpcMethod::ServerRetryResourceTelemetry
         | WsRpcMethod::ServerSignalProcess
         | WsRpcMethod::ServerUpdateServer
         | WsRpcMethod::ServerUpdateServerWithProgress => {
@@ -366,6 +442,26 @@ pub fn required_scopes_for_method(
         && !required.contains(&base)
     {
         required.push(base);
+    }
+    if method == WsRpcMethod::ServerUpdateSettings {
+        for scope in required_scopes_for_settings_patch(payload) {
+            if !required.contains(&scope) {
+                required.push(scope);
+            }
+        }
+    }
+    if method == WsRpcMethod::ProjectsMutate
+        && payload
+            .get("scripts")
+            .is_some_and(|scripts| !scripts.is_null())
+        && !required.contains(&AuthEnvironmentScope::SettingsWrite)
+    {
+        required.push(AuthEnvironmentScope::SettingsWrite);
+    }
+    if method == WsRpcMethod::ServerRetryResourceTelemetry
+        && !required.contains(&AuthEnvironmentScope::DiagnosticsRead)
+    {
+        required.push(AuthEnvironmentScope::DiagnosticsRead);
     }
     if value_requires_providers_manage(payload)
         && !required.contains(&AuthEnvironmentScope::ProvidersManage)
@@ -1005,9 +1101,9 @@ fn dispatch_unary_boxed<'a>(
         WsRpcMethod::AssetsPersistChatAttachments => ready_rpc(
             providers_runtime::assets_persist_chat_attachments(services, &payload),
         ),
-        WsRpcMethod::AttachmentsCreateUploadUrl => ready_rpc(Ok(
-            providers_runtime::attachments_create_upload_url(&payload),
-        )),
+        WsRpcMethod::AttachmentsCreateUploadUrl => ready_rpc(
+            providers_runtime::attachments_create_upload_url(services, &payload),
+        ),
         WsRpcMethod::AttachmentsDelete => {
             ready_rpc(providers_runtime::attachments_delete(services, &payload))
         }

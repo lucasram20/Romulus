@@ -4,12 +4,14 @@
 //! the runtime. What matters here is that a session can be revoked, a pairing link can be consumed
 //! exactly once, and a connect device is remembered after approval.
 
+use std::fmt;
+
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::error::{SqlResultExt, StorageResult};
 
 /// One auth session row (`auth_sessions`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct AuthSession {
     /// Opaque session id presented by the client.
     pub session_id: String,
@@ -47,8 +49,32 @@ pub struct AuthSession {
     pub proof_key_thumbprint: Option<String>,
 }
 
+impl fmt::Debug for AuthSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthSession")
+            .field("session_id", &"[REDACTED]")
+            .field("subject", &self.subject)
+            .field("scopes", &self.scopes)
+            .field("method", &self.method)
+            .field("client_label", &self.client_label)
+            .field("client_ip_address", &self.client_ip_address)
+            .field("client_user_agent", &self.client_user_agent)
+            .field("client_device_type", &self.client_device_type)
+            .field("client_os", &self.client_os)
+            .field("client_browser", &self.client_browser)
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .field("last_connected_at", &self.last_connected_at)
+            .field("revoked_at", &self.revoked_at)
+            .field("client_surface", &self.client_surface)
+            .field("client_app_version", &self.client_app_version)
+            .field("proof_key_thumbprint", &self.proof_key_thumbprint)
+            .finish()
+    }
+}
+
 /// One pairing link row (`auth_pairing_links`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct PairingLink {
     /// Stable pairing link id.
     pub id: String,
@@ -78,6 +104,27 @@ pub struct PairingLink {
     pub requested_client_json: Option<String>,
     /// Whether the connect request was denied.
     pub connect_denied: bool,
+}
+
+impl fmt::Debug for PairingLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PairingLink")
+            .field("id", &self.id)
+            .field("credential", &"[REDACTED]")
+            .field("method", &self.method)
+            .field("scopes", &self.scopes)
+            .field("subject", &self.subject)
+            .field("label", &self.label)
+            .field("created_at", &self.created_at)
+            .field("expires_at", &self.expires_at)
+            .field("consumed_at", &self.consumed_at)
+            .field("revoked_at", &self.revoked_at)
+            .field("proof_key_thumbprint", &self.proof_key_thumbprint)
+            .field("requires_connect_approval", &self.requires_connect_approval)
+            .field("requested_client_json", &self.requested_client_json)
+            .field("connect_denied", &self.connect_denied)
+            .finish()
+    }
 }
 
 /// One approved connect device (`auth_connect_devices`).
