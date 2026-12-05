@@ -1,0 +1,597 @@
+//! Claude Code driver: drives the `claude` CLI over its bidirectional `stream-json`
+//! NDJSON protocol, with zero Node.js and zero `@anthropic-ai/claude-agent-sdk`.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+use crate::adapter::{
+    McpBridgeInjection, PermissionDecision, ProviderCapabilities, ProviderDriverKind,
+    ProviderEvent, ProviderModelInfo, RuntimeMode, SessionStartRequest, TokenUsage, TurnRequest,
+};
+use crate::error::ProviderResult;
+
+use super::process::{
+    BinaryResolver, FrameContext, FrameParser, OPTION_LAUNCH_ARGS, SpawnSpec, StdioDriver,
+    StdioProtocol, impl_direct_driver, json_string, json_u64, option_value, protocol_error,
+    resolve_program_for, split_launch_args, str_args,
+};
+
+const CLAUDE_KIND: ProviderDriverKind = ProviderDriverKind::Claude;
+
+/// Construction options for the Claude Code CLI driver.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClaudeConfig {
+    /// Explicit `claude` executable path (bypasses PATH lookup).
+    pub binary_path: Option<PathBuf>,
+    /// Extra CLI arguments appended after the protocol arguments.
+    pub launch_args: Vec<String>,
+}
+
+impl ClaudeConfig {
+    /// Pins an explicit executable path.
+    pub fn with_binary_path(mut self, path: PathBuf) -> Self {
+        self.binary_path = Some(path);
+        self
+    }
+
+    /// Appends extra CLI arguments.
+    pub fn with_launch_args(mut self, launch_args: Vec<String>) -> Self {
+        self.launch_args = launch_args;
+        self
+    }
+}
+
+/// Maps a Romulus runtime mode to the matching `claude --permission-mode` flag value.
+///
+/// Claude exposes `default`, `acceptEdits`, `bypassPermissions`, and `plan`. Romulus
+/// `auto` stays on `acceptEdits` because Claude has no distinct supervised-auto mode
+/// between edit auto-accept and a full permission bypass.
+pub fn claude_permission_mode(runtime_mode: RuntimeMode) -> &'static str {
+    match runtime_mode {
+        RuntimeMode::ApprovalRequired => "default",
+        RuntimeMode::AutoAcceptEdits => "acceptEdits",
+        RuntimeMode::Auto => "acceptEdits",
+        RuntimeMode::FullAccess => "bypassPermissions",
+    }
+}
+
+/// Serializes the MCP bridge injection list into the `--mcp-config` payload.
+pub fn claude_mcp_config(servers: &[McpBridgeInjection]) -> Option<String> {
+    if servers.is_empty() {
+        return None;
+    }
+    let mut entries = serde_json::Map::new();
+    for server in servers {
+        let entry = match &server.http_url {
+            Some(url) => json!({ "type": "http", "url": url }),
+            None => json!({
+                "command": server.command,
+                "args": server.args,
+                "env": server.env,
+            }),
+        };
+        entries.insert(server.server_name.clone(), entry);
+    }
+    serde_json::to_string(&json!({ "mcpServers": Value::Object(entries) })).ok()
+}
+
+/// Builds the exact `claude` argument list for one session.
+pub fn build_claude_session_args(
+    request: &SessionStartRequest,
+    launch_args: &[String],
+) -> Vec<String> {
+    let mut args = str_args(&[
+        "--print",
+        "--verbose",
+        "--output-format",
+        "stream-json",
+        "--input-format",
+        "stream-json",
+    ]);
+    args.push("--permission-mode".to_string());
+    args.push(claude_permission_mode(request.runtime_mode).to_string());
+    if let Some(model) = request
+        .model
+        .as_deref()
+        .filter(|model| !model.trim().is_empty())
+    {
+        args.push("--model".to_string());
+        args.push(model.to_string());
+    }
+    if let Some(resume) = request.resume_provider_session_id.as_deref() {
+        args.push("--resume".to_string());
+        args.push(resume.to_string());
+    }
+    if let Some(config) = claude_mcp_config(&request.mcp_servers) {
+        args.push("--mcp-config".to_string());
+        args.push(config);
+    }
+    args.extend_from_slice(launch_args);
+    args
+}
+
+fn prompt_content(request: &TurnRequest) -> Value {
+    let mut blocks = vec![json!({ "type": "text", "text": request.prompt })];
+    for attachment in &request.attachments {
+        let text = match &attachment.local_path {
+            Some(path) => format!(
+                "[attachment: {} ({}) at {}]",
+                attachment.name,
+                attachment.mime_type,
+                path.display()
+            ),
+            None => format!(
+                "[attachment: {} ({})]",
+                attachment.name, attachment.mime_type
+            ),
+        };
+        blocks.push(json!({ "type": "text", "text": text }));
+    }
+    Value::Array(blocks)
+}
+
+fn parse_usage(frame: &Value) -> Option<TokenUsage> {
+    let usage = frame.get("usage")?;
+    Some(TokenUsage {
+        input_tokens: json_u64(usage, "input_tokens").unwrap_or_default(),
+        output_tokens: json_u64(usage, "output_tokens").unwrap_or_default(),
+        cache_read_tokens: json_u64(usage, "cache_read_input_tokens").unwrap_or_default(),
+        cache_write_tokens: json_u64(usage, "cache_write_input_tokens").unwrap_or_default(),
+        cost_usd: frame.get("total_cost_usd").and_then(Value::as_f64),
+    })
+}
+
+fn parse_content_blocks(content: &Value, turn_id: &str) -> Vec<ProviderEvent> {
+    let mut events = Vec::new();
+    let Some(blocks) = content.as_array() else {
+        return events;
+    };
+    for block in blocks {
+        let block_type = json_string(block, "type").unwrap_or_default();
+        match block_type.as_str() {
+            "text" => {
+                if let Some(text) = json_string(block, "text") {
+                    events.push(ProviderEvent::TextDelta {
+                        turn_id: turn_id.to_string(),
+                        text,
+                    });
+                }
+            }
+            "thinking" => {
+                if let Some(text) = json_string(block, "thinking") {
+                    events.push(ProviderEvent::ThinkingDelta {
+                        turn_id: turn_id.to_string(),
+                        text,
+                    });
+                }
+            }
+            "tool_use" => {
+                events.push(ProviderEvent::ToolCallStarted {
+                    turn_id: turn_id.to_string(),
+                    call_id: json_string(block, "id").unwrap_or_default(),
+                    tool_name: json_string(block, "name").unwrap_or_default(),
+                    arguments: block.get("input").cloned().unwrap_or(Value::Null),
+                });
+            }
+            "tool_result" => {
+                let is_error = block
+                    .get("is_error")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                events.push(ProviderEvent::ToolCallCompleted {
+                    turn_id: turn_id.to_string(),
+                    call_id: json_string(block, "tool_use_id").unwrap_or_default(),
+                    success: !is_error,
+                    output: block.get("content").cloned().unwrap_or(Value::Null),
+                });
+            }
+            other => {
+                tracing::debug!(
+                    target: "rom_providers::drivers::claude",
+                    "ignoring assistant content block {other}"
+                );
+            }
+        }
+    }
+    events
+}
+
+fn parse_stream_event(frame: &Value, turn_id: &str) -> Vec<ProviderEvent> {
+    let mut events = Vec::new();
+    let Some(event) = frame.get("event") else {
+        return events;
+    };
+    if json_string(event, "type").as_deref() != Some("content_block_delta") {
+        return events;
+    }
+    let Some(delta) = event.get("delta") else {
+        return events;
+    };
+    match json_string(delta, "type").unwrap_or_default().as_str() {
+        "text_delta" => {
+            if let Some(text) = json_string(delta, "text") {
+                events.push(ProviderEvent::TextDelta {
+                    turn_id: turn_id.to_string(),
+                    text,
+                });
+            }
+        }
+        "thinking_delta" => {
+            if let Some(text) = json_string(delta, "thinking") {
+                events.push(ProviderEvent::ThinkingDelta {
+                    turn_id: turn_id.to_string(),
+                    text,
+                });
+            }
+        }
+        _ => {}
+    }
+    events
+}
+
+fn parse_control_request(frame: &Value, turn_id: &str) -> Vec<ProviderEvent> {
+    let Some(request) = frame.get("request") else {
+        return Vec::new();
+    };
+    let subtype = json_string(request, "subtype").unwrap_or_default();
+    if subtype != "can_use_tool" {
+        tracing::debug!(
+            target: "rom_providers::drivers::claude",
+            "ignoring control_request subtype {subtype}"
+        );
+        return Vec::new();
+    }
+    let action = json_string(request, "tool_name").unwrap_or_else(|| subtype.clone());
+    let summary = json_string(request, "display_name").or_else(|| {
+        request
+            .get("input")
+            .map(|input| input.to_string())
+            .filter(|rendered| rendered.len() <= 240)
+    });
+    vec![ProviderEvent::PermissionRequested {
+        turn_id: turn_id.to_string(),
+        request_id: json_string(frame, "request_id").unwrap_or_default(),
+        action,
+        summary,
+        details: request.get("input").cloned().unwrap_or(Value::Null),
+    }]
+}
+
+fn parse_result(frame: &Value, turn_id: &str) -> ProviderResult<Vec<ProviderEvent>> {
+    let subtype = json_string(frame, "subtype").unwrap_or_default();
+    let is_error = frame
+        .get("is_error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let usage = parse_usage(frame);
+    if is_error || subtype.starts_with("error") {
+        let message = json_string(frame, "result").unwrap_or_else(|| {
+            if subtype.is_empty() {
+                "claude reported an unspecified turn failure".to_string()
+            } else {
+                subtype.clone()
+            }
+        });
+        return Ok(vec![ProviderEvent::TurnFailed {
+            turn_id: turn_id.to_string(),
+            message,
+            recoverable: subtype == "error_max_turns",
+        }]);
+    }
+    Ok(vec![ProviderEvent::TurnCompleted {
+        turn_id: turn_id.to_string(),
+        stop_reason: json_string(frame, "stop_reason").or(Some(subtype)),
+        usage,
+    }])
+}
+
+/// Pure `stream-json` frame parser for the Claude Code CLI.
+#[derive(Debug, Default)]
+pub struct ClaudeStreamParser {
+    external_session_id: Option<String>,
+}
+
+impl ClaudeStreamParser {
+    /// Creates an empty parser.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the provider session id learned from `system/init`.
+    pub fn session_id(&self) -> Option<&str> {
+        self.external_session_id.as_deref()
+    }
+}
+
+impl FrameParser for ClaudeStreamParser {
+    fn parse_frame(
+        &mut self,
+        frame: &Value,
+        context: &FrameContext<'_>,
+    ) -> ProviderResult<Vec<ProviderEvent>> {
+        let Some(frame_type) = json_string(frame, "type") else {
+            return Err(protocol_error(
+                CLAUDE_KIND,
+                "stream-json frame is missing a string `type` field",
+            ));
+        };
+        match frame_type.as_str() {
+            "system" => {
+                let mut events = Vec::new();
+                if json_string(frame, "subtype").as_deref() != Some("init") {
+                    return Ok(events);
+                }
+                if let Some(session_id) = json_string(frame, "session_id") {
+                    self.external_session_id = Some(session_id.clone());
+                    events.push(ProviderEvent::SessionStarted {
+                        session_id: context.session_id.to_string(),
+                        external_session_id: Some(session_id),
+                        protocol_version: json_string(frame, "protocol_version"),
+                    });
+                }
+                let commands = frame
+                    .get("slash_commands")
+                    .and_then(Value::as_array)
+                    .map(|entries| {
+                        entries
+                            .iter()
+                            .filter_map(|entry| entry.as_str().map(ToString::to_string))
+                            .collect::<Vec<String>>()
+                    })
+                    .unwrap_or_default();
+                if !commands.is_empty() {
+                    events.push(ProviderEvent::SlashCommandsDiscovered { commands });
+                }
+                Ok(events)
+            }
+            "assistant" => {
+                let content = frame
+                    .get("message")
+                    .and_then(|message| message.get("content"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                match content {
+                    Value::String(text) => Ok(vec![ProviderEvent::TextDelta {
+                        turn_id: context.turn_id.to_string(),
+                        text,
+                    }]),
+                    other => Ok(parse_content_blocks(&other, context.turn_id)),
+                }
+            }
+            "user" => {
+                let content = frame
+                    .get("message")
+                    .and_then(|message| message.get("content"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                Ok(parse_content_blocks(&content, context.turn_id))
+            }
+            "control_request" => Ok(parse_control_request(frame, context.turn_id)),
+            "control_response" => Ok(Vec::new()),
+            "stream_event" => Ok(parse_stream_event(frame, context.turn_id)),
+            "result" => parse_result(frame, context.turn_id),
+            other => {
+                tracing::debug!(
+                    target: "rom_providers::drivers::claude",
+                    "ignoring stream-json frame type {other}"
+                );
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    fn external_session_id(&self) -> Option<String> {
+        self.external_session_id.clone()
+    }
+}
+
+/// Claude Code CLI protocol implementation.
+pub struct ClaudeProtocol {
+    resolver: BinaryResolver,
+    launch_args: Vec<String>,
+}
+
+impl ClaudeProtocol {
+    /// Creates a protocol from driver configuration.
+    pub fn new(config: ClaudeConfig) -> Self {
+        let mut resolver = BinaryResolver::new("claude");
+        if let Some(path) = config.binary_path {
+            resolver = resolver.with_explicit_path(path);
+        }
+        Self {
+            resolver,
+            launch_args: config.launch_args,
+        }
+    }
+
+    /// Returns the launch arguments applied to every session.
+    pub fn launch_args(&self) -> &[String] {
+        &self.launch_args
+    }
+}
+
+impl StdioProtocol for ClaudeProtocol {
+    fn driver_kind(&self) -> ProviderDriverKind {
+        CLAUDE_KIND
+    }
+
+    fn display_name(&self) -> String {
+        "Claude Code".to_string()
+    }
+
+    fn resolver(&self) -> &BinaryResolver {
+        &self.resolver
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_calls: true,
+            mcp_stdio_bridge: true,
+            session_resume: true,
+            session_list: false,
+            slash_commands: true,
+            permission_arbitration: true,
+            images: true,
+            supports_acp_v2: false,
+        }
+    }
+
+    fn runtime_modes(&self) -> Vec<RuntimeMode> {
+        vec![
+            RuntimeMode::ApprovalRequired,
+            RuntimeMode::AutoAcceptEdits,
+            RuntimeMode::Auto,
+            RuntimeMode::FullAccess,
+        ]
+    }
+
+    fn models(&self) -> Vec<ProviderModelInfo> {
+        vec![ProviderModelInfo {
+            id: "claude-sonnet-4-6".to_string(),
+            label: Some("Claude Sonnet 4.6".to_string()),
+            options: Vec::new(),
+            supports_images: true,
+            supports_streaming: true,
+            context_window: None,
+        }]
+    }
+
+    fn constraints(&self) -> Vec<String> {
+        vec!["requires an authenticated `claude` CLI on PATH".to_string()]
+    }
+
+    fn spawn_spec(&self, request: &SessionStartRequest) -> ProviderResult<SpawnSpec> {
+        let program = resolve_program_for(&self.resolver, &request.options)?;
+        let launch_args = match option_value(&request.options, OPTION_LAUNCH_ARGS) {
+            Some(raw) => split_launch_args(&raw),
+            None => self.launch_args.clone(),
+        };
+        Ok(SpawnSpec::new(program)
+            .args(build_claude_session_args(request, &launch_args))
+            .with_cwd(request.cwd.clone())
+            .with_env(&request.env))
+    }
+
+    fn prompt_frames(
+        &self,
+        request: &TurnRequest,
+        external_session_id: Option<&str>,
+    ) -> ProviderResult<Vec<Value>> {
+        let mut frame = json!({
+            "type": "user",
+            "message": { "role": "user", "content": prompt_content(request) },
+            "parent_tool_use_id": Value::Null,
+        });
+        if let (Some(session_id), Some(object)) = (external_session_id, frame.as_object_mut()) {
+            object.insert(
+                "session_id".to_string(),
+                Value::from(session_id.to_string()),
+            );
+        }
+        Ok(vec![frame])
+    }
+
+    fn interrupt_frames(
+        &self,
+        turn_id: &str,
+        _external_session_id: Option<&str>,
+    ) -> ProviderResult<Vec<Value>> {
+        Ok(vec![json!({
+            "type": "control_request",
+            "request_id": format!("interrupt-{turn_id}"),
+            "request": { "subtype": "interrupt" },
+        })])
+    }
+
+    fn permission_frame(
+        &self,
+        request_id: &str,
+        decision: &PermissionDecision,
+    ) -> ProviderResult<Value> {
+        let response = if decision.allow {
+            let mut object = serde_json::Map::new();
+            object.insert("behavior".to_string(), Value::from("allow"));
+            object.insert(
+                "updatedInput".to_string(),
+                Value::Object(serde_json::Map::new()),
+            );
+            if let Some(scope) = &decision.scope {
+                object.insert("scope".to_string(), Value::from(scope.clone()));
+            }
+            Value::Object(object)
+        } else {
+            let mut object = serde_json::Map::new();
+            object.insert("behavior".to_string(), Value::from("deny"));
+            object.insert(
+                "message".to_string(),
+                Value::from(
+                    decision
+                        .reason
+                        .clone()
+                        .unwrap_or_else(|| "The user denied this request.".to_string()),
+                ),
+            );
+            Value::Object(object)
+        };
+        Ok(json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": request_id,
+                "response": response,
+            },
+        }))
+    }
+
+    fn parser(&self) -> Box<dyn FrameParser> {
+        Box::new(ClaudeStreamParser::new())
+    }
+}
+
+/// Direct native Claude Code driver.
+pub struct ClaudeDriver {
+    engine: StdioDriver,
+}
+
+impl ClaudeDriver {
+    /// Creates a driver using PATH discovery for `claude`.
+    pub fn new(provider_instance_id: impl Into<String>) -> Self {
+        Self::with_config(provider_instance_id, ClaudeConfig::default())
+    }
+
+    /// Creates a driver from explicit configuration.
+    pub fn with_config(provider_instance_id: impl Into<String>, config: ClaudeConfig) -> Self {
+        Self {
+            engine: StdioDriver::new(
+                provider_instance_id,
+                std::sync::Arc::new(ClaudeProtocol::new(config)),
+            ),
+        }
+    }
+
+    /// Returns the protocol for parser and argument assertions.
+    pub fn protocol(config: ClaudeConfig) -> ClaudeProtocol {
+        ClaudeProtocol::new(config)
+    }
+
+    /// Returns the underlying engine.
+    pub fn engine(&self) -> &StdioDriver {
+        &self.engine
+    }
+}
+
+impl_direct_driver!(ClaudeDriver);
+
+/// Applies session-request launch-argument overrides on top of driver configuration.
+pub fn claude_effective_launch_args(
+    config: &ClaudeConfig,
+    options: &BTreeMap<String, String>,
+) -> Vec<String> {
+    match option_value(options, OPTION_LAUNCH_ARGS) {
+        Some(raw) => split_launch_args(&raw),
+        None => config.launch_args.clone(),
+    }
+}
