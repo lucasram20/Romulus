@@ -211,7 +211,12 @@ pub fn run(directory: &Path, mut options: Options) -> Result<()> {
             wl_shm::Format::Argb8888,
         )?;
         // Wayland's ARGB8888 is native-endian and premultiplied; PNG is straight RGBA.
-        for (src, dst) in bytes.chunks_exact(4).zip(canvas.chunks_exact_mut(4)) {
+        for (src, dst) in bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(canvas.as_chunks_mut::<4>().0.iter_mut())
+        {
             let a = u32::from(src[3]);
             dst.copy_from_slice(&[
                 (u32::from(src[2]) * a / 255) as u8,
@@ -226,7 +231,12 @@ pub fn run(directory: &Path, mut options: Options) -> Result<()> {
             info.width as i32 * 4,
             wl_shm::Format::Argb8888,
         )?;
-        for (src, dst) in bytes.chunks_exact(4).zip(canvas.chunks_exact_mut(4)) {
+        for (src, dst) in bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(canvas.as_chunks_mut::<4>().0.iter_mut())
+        {
             let a = u32::from(src[3]);
             for (i, channel) in [2, 1, 0].into_iter().enumerate() {
                 dst[i] = ((u32::from(src[channel]) * 3 + 255) / 4 * a / 255) as u8;
@@ -367,7 +377,6 @@ pub fn run(directory: &Path, mut options: Options) -> Result<()> {
             .revents()
             .intersects(rustix::event::PollFlags::IN | rustix::event::PollFlags::HUP);
         let events_ready = !fds[2].revents().is_empty();
-        drop(fds);
         if events_ready {
             let mut bytes = [0; 8192];
             match events.read(&mut bytes) {

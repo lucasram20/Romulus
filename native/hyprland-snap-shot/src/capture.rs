@@ -264,14 +264,13 @@ impl Dispatch<Handle, Toplevel> for Capture {
             address_hi,
             address,
         } = event
+            && (u64::from(address_hi) << 32 | u64::from(address)) == state.target
+            && !state.started
         {
-            if (u64::from(address_hi) << 32 | u64::from(address)) == state.target && !state.started
-            {
-                state.started = true;
-                state
-                    .export
-                    .capture_toplevel_with_wlr_toplevel_handle(0, toplevel, qh, ());
-            }
+            state.started = true;
+            state
+                .export
+                .capture_toplevel_with_wlr_toplevel_handle(0, toplevel, qh, ());
         }
         handle.destroy();
     }

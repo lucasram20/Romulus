@@ -456,10 +456,20 @@ fn reader_loop(
     sender: SyncSender<PumpItem>,
 ) {
     let mut buffer = vec![0u8; READER_BUFFER_BYTES];
+    // On headless Windows Server / CI hosts, ConPTY emits CSI 6n (Device Status
+    // Report) at startup and blocks child output until a cursor position report
+    // is written back. Reply once for that initial handshake probe.
+    #[cfg(windows)]
+    let mut conpty_dsr_answered = false;
     loop {
         match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => {
+                #[cfg(windows)]
+                if !conpty_dsr_answered && buffer[..read].windows(4).any(|w| w == b"\x1b[6n") {
+                    conpty_dsr_answered = true;
+                    let _ = core.write(b"\x1b[1;1R");
+                }
                 let offset = core.ring.lock().append(&buffer[..read]);
                 let data = buffer[..read].to_vec();
                 if sender.send(PumpItem::Chunk { offset, data }).is_err() {
