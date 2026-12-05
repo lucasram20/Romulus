@@ -1,6 +1,9 @@
 //! Exhaustive 268-method `WsRpcMethod` dispatcher, server-authoritative scope guard, and
 //! Effect-RPC `ExitEncoded` failure mapping.
 
+use std::future::Future;
+use std::pin::Pin;
+
 use chrono::Utc;
 use rom_protocol::catalog::WsRpcMethod;
 use rom_protocol::frames::{CauseItem, ExitEncoded};
@@ -428,446 +431,486 @@ pub fn authorize_ws_request(
     Ok(())
 }
 
+type BoxedRpcFuture<'a> = Pin<Box<dyn Future<Output = ServerResult<Value>> + Send + 'a>>;
+
+fn ready_rpc<'a>(result: ServerResult<Value>) -> BoxedRpcFuture<'a> {
+    Box::pin(std::future::ready(result))
+}
+
 /// Dispatches any unary `WsRpcMethod` exhaustively over all 268 variants.
+///
+/// Each async branch is heap-boxed via `dispatch_unary_boxed` so debug builds never allocate
+/// a combined stack frame across all 268 arms.
 pub async fn dispatch_unary(
     state: &ServerState,
     session: &AuthenticatedSession,
     method: WsRpcMethod,
     payload: Value,
 ) -> ServerResult<Value> {
+    dispatch_unary_boxed(state, session, method, payload).await
+}
+
+fn dispatch_unary_boxed<'a>(
+    state: &'a ServerState,
+    session: &'a AuthenticatedSession,
+    method: WsRpcMethod,
+    payload: Value,
+) -> BoxedRpcFuture<'a> {
     let services = state.services();
     match method {
         // ---- Hard-disabled zero-telemetry / feedback methods ----
         WsRpcMethod::AgentFeedbackAnswerRequest | WsRpcMethod::ProviderUploadFeedback => {
-            Err(providers_runtime::feedback_disabled_error())
+            ready_rpc(Err(providers_runtime::feedback_disabled_error()))
         }
 
         // ---- Orchestration ----
         WsRpcMethod::OrchestrationDispatchCommand => {
-            orchestration::dispatch_command(services, &payload).await
+            Box::pin(async move { orchestration::dispatch_command(services, &payload).await })
         }
         WsRpcMethod::OrchestrationLaunchThread => {
-            orchestration::launch_thread(services, &payload).await
+            Box::pin(async move { orchestration::launch_thread(services, &payload).await })
         }
         WsRpcMethod::OrchestrationForceStopThread => {
-            orchestration::force_stop_thread(services, &payload)
+            ready_rpc(orchestration::force_stop_thread(services, &payload))
         }
-        WsRpcMethod::OrchestrationStopWorkflow => orchestration::stop_workflow(services, &payload),
+        WsRpcMethod::OrchestrationStopWorkflow => {
+            ready_rpc(orchestration::stop_workflow(services, &payload))
+        }
         WsRpcMethod::OrchestrationGetArchivedShellSnapshot => {
-            orchestration::build_shell_snapshot(services, true)
+            ready_rpc(orchestration::build_shell_snapshot(services, true))
         }
-        WsRpcMethod::OrchestrationGetThreadProjection => {
-            let thread_id = orchestration::req_str(&payload, &["threadId"], "threadId")?;
-            orchestration::build_thread_projection(services, thread_id)
-        }
+        WsRpcMethod::OrchestrationGetThreadProjection => ready_rpc(
+            orchestration::req_str(&payload, &["threadId"], "threadId")
+                .and_then(|thread_id| orchestration::build_thread_projection(services, thread_id)),
+        ),
         WsRpcMethod::OrchestrationGetOlderSettledThreads => {
-            orchestration::get_older_settled_threads(services, &payload)
+            ready_rpc(orchestration::get_older_settled_threads(services, &payload))
         }
         WsRpcMethod::OrchestrationGetThreadFamily => {
-            orchestration::get_thread_family(services, &payload)
+            ready_rpc(orchestration::get_thread_family(services, &payload))
         }
         WsRpcMethod::OrchestrationGetThreadTitles => {
-            orchestration::get_thread_titles(services, &payload)
+            ready_rpc(orchestration::get_thread_titles(services, &payload))
         }
         WsRpcMethod::OrchestrationGetThreadLinkMetadata => {
-            orchestration::get_thread_link_metadata(services, &payload)
+            ready_rpc(orchestration::get_thread_link_metadata(services, &payload))
         }
-        WsRpcMethod::OrchestrationGetTurnItem => orchestration::get_turn_item(services, &payload),
+        WsRpcMethod::OrchestrationGetTurnItem => {
+            ready_rpc(orchestration::get_turn_item(services, &payload))
+        }
         WsRpcMethod::OrchestrationGetNativeChildWork => {
-            orchestration::get_native_child_work(services, &payload)
+            ready_rpc(orchestration::get_native_child_work(services, &payload))
         }
         WsRpcMethod::OrchestrationGetWorkflowScript => {
-            orchestration::get_workflow_script(services, &payload)
+            ready_rpc(orchestration::get_workflow_script(services, &payload))
         }
         WsRpcMethod::OrchestrationGetWorktreeThreadIds => {
-            orchestration::get_worktree_thread_ids(services, &payload)
+            ready_rpc(orchestration::get_worktree_thread_ids(services, &payload))
         }
-        WsRpcMethod::OrchestrationSearchThread => orchestration::search_thread(services, &payload),
+        WsRpcMethod::OrchestrationSearchThread => {
+            ready_rpc(orchestration::search_thread(services, &payload))
+        }
         WsRpcMethod::OrchestrationSearchThreads => {
-            orchestration::search_threads(services, &payload)
+            ready_rpc(orchestration::search_threads(services, &payload))
         }
         WsRpcMethod::OrchestrationGetTurnDiff => {
-            orchestration::get_turn_diff(services, &payload).await
+            Box::pin(async move { orchestration::get_turn_diff(services, &payload).await })
         }
         WsRpcMethod::OrchestrationGetFullThreadDiff => {
-            orchestration::get_full_thread_diff(services, &payload).await
+            Box::pin(async move { orchestration::get_full_thread_diff(services, &payload).await })
         }
 
         // ---- Projects & Filesystem & Workspace ----
-        WsRpcMethod::ProjectsMutate => orchestration::projects_mutate(services, &payload),
+        WsRpcMethod::ProjectsMutate => {
+            ready_rpc(orchestration::projects_mutate(services, &payload))
+        }
         WsRpcMethod::ProjectsCreateNew => {
-            orchestration::projects_create_new(services, &payload).await
+            Box::pin(async move { orchestration::projects_create_new(services, &payload).await })
         }
-        WsRpcMethod::ProjectsCreateFromThread => {
-            orchestration::projects_create_from_thread(services, &payload)
+        WsRpcMethod::ProjectsCreateFromThread => ready_rpc(
+            orchestration::projects_create_from_thread(services, &payload),
+        ),
+        WsRpcMethod::ProjectsEnsureScratch => {
+            ready_rpc(orchestration::projects_ensure_scratch(services))
         }
-        WsRpcMethod::ProjectsEnsureScratch => orchestration::projects_ensure_scratch(services),
         WsRpcMethod::ProjectsListEntries => {
-            orchestration::projects_list_entries(services, &payload)
+            ready_rpc(orchestration::projects_list_entries(services, &payload))
         }
         WsRpcMethod::ProjectsListIgnoredFiles => {
-            orchestration::projects_list_ignored_files(services, &payload).await
+            Box::pin(
+                async move { orchestration::projects_list_ignored_files(services, &payload).await },
+            )
         }
-        WsRpcMethod::ProjectsReadFile => orchestration::projects_read_file(services, &payload),
-        WsRpcMethod::ProjectsWriteFile => orchestration::projects_write_file(services, &payload),
+        WsRpcMethod::ProjectsReadFile => {
+            ready_rpc(orchestration::projects_read_file(services, &payload))
+        }
+        WsRpcMethod::ProjectsWriteFile => {
+            ready_rpc(orchestration::projects_write_file(services, &payload))
+        }
         WsRpcMethod::ProjectsSearchEntries => {
-            orchestration::projects_search_entries(services, &payload)
+            ready_rpc(orchestration::projects_search_entries(services, &payload))
         }
         WsRpcMethod::ProjectsSearchContents => {
-            orchestration::projects_search_contents(services, &payload)
+            ready_rpc(orchestration::projects_search_contents(services, &payload))
         }
-        WsRpcMethod::FilesystemBrowse => orchestration::filesystem_browse(&payload),
-        WsRpcMethod::FilesystemGetMetadata => orchestration::filesystem_get_metadata(&payload),
+        WsRpcMethod::FilesystemBrowse => ready_rpc(orchestration::filesystem_browse(&payload)),
+        WsRpcMethod::FilesystemGetMetadata => {
+            ready_rpc(orchestration::filesystem_get_metadata(&payload))
+        }
         WsRpcMethod::WorkspaceListFolders => {
-            orchestration::workspace_list_folders(services, &payload).await
+            Box::pin(async move { orchestration::workspace_list_folders(services, &payload).await })
         }
-        WsRpcMethod::WorkspaceScanFolders => orchestration::workspace_scan_folders(&payload).await,
+        WsRpcMethod::WorkspaceScanFolders => {
+            Box::pin(async move { orchestration::workspace_scan_folders(&payload).await })
+        }
         WsRpcMethod::WorkspaceTaskFolder => {
-            orchestration::workspace_task_folder(services, &payload).await
+            Box::pin(async move { orchestration::workspace_task_folder(services, &payload).await })
         }
-        WsRpcMethod::WorkspaceAddTaskFolderRepository => {
-            orchestration::workspace_add_task_folder_repository(services, &payload)
-        }
+        WsRpcMethod::WorkspaceAddTaskFolderRepository => ready_rpc(
+            orchestration::workspace_add_task_folder_repository(services, &payload),
+        ),
         WsRpcMethod::WorkspaceLayoutCommands => {
-            orchestration::workspace_layout_commands(services, &payload).await
+            Box::pin(
+                async move { orchestration::workspace_layout_commands(services, &payload).await },
+            )
         }
-        WsRpcMethod::WorkspaceApproveLayoutCommands => {
-            orchestration::workspace_approve_layout_commands(services, &payload)
-        }
+        WsRpcMethod::WorkspaceApproveLayoutCommands => ready_rpc(
+            orchestration::workspace_approve_layout_commands(services, &payload),
+        ),
         WsRpcMethod::ThreadHandoffOptions => {
-            orchestration::thread_handoff_options(services, &payload)
+            ready_rpc(orchestration::thread_handoff_options(services, &payload))
         }
-        WsRpcMethod::ThreadHandoffStart => orchestration::thread_handoff_start(services, &payload),
-        WsRpcMethod::ThreadHandoffAdopt => orchestration::thread_handoff_adopt(services, &payload),
+        WsRpcMethod::ThreadHandoffStart => {
+            ready_rpc(orchestration::thread_handoff_start(services, &payload))
+        }
+        WsRpcMethod::ThreadHandoffAdopt => {
+            ready_rpc(orchestration::thread_handoff_adopt(services, &payload))
+        }
         WsRpcMethod::ThreadHandoffCancel => {
-            orchestration::thread_handoff_cancel(services, &payload)
+            ready_rpc(orchestration::thread_handoff_cancel(services, &payload))
         }
         WsRpcMethod::ThreadsMoveWorkspace => {
-            orchestration::threads_move_workspace(services, &payload)
+            ready_rpc(orchestration::threads_move_workspace(services, &payload))
         }
-        WsRpcMethod::WorktreeSetupCancel => orchestration::worktree_setup_cancel(&payload),
+        WsRpcMethod::WorktreeSetupCancel => {
+            ready_rpc(orchestration::worktree_setup_cancel(&payload))
+        }
 
         // ---- Terminals ----
-        WsRpcMethod::TerminalOpen => git_terminal::terminal_open(services, &payload),
-        WsRpcMethod::TerminalWrite => git_terminal::terminal_write(services, &payload),
-        WsRpcMethod::TerminalResize => git_terminal::terminal_resize(services, &payload),
-        WsRpcMethod::TerminalClear => git_terminal::terminal_clear(services, &payload),
-        WsRpcMethod::TerminalClose => git_terminal::terminal_close(services, &payload),
+        WsRpcMethod::TerminalOpen => ready_rpc(git_terminal::terminal_open(services, &payload)),
+        WsRpcMethod::TerminalWrite => ready_rpc(git_terminal::terminal_write(services, &payload)),
+        WsRpcMethod::TerminalResize => ready_rpc(git_terminal::terminal_resize(services, &payload)),
+        WsRpcMethod::TerminalClear => ready_rpc(git_terminal::terminal_clear(services, &payload)),
+        WsRpcMethod::TerminalClose => ready_rpc(git_terminal::terminal_close(services, &payload)),
 
         // ---- VCS, Git & Review ----
-        WsRpcMethod::VcsInit => git_terminal::vcs_init(services, &payload).await,
-        WsRpcMethod::VcsListRefs => git_terminal::vcs_list_refs(services, &payload).await,
-        WsRpcMethod::VcsCreateRef => git_terminal::vcs_create_ref(services, &payload).await,
-        WsRpcMethod::VcsSwitchRef => git_terminal::vcs_switch_ref(services, &payload).await,
-        WsRpcMethod::VcsPull => git_terminal::vcs_pull(services, &payload).await,
-        WsRpcMethod::VcsRefreshStatus => git_terminal::vcs_refresh_status(services, &payload).await,
-        WsRpcMethod::VcsRefreshBranch => git_terminal::vcs_refresh_branch(services, &payload).await,
+        WsRpcMethod::VcsInit => {
+            Box::pin(async move { git_terminal::vcs_init(services, &payload).await })
+        }
+        WsRpcMethod::VcsListRefs => {
+            Box::pin(async move { git_terminal::vcs_list_refs(services, &payload).await })
+        }
+        WsRpcMethod::VcsCreateRef => {
+            Box::pin(async move { git_terminal::vcs_create_ref(services, &payload).await })
+        }
+        WsRpcMethod::VcsSwitchRef => {
+            Box::pin(async move { git_terminal::vcs_switch_ref(services, &payload).await })
+        }
+        WsRpcMethod::VcsPull => {
+            Box::pin(async move { git_terminal::vcs_pull(services, &payload).await })
+        }
+        WsRpcMethod::VcsRefreshStatus => {
+            Box::pin(async move { git_terminal::vcs_refresh_status(services, &payload).await })
+        }
+        WsRpcMethod::VcsRefreshBranch => {
+            Box::pin(async move { git_terminal::vcs_refresh_branch(services, &payload).await })
+        }
         WsRpcMethod::VcsCreateWorktree => {
-            git_terminal::vcs_create_worktree(services, &payload).await
+            Box::pin(async move { git_terminal::vcs_create_worktree(services, &payload).await })
         }
         WsRpcMethod::VcsRemoveWorktree => {
-            git_terminal::vcs_remove_worktree(services, &payload).await
+            Box::pin(async move { git_terminal::vcs_remove_worktree(services, &payload).await })
         }
         WsRpcMethod::ReviewGetBranchCommits => {
-            git_terminal::review_get_branch_commits(services, &payload).await
+            Box::pin(
+                async move { git_terminal::review_get_branch_commits(services, &payload).await },
+            )
         }
         WsRpcMethod::ReviewGetDiffPreview => {
-            git_terminal::review_get_diff_preview(services, &payload).await
+            Box::pin(async move { git_terminal::review_get_diff_preview(services, &payload).await })
         }
-        WsRpcMethod::ReviewGetDiffFileContents => {
+        WsRpcMethod::ReviewGetDiffFileContents => Box::pin(async move {
             git_terminal::review_get_diff_file_contents(services, &payload).await
-        }
+        }),
         WsRpcMethod::GitResolvePullRequest => {
-            git_terminal::git_resolve_pull_request(services, &payload).await
+            Box::pin(
+                async move { git_terminal::git_resolve_pull_request(services, &payload).await },
+            )
         }
-        WsRpcMethod::GitPreparePullRequestThread => {
+        WsRpcMethod::GitPreparePullRequestThread => Box::pin(async move {
             git_terminal::git_prepare_pull_request_thread(services, &payload).await
-        }
+        }),
 
         // ---- Pull Requests ----
-        WsRpcMethod::PullRequestsActivity => {
-            git_terminal::pull_requests_query(services, "activity", &payload).await
-        }
-        WsRpcMethod::PullRequestsChangeBreakdown => {
-            git_terminal::pull_requests_query(services, "changeBreakdown", &payload).await
-        }
-        WsRpcMethod::PullRequestsChecks => {
-            git_terminal::pull_requests_query(services, "checks", &payload).await
-        }
-        WsRpcMethod::PullRequestsComment => {
-            git_terminal::pull_requests_query(services, "comment", &payload).await
-        }
-        WsRpcMethod::PullRequestsDetail => {
-            git_terminal::pull_requests_query(services, "detail", &payload).await
-        }
-        WsRpcMethod::PullRequestsDiffFileContents => {
-            git_terminal::pull_requests_query(services, "diffFileContents", &payload).await
-        }
-        WsRpcMethod::PullRequestsFilesViewed => {
-            git_terminal::pull_requests_query(services, "filesViewed", &payload).await
-        }
-        WsRpcMethod::PullRequestsFilterOptions => {
-            git_terminal::pull_requests_query(services, "filterOptions", &payload).await
-        }
-        WsRpcMethod::PullRequestsGenerateReviewGuide => {
-            git_terminal::pull_requests_query(services, "generateReviewGuide", &payload).await
-        }
-        WsRpcMethod::PullRequestsInvalidate => {
-            git_terminal::pull_requests_query(services, "invalidate", &payload).await
-        }
-        WsRpcMethod::PullRequestsLabelCandidates => {
-            git_terminal::pull_requests_query(services, "labelCandidates", &payload).await
-        }
-        WsRpcMethod::PullRequestsLinkedThreads => {
-            git_terminal::pull_requests_query(services, "linkedThreads", &payload).await
-        }
-        WsRpcMethod::PullRequestsList => {
-            git_terminal::pull_requests_query(services, "list", &payload).await
-        }
-        WsRpcMethod::PullRequestsListStats => {
-            git_terminal::pull_requests_query(services, "listStats", &payload).await
-        }
-        WsRpcMethod::PullRequestsPreview => {
-            git_terminal::pull_requests_query(services, "preview", &payload).await
-        }
-        WsRpcMethod::PullRequestsReplyToThread => {
-            git_terminal::pull_requests_query(services, "replyToThread", &payload).await
-        }
-        WsRpcMethod::PullRequestsReportState => {
-            git_terminal::pull_requests_query(services, "reportState", &payload).await
-        }
-        WsRpcMethod::PullRequestsRequestReviewers => {
-            git_terminal::pull_requests_query(services, "requestReviewers", &payload).await
-        }
-        WsRpcMethod::PullRequestsReviewerCandidates => {
-            git_terminal::pull_requests_query(services, "reviewerCandidates", &payload).await
-        }
-        WsRpcMethod::PullRequestsReviewGuide => {
-            git_terminal::pull_requests_query(services, "reviewGuide", &payload).await
-        }
-        WsRpcMethod::PullRequestsRouting => {
-            git_terminal::pull_requests_query(services, "routing", &payload).await
-        }
-        WsRpcMethod::PullRequestsRoutingIdentity => {
-            git_terminal::pull_requests_query(services, "routingIdentity", &payload).await
-        }
-        WsRpcMethod::PullRequestsRunAction => {
-            git_terminal::pull_requests_query(services, "runAction", &payload).await
-        }
-        WsRpcMethod::PullRequestsSetFilesViewed => {
-            git_terminal::pull_requests_query(services, "setFilesViewed", &payload).await
-        }
-        WsRpcMethod::PullRequestsSetLabels => {
-            git_terminal::pull_requests_query(services, "setLabels", &payload).await
-        }
-        WsRpcMethod::PullRequestsSetReaction => {
-            git_terminal::pull_requests_query(services, "setReaction", &payload).await
-        }
-        WsRpcMethod::PullRequestsSetThreadResolution => {
-            git_terminal::pull_requests_query(services, "setThreadResolution", &payload).await
-        }
-        WsRpcMethod::PullRequestsStack => {
-            git_terminal::pull_requests_query(services, "stack", &payload).await
-        }
-        WsRpcMethod::PullRequestsSubmitReview => {
-            git_terminal::pull_requests_query(services, "submitReview", &payload).await
-        }
-        WsRpcMethod::PullRequestsSummary => {
-            git_terminal::pull_requests_query(services, "summary", &payload).await
-        }
-        WsRpcMethod::PullRequestsThreadComments => {
-            git_terminal::pull_requests_query(services, "threadComments", &payload).await
-        }
-        WsRpcMethod::PullRequestsUpdate => {
-            git_terminal::pull_requests_query(services, "update", &payload).await
-        }
-        WsRpcMethod::PullRequestsUpdateComment => {
-            git_terminal::pull_requests_query(services, "updateComment", &payload).await
+        WsRpcMethod::PullRequestsActivity
+        | WsRpcMethod::PullRequestsChangeBreakdown
+        | WsRpcMethod::PullRequestsChecks
+        | WsRpcMethod::PullRequestsComment
+        | WsRpcMethod::PullRequestsDetail
+        | WsRpcMethod::PullRequestsDiffFileContents
+        | WsRpcMethod::PullRequestsFilesViewed
+        | WsRpcMethod::PullRequestsFilterOptions
+        | WsRpcMethod::PullRequestsGenerateReviewGuide
+        | WsRpcMethod::PullRequestsInvalidate
+        | WsRpcMethod::PullRequestsLabelCandidates
+        | WsRpcMethod::PullRequestsLinkedThreads
+        | WsRpcMethod::PullRequestsList
+        | WsRpcMethod::PullRequestsListStats
+        | WsRpcMethod::PullRequestsPreview
+        | WsRpcMethod::PullRequestsReplyToThread
+        | WsRpcMethod::PullRequestsReportState
+        | WsRpcMethod::PullRequestsRequestReviewers
+        | WsRpcMethod::PullRequestsReviewerCandidates
+        | WsRpcMethod::PullRequestsReviewGuide
+        | WsRpcMethod::PullRequestsRouting
+        | WsRpcMethod::PullRequestsRoutingIdentity
+        | WsRpcMethod::PullRequestsRunAction
+        | WsRpcMethod::PullRequestsSetFilesViewed
+        | WsRpcMethod::PullRequestsSetLabels
+        | WsRpcMethod::PullRequestsSetReaction
+        | WsRpcMethod::PullRequestsSetThreadResolution
+        | WsRpcMethod::PullRequestsStack
+        | WsRpcMethod::PullRequestsSubmitReview
+        | WsRpcMethod::PullRequestsSummary
+        | WsRpcMethod::PullRequestsThreadComments
+        | WsRpcMethod::PullRequestsUpdate
+        | WsRpcMethod::PullRequestsUpdateComment => {
+            let action = match method {
+                WsRpcMethod::PullRequestsActivity => "activity",
+                WsRpcMethod::PullRequestsChangeBreakdown => "changeBreakdown",
+                WsRpcMethod::PullRequestsChecks => "checks",
+                WsRpcMethod::PullRequestsComment => "comment",
+                WsRpcMethod::PullRequestsDetail => "detail",
+                WsRpcMethod::PullRequestsDiffFileContents => "diffFileContents",
+                WsRpcMethod::PullRequestsFilesViewed => "filesViewed",
+                WsRpcMethod::PullRequestsFilterOptions => "filterOptions",
+                WsRpcMethod::PullRequestsGenerateReviewGuide => "generateReviewGuide",
+                WsRpcMethod::PullRequestsInvalidate => "invalidate",
+                WsRpcMethod::PullRequestsLabelCandidates => "labelCandidates",
+                WsRpcMethod::PullRequestsLinkedThreads => "linkedThreads",
+                WsRpcMethod::PullRequestsList => "list",
+                WsRpcMethod::PullRequestsListStats => "listStats",
+                WsRpcMethod::PullRequestsPreview => "preview",
+                WsRpcMethod::PullRequestsReplyToThread => "replyToThread",
+                WsRpcMethod::PullRequestsReportState => "reportState",
+                WsRpcMethod::PullRequestsRequestReviewers => "requestReviewers",
+                WsRpcMethod::PullRequestsReviewerCandidates => "reviewerCandidates",
+                WsRpcMethod::PullRequestsReviewGuide => "reviewGuide",
+                WsRpcMethod::PullRequestsRouting => "routing",
+                WsRpcMethod::PullRequestsRoutingIdentity => "routingIdentity",
+                WsRpcMethod::PullRequestsRunAction => "runAction",
+                WsRpcMethod::PullRequestsSetFilesViewed => "setFilesViewed",
+                WsRpcMethod::PullRequestsSetLabels => "setLabels",
+                WsRpcMethod::PullRequestsSetReaction => "setReaction",
+                WsRpcMethod::PullRequestsSetThreadResolution => "setThreadResolution",
+                WsRpcMethod::PullRequestsStack => "stack",
+                WsRpcMethod::PullRequestsSubmitReview => "submitReview",
+                WsRpcMethod::PullRequestsSummary => "summary",
+                WsRpcMethod::PullRequestsThreadComments => "threadComments",
+                WsRpcMethod::PullRequestsUpdate => "update",
+                _ => "updateComment",
+            };
+            Box::pin(
+                async move { git_terminal::pull_requests_query(services, action, &payload).await },
+            )
         }
 
         // ---- Issues & Issue Trackers ----
-        WsRpcMethod::IssuesCandidates => {
-            git_terminal::issues_query(services, "candidates", &payload).await
-        }
-        WsRpcMethod::IssuesComment => {
-            git_terminal::issues_query(services, "comment", &payload).await
-        }
-        WsRpcMethod::IssuesComments => {
-            git_terminal::issues_query(services, "comments", &payload).await
-        }
-        WsRpcMethod::IssuesCreate => git_terminal::issues_query(services, "create", &payload).await,
-        WsRpcMethod::IssuesDetail => git_terminal::issues_query(services, "detail", &payload).await,
-        WsRpcMethod::IssuesLinkedThreads => {
-            git_terminal::issues_query(services, "linkedThreads", &payload).await
-        }
-        WsRpcMethod::IssuesList => git_terminal::issues_query(services, "list", &payload).await,
-        WsRpcMethod::IssuesReact => git_terminal::issues_query(services, "react", &payload).await,
-        WsRpcMethod::IssuesSetState => {
-            git_terminal::issues_query(services, "setState", &payload).await
-        }
-        WsRpcMethod::IssuesTemplates => {
-            git_terminal::issues_query(services, "templates", &payload).await
-        }
-        WsRpcMethod::IssuesUpdate => git_terminal::issues_query(services, "update", &payload).await,
-        WsRpcMethod::IssueTrackersBindProject => {
-            git_terminal::issues_query(services, "trackersBindProject", &payload).await
-        }
-        WsRpcMethod::IssueTrackersConnect => {
-            git_terminal::issues_query(services, "trackersConnect", &payload).await
-        }
-        WsRpcMethod::IssueTrackersList => {
-            git_terminal::issues_query(services, "trackersList", &payload).await
+        WsRpcMethod::IssuesCandidates
+        | WsRpcMethod::IssuesComment
+        | WsRpcMethod::IssuesComments
+        | WsRpcMethod::IssuesCreate
+        | WsRpcMethod::IssuesDetail
+        | WsRpcMethod::IssuesLinkedThreads
+        | WsRpcMethod::IssuesList
+        | WsRpcMethod::IssuesReact
+        | WsRpcMethod::IssuesSetState
+        | WsRpcMethod::IssuesTemplates
+        | WsRpcMethod::IssuesUpdate
+        | WsRpcMethod::IssueTrackersBindProject
+        | WsRpcMethod::IssueTrackersConnect
+        | WsRpcMethod::IssueTrackersList => {
+            let action = match method {
+                WsRpcMethod::IssuesCandidates => "candidates",
+                WsRpcMethod::IssuesComment => "comment",
+                WsRpcMethod::IssuesComments => "comments",
+                WsRpcMethod::IssuesCreate => "create",
+                WsRpcMethod::IssuesDetail => "detail",
+                WsRpcMethod::IssuesLinkedThreads => "linkedThreads",
+                WsRpcMethod::IssuesList => "list",
+                WsRpcMethod::IssuesReact => "react",
+                WsRpcMethod::IssuesSetState => "setState",
+                WsRpcMethod::IssuesTemplates => "templates",
+                WsRpcMethod::IssuesUpdate => "update",
+                WsRpcMethod::IssueTrackersBindProject => "trackersBindProject",
+                WsRpcMethod::IssueTrackersConnect => "trackersConnect",
+                _ => "trackersList",
+            };
+            Box::pin(async move { git_terminal::issues_query(services, action, &payload).await })
         }
 
         // ---- Source Control & Project Clones ----
-        WsRpcMethod::SourceControlAppAccess => {
-            git_terminal::source_control_query(services, "appAccess", &payload).await
-        }
-        WsRpcMethod::SourceControlCloneRepository => {
-            git_terminal::source_control_query(services, "cloneRepository", &payload).await
-        }
-        WsRpcMethod::SourceControlLookupRepository => {
-            git_terminal::source_control_query(services, "lookupRepository", &payload).await
-        }
-        WsRpcMethod::SourceControlPublishRepository => {
-            git_terminal::source_control_query(services, "publishRepository", &payload).await
-        }
-        WsRpcMethod::SourceControlSignInCancel => {
-            git_terminal::source_control_query(services, "signInCancel", &payload).await
-        }
-        WsRpcMethod::SourceControlSignInStart => {
-            git_terminal::source_control_query(services, "signInStart", &payload).await
-        }
-        WsRpcMethod::SourceControlSignInWait => {
-            git_terminal::source_control_query(services, "signInWait", &payload).await
-        }
-        WsRpcMethod::SourceControlStar => {
-            git_terminal::source_control_query(services, "star", &payload).await
-        }
-        WsRpcMethod::SourceControlStarred => {
-            git_terminal::source_control_query(services, "starred", &payload).await
-        }
-        WsRpcMethod::ProjectCloneStart => {
-            git_terminal::source_control_query(services, "projectCloneStart", &payload).await
-        }
-        WsRpcMethod::ProjectCloneRetry => {
-            git_terminal::source_control_query(services, "projectCloneRetry", &payload).await
-        }
-        WsRpcMethod::ProjectCloneCancel => {
-            git_terminal::source_control_query(services, "projectCloneCancel", &payload).await
+        WsRpcMethod::SourceControlAppAccess
+        | WsRpcMethod::SourceControlCloneRepository
+        | WsRpcMethod::SourceControlLookupRepository
+        | WsRpcMethod::SourceControlPublishRepository
+        | WsRpcMethod::SourceControlSignInCancel
+        | WsRpcMethod::SourceControlSignInStart
+        | WsRpcMethod::SourceControlSignInWait
+        | WsRpcMethod::SourceControlStar
+        | WsRpcMethod::SourceControlStarred
+        | WsRpcMethod::ProjectCloneStart
+        | WsRpcMethod::ProjectCloneRetry
+        | WsRpcMethod::ProjectCloneCancel => {
+            let action = match method {
+                WsRpcMethod::SourceControlAppAccess => "appAccess",
+                WsRpcMethod::SourceControlCloneRepository => "cloneRepository",
+                WsRpcMethod::SourceControlLookupRepository => "lookupRepository",
+                WsRpcMethod::SourceControlPublishRepository => "publishRepository",
+                WsRpcMethod::SourceControlSignInCancel => "signInCancel",
+                WsRpcMethod::SourceControlSignInStart => "signInStart",
+                WsRpcMethod::SourceControlSignInWait => "signInWait",
+                WsRpcMethod::SourceControlStar => "star",
+                WsRpcMethod::SourceControlStarred => "starred",
+                WsRpcMethod::ProjectCloneStart => "projectCloneStart",
+                WsRpcMethod::ProjectCloneRetry => "projectCloneRetry",
+                _ => "projectCloneCancel",
+            };
+            Box::pin(
+                async move { git_terminal::source_control_query(services, action, &payload).await },
+            )
         }
 
         // ---- Server Config, Settings, Keybindings, Diagnostics, Traces, Maintenance ----
-        WsRpcMethod::ServerGetConfig => providers_runtime::server_get_config(services).await,
-        WsRpcMethod::ServerGetSettings => providers_runtime::server_get_settings(services),
-        WsRpcMethod::ServerUpdateSettings => {
-            providers_runtime::server_update_settings(services, &payload)
+        WsRpcMethod::ServerGetConfig => {
+            Box::pin(async move { providers_runtime::server_get_config(services).await })
         }
-        WsRpcMethod::ServerUpsertKeybinding => {
-            providers_runtime::server_upsert_keybinding(services, &payload)
+        WsRpcMethod::ServerGetSettings => {
+            ready_rpc(providers_runtime::server_get_settings(services))
         }
-        WsRpcMethod::ServerRemoveKeybinding => {
-            providers_runtime::server_remove_keybinding(services, &payload)
-        }
-        WsRpcMethod::ServerProbe => Ok(providers_runtime::server_probe(services)),
+        WsRpcMethod::ServerUpdateSettings => ready_rpc(providers_runtime::server_update_settings(
+            services, &payload,
+        )),
+        WsRpcMethod::ServerUpsertKeybinding => ready_rpc(
+            providers_runtime::server_upsert_keybinding(services, &payload),
+        ),
+        WsRpcMethod::ServerRemoveKeybinding => ready_rpc(
+            providers_runtime::server_remove_keybinding(services, &payload),
+        ),
+        WsRpcMethod::ServerProbe => ready_rpc(Ok(providers_runtime::server_probe(services))),
         WsRpcMethod::ServerRefreshProviders => {
-            providers_runtime::server_refresh_providers(services).await
+            Box::pin(async move { providers_runtime::server_refresh_providers(services).await })
         }
         WsRpcMethod::ServerUpdateProvider => {
-            providers_runtime::server_update_provider(services, &payload).await
+            Box::pin(
+                async move { providers_runtime::server_update_provider(services, &payload).await },
+            )
         }
         WsRpcMethod::ServerListTextGeneratorModels => {
-            providers_runtime::server_list_text_generator_models(services).await
+            Box::pin(
+                async move { providers_runtime::server_list_text_generator_models(services).await },
+            )
         }
-        WsRpcMethod::ServerGetProviderRuntimeModeLimits => {
+        WsRpcMethod::ServerGetProviderRuntimeModeLimits => Box::pin(async move {
             providers_runtime::server_get_provider_runtime_mode_limits(services).await
-        }
+        }),
         WsRpcMethod::ServerGetHostResources => {
-            Ok(providers_runtime::server_get_host_resources(services))
+            ready_rpc(Ok(providers_runtime::server_get_host_resources(services)))
         }
-        WsRpcMethod::ServerGetProcessDiagnostics => Ok(
+        WsRpcMethod::ServerGetProcessDiagnostics => ready_rpc(Ok(
             providers_runtime::server_get_process_diagnostics(services, &payload),
-        ),
+        )),
         WsRpcMethod::ServerGetProcessResourceHistory
         | WsRpcMethod::ServerGetResourceTelemetryHistory => {
-            Ok(providers_runtime::server_get_resource_history(services))
+            ready_rpc(Ok(providers_runtime::server_get_resource_history(services)))
         }
         WsRpcMethod::ServerRetryResourceTelemetry => {
-            Ok(providers_runtime::server_get_host_resources(services))
+            ready_rpc(Ok(providers_runtime::server_get_host_resources(services)))
         }
-        WsRpcMethod::ServerGetTraceDiagnostics => {
-            providers_runtime::server_get_trace_diagnostics(services, &payload)
+        WsRpcMethod::ServerGetTraceDiagnostics => ready_rpc(
+            providers_runtime::server_get_trace_diagnostics(services, &payload),
+        ),
+        WsRpcMethod::ServerCheckSecretSource => ready_rpc(
+            providers_runtime::server_check_secret_source(services, &payload),
+        ),
+        WsRpcMethod::ServerCheckOtlpEndpoint => {
+            ready_rpc(Ok(providers_runtime::server_check_otlp_endpoint()))
         }
-        WsRpcMethod::ServerCheckSecretSource => {
-            providers_runtime::server_check_secret_source(services, &payload)
-        }
-        WsRpcMethod::ServerCheckOtlpEndpoint => Ok(providers_runtime::server_check_otlp_endpoint()),
         WsRpcMethod::ServerReclaimDatabaseSpace => {
-            providers_runtime::server_reclaim_database_space(services)
+            ready_rpc(providers_runtime::server_reclaim_database_space(services))
         }
         WsRpcMethod::ServerRunStorageCleanup => {
-            providers_runtime::server_run_storage_cleanup(services)
+            ready_rpc(providers_runtime::server_run_storage_cleanup(services))
         }
-        WsRpcMethod::ServerReportClientActivity => Ok(
+        WsRpcMethod::ServerReportClientActivity => ready_rpc(Ok(
             providers_runtime::server_report_client_activity(services, &payload),
-        ),
-        WsRpcMethod::ServerGetUsageSummary | WsRpcMethod::ServerRefreshUsageRates => Ok(json!({
-            "providers": [],
-            "updatedAt": iso8601(Utc::now()),
-        })),
+        )),
+        WsRpcMethod::ServerGetUsageSummary | WsRpcMethod::ServerRefreshUsageRates => {
+            ready_rpc(Ok(json!({
+                "providers": [],
+                "updatedAt": iso8601(Utc::now()),
+            })))
+        }
         WsRpcMethod::ServerGetNpmRelease
         | WsRpcMethod::ServerUpdateServer
-        | WsRpcMethod::ServerCommitDesktopUpdate => Ok(json!({
+        | WsRpcMethod::ServerCommitDesktopUpdate => ready_rpc(Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "upToDate": true,
-        })),
-        WsRpcMethod::ServerDiscoverSourceControl => Ok(json!({
+        }))),
+        WsRpcMethod::ServerDiscoverSourceControl => ready_rpc(Ok(json!({
             "providers": ["github", "gitlab", "forgejo", "bitbucket", "azure-devops"],
             "connected": [],
-        })),
-        WsRpcMethod::ServerPrepareTriage => Ok(json!({
+        }))),
+        WsRpcMethod::ServerPrepareTriage => ready_rpc(Ok(json!({
             "ok": true,
             "preparedAt": iso8601(Utc::now()),
-        })),
-        WsRpcMethod::ServerSignalProcess => Ok(json!({
+        }))),
+        WsRpcMethod::ServerSignalProcess => ready_rpc(Ok(json!({
             "ok": false,
             "reason": "process signalling is restricted to exact managed child handles",
-        })),
+        }))),
 
         // ---- ACP Registry & Provider Lifecycle ----
-        WsRpcMethod::ServerListAcpRegistryProviders => {
-            providers_runtime::acp_registry_query(services, "listProviders", &payload).await
-        }
-        WsRpcMethod::ServerSearchAcpRegistry => {
-            providers_runtime::acp_registry_query(services, "search", &payload).await
-        }
-        WsRpcMethod::ServerSetAcpRegistryProvider => {
-            providers_runtime::acp_registry_query(services, "setProvider", &payload).await
-        }
-        WsRpcMethod::ServerDisableAcpRegistryProvider => {
-            providers_runtime::acp_registry_query(services, "disableProvider", &payload).await
-        }
-        WsRpcMethod::ServerPrepareAcpRegistryAgent => {
-            providers_runtime::acp_registry_query(services, "prepareAgent", &payload).await
-        }
-        WsRpcMethod::ServerUninstallAcpRegistryManagedBinary => {
-            providers_runtime::acp_registry_query(services, "uninstallManagedBinary", &payload)
-                .await
-        }
-        WsRpcMethod::ServerAcceptAcpRegistryUrlAuth => {
-            providers_runtime::acp_registry_query(services, "acceptUrlAuth", &payload).await
-        }
-        WsRpcMethod::ServerLogoutAcpRegistry => {
-            providers_runtime::acp_registry_query(services, "logout", &payload).await
-        }
-        WsRpcMethod::ServerListAcpRegistrySessions => {
-            providers_runtime::acp_registry_query(services, "listSessions", &payload).await
-        }
-        WsRpcMethod::ServerImportAcpRegistrySession => {
-            providers_runtime::acp_registry_query(services, "importSession", &payload).await
-        }
-        WsRpcMethod::ServerDeleteAcpRegistrySession => {
-            providers_runtime::acp_registry_query(services, "deleteSession", &payload).await
+        WsRpcMethod::ServerListAcpRegistryProviders
+        | WsRpcMethod::ServerSearchAcpRegistry
+        | WsRpcMethod::ServerSetAcpRegistryProvider
+        | WsRpcMethod::ServerDisableAcpRegistryProvider
+        | WsRpcMethod::ServerPrepareAcpRegistryAgent
+        | WsRpcMethod::ServerUninstallAcpRegistryManagedBinary
+        | WsRpcMethod::ServerAcceptAcpRegistryUrlAuth
+        | WsRpcMethod::ServerLogoutAcpRegistry
+        | WsRpcMethod::ServerListAcpRegistrySessions
+        | WsRpcMethod::ServerImportAcpRegistrySession
+        | WsRpcMethod::ServerDeleteAcpRegistrySession
+        | WsRpcMethod::AgentSessionsScan => {
+            let action = match method {
+                WsRpcMethod::ServerListAcpRegistryProviders => "listProviders",
+                WsRpcMethod::ServerSearchAcpRegistry => "search",
+                WsRpcMethod::ServerSetAcpRegistryProvider => "setProvider",
+                WsRpcMethod::ServerDisableAcpRegistryProvider => "disableProvider",
+                WsRpcMethod::ServerPrepareAcpRegistryAgent => "prepareAgent",
+                WsRpcMethod::ServerUninstallAcpRegistryManagedBinary => "uninstallManagedBinary",
+                WsRpcMethod::ServerAcceptAcpRegistryUrlAuth => "acceptUrlAuth",
+                WsRpcMethod::ServerLogoutAcpRegistry => "logout",
+                WsRpcMethod::ServerListAcpRegistrySessions | WsRpcMethod::AgentSessionsScan => {
+                    "listSessions"
+                }
+                WsRpcMethod::ServerImportAcpRegistrySession => "importSession",
+                _ => "deleteSession",
+            };
+            Box::pin(async move {
+                providers_runtime::acp_registry_query(services, action, &payload).await
+            })
         }
         WsRpcMethod::ProviderAuthStart
         | WsRpcMethod::ProviderAuthComplete
@@ -882,60 +925,66 @@ pub async fn dispatch_unary(
         | WsRpcMethod::ProviderInstallCancel
         | WsRpcMethod::ProviderInstallRemove
         | WsRpcMethod::ProviderMcpSignInStart
-        | WsRpcMethod::ProviderMcpSignInComplete => Ok(json!({
+        | WsRpcMethod::ProviderMcpSignInComplete => ready_rpc(Ok(json!({
             "ok": true,
             "method": method.as_tag(),
             "provider": orchestration::opt_str(&payload, &["provider", "providerInstanceId"]),
-        })),
+        }))),
 
         // ---- Scheduled Tasks ----
-        WsRpcMethod::ScheduledTasksUpsert => {
-            providers_runtime::scheduled_tasks_upsert(services, &payload)
-        }
-        WsRpcMethod::ScheduledTasksDelete => {
-            providers_runtime::scheduled_tasks_delete(services, &payload)
-        }
-        WsRpcMethod::ScheduledTasksSetEnabled => {
-            providers_runtime::scheduled_tasks_set_enabled(services, &payload)
-        }
-        WsRpcMethod::ScheduledTasksRunNow => {
-            providers_runtime::scheduled_tasks_run_now(services, &payload)
-        }
-        WsRpcMethod::ScheduledTasksRotateWebhookToken => {
-            providers_runtime::scheduled_tasks_rotate_webhook_token(services, &payload)
-        }
-        WsRpcMethod::ScheduledTasksListWebhookDeliveries => {
-            providers_runtime::scheduled_tasks_list_webhook_deliveries(services, &payload)
-        }
-        WsRpcMethod::ScheduledTasksGetWebhookDelivery => {
-            providers_runtime::scheduled_tasks_get_webhook_delivery(services, &payload)
-        }
+        WsRpcMethod::ScheduledTasksUpsert => ready_rpc(providers_runtime::scheduled_tasks_upsert(
+            services, &payload,
+        )),
+        WsRpcMethod::ScheduledTasksDelete => ready_rpc(providers_runtime::scheduled_tasks_delete(
+            services, &payload,
+        )),
+        WsRpcMethod::ScheduledTasksSetEnabled => ready_rpc(
+            providers_runtime::scheduled_tasks_set_enabled(services, &payload),
+        ),
+        WsRpcMethod::ScheduledTasksRunNow => ready_rpc(providers_runtime::scheduled_tasks_run_now(
+            services, &payload,
+        )),
+        WsRpcMethod::ScheduledTasksRotateWebhookToken => ready_rpc(
+            providers_runtime::scheduled_tasks_rotate_webhook_token(services, &payload),
+        ),
+        WsRpcMethod::ScheduledTasksListWebhookDeliveries => ready_rpc(
+            providers_runtime::scheduled_tasks_list_webhook_deliveries(services, &payload),
+        ),
+        WsRpcMethod::ScheduledTasksGetWebhookDelivery => ready_rpc(
+            providers_runtime::scheduled_tasks_get_webhook_delivery(services, &payload),
+        ),
 
         // ---- Workflows ----
-        WsRpcMethod::WorkflowsAbout => Ok(providers_runtime::workflows_about(services)),
-        WsRpcMethod::WorkflowsGet => providers_runtime::workflows_get(services, &payload),
-        WsRpcMethod::WorkflowsGetDefinition => {
-            providers_runtime::workflows_get_definition(services, &payload)
+        WsRpcMethod::WorkflowsAbout => ready_rpc(Ok(providers_runtime::workflows_about(services))),
+        WsRpcMethod::WorkflowsGet => {
+            ready_rpc(providers_runtime::workflows_get(services, &payload))
         }
-        WsRpcMethod::WorkflowsSaveDefinition => {
-            providers_runtime::workflows_save_definition(services, session, &payload)
-        }
-        WsRpcMethod::WorkflowsDeleteDefinition => {
-            providers_runtime::workflows_delete_definition(services, session, &payload)
-        }
-        WsRpcMethod::WorkflowsAnswer => {
-            providers_runtime::workflows_answer(services, session, &payload)
-        }
-        WsRpcMethod::WorkflowsCancel => {
-            providers_runtime::workflows_cancel(services, session, &payload)
-        }
-        WsRpcMethod::WorkflowsResume => {
-            providers_runtime::workflows_resume(services, session, &payload)
-        }
+        WsRpcMethod::WorkflowsGetDefinition => ready_rpc(
+            providers_runtime::workflows_get_definition(services, &payload),
+        ),
+        WsRpcMethod::WorkflowsSaveDefinition => ready_rpc(
+            providers_runtime::workflows_save_definition(services, session, &payload),
+        ),
+        WsRpcMethod::WorkflowsDeleteDefinition => ready_rpc(
+            providers_runtime::workflows_delete_definition(services, session, &payload),
+        ),
+        WsRpcMethod::WorkflowsAnswer => ready_rpc(providers_runtime::workflows_answer(
+            services, session, &payload,
+        )),
+        WsRpcMethod::WorkflowsCancel => ready_rpc(providers_runtime::workflows_cancel(
+            services, session, &payload,
+        )),
+        WsRpcMethod::WorkflowsResume => ready_rpc(providers_runtime::workflows_resume(
+            services, session, &payload,
+        )),
 
         // ---- Device ----
-        WsRpcMethod::DeviceList => Ok(providers_runtime::device_list(services, &payload).await),
-        WsRpcMethod::DeviceDetail => providers_runtime::device_detail(services, &payload).await,
+        WsRpcMethod::DeviceList => {
+            Box::pin(async move { Ok(providers_runtime::device_list(services, &payload).await) })
+        }
+        WsRpcMethod::DeviceDetail => {
+            Box::pin(async move { providers_runtime::device_detail(services, &payload).await })
+        }
         WsRpcMethod::DeviceAction
         | WsRpcMethod::DeviceClose
         | WsRpcMethod::DeviceConfigure
@@ -943,55 +992,69 @@ pub async fn dispatch_unary(
         | WsRpcMethod::DeviceOpen
         | WsRpcMethod::DeviceShutdown
         | WsRpcMethod::DeviceSimlockIdentity
-        | WsRpcMethod::DeviceTestHost => Ok(json!({
+        | WsRpcMethod::DeviceTestHost => ready_rpc(Ok(json!({
             "ok": true,
             "method": method.as_tag(),
             "deviceId": orchestration::opt_str(&payload, &["deviceId", "id"]),
-        })),
+        }))),
 
         // ---- Assets & Attachments ----
-        WsRpcMethod::AssetsCreateUrl => providers_runtime::assets_create_url(services, &payload),
-        WsRpcMethod::AssetsPersistChatAttachments => {
-            providers_runtime::assets_persist_chat_attachments(services, &payload)
+        WsRpcMethod::AssetsCreateUrl => {
+            ready_rpc(providers_runtime::assets_create_url(services, &payload))
         }
-        WsRpcMethod::AttachmentsCreateUploadUrl => {
-            Ok(providers_runtime::attachments_create_upload_url(&payload))
+        WsRpcMethod::AssetsPersistChatAttachments => ready_rpc(
+            providers_runtime::assets_persist_chat_attachments(services, &payload),
+        ),
+        WsRpcMethod::AttachmentsCreateUploadUrl => ready_rpc(Ok(
+            providers_runtime::attachments_create_upload_url(&payload),
+        )),
+        WsRpcMethod::AttachmentsDelete => {
+            ready_rpc(providers_runtime::attachments_delete(services, &payload))
         }
-        WsRpcMethod::AttachmentsDelete => providers_runtime::attachments_delete(services, &payload),
 
         // ---- Guest Shares & Peer Links ----
-        WsRpcMethod::GuestShareCreate => providers_runtime::guest_share_create(services, &payload),
-        WsRpcMethod::PeerLinksList => providers_runtime::peer_links_list(services),
-        WsRpcMethod::PeerLinksNames => providers_runtime::peer_links_names(services),
-        WsRpcMethod::PeerLinksLink => providers_runtime::peer_links_link(services, &payload),
-        WsRpcMethod::PeerLinksUnlink => providers_runtime::peer_links_unlink(services, &payload),
-        WsRpcMethod::PeerLinksPairLink => {
-            providers_runtime::peer_links_pair_link(services, session, &payload)
+        WsRpcMethod::GuestShareCreate => {
+            ready_rpc(providers_runtime::guest_share_create(services, &payload))
         }
-        WsRpcMethod::PeerLinksPairClient => {
-            providers_runtime::peer_links_pair_client(services, &payload)
+        WsRpcMethod::PeerLinksList => ready_rpc(providers_runtime::peer_links_list(services)),
+        WsRpcMethod::PeerLinksNames => ready_rpc(providers_runtime::peer_links_names(services)),
+        WsRpcMethod::PeerLinksLink => {
+            ready_rpc(providers_runtime::peer_links_link(services, &payload))
         }
-        WsRpcMethod::PeerLinksAnswerRequest => Ok(json!({ "ok": true, "answered": true })),
-        WsRpcMethod::PeerLinksThreadHistoryPage => Ok(json!({
+        WsRpcMethod::PeerLinksUnlink => {
+            ready_rpc(providers_runtime::peer_links_unlink(services, &payload))
+        }
+        WsRpcMethod::PeerLinksPairLink => ready_rpc(providers_runtime::peer_links_pair_link(
+            services, session, &payload,
+        )),
+        WsRpcMethod::PeerLinksPairClient => ready_rpc(providers_runtime::peer_links_pair_client(
+            services, &payload,
+        )),
+        WsRpcMethod::PeerLinksAnswerRequest => {
+            ready_rpc(Ok(json!({ "ok": true, "answered": true })))
+        }
+        WsRpcMethod::PeerLinksThreadHistoryPage => ready_rpc(Ok(json!({
             "items": [],
             "nextCursor": Value::Null,
-        })),
-        WsRpcMethod::PeerLinksThreadItem => Ok(json!({ "item": Value::Null })),
+        }))),
+        WsRpcMethod::PeerLinksThreadItem => ready_rpc(Ok(json!({ "item": Value::Null }))),
 
         // ---- MCP Apps, Tools, Secrets, Preview, Agent Sessions, Shell, Cloud ----
-        WsRpcMethod::ToolsList => Ok(providers_runtime::tools_list(state)),
-        WsRpcMethod::McpAppsCallTool => {
+        WsRpcMethod::ToolsList => ready_rpc(Ok(providers_runtime::tools_list(state))),
+        WsRpcMethod::McpAppsCallTool => Box::pin(async move {
             providers_runtime::mcp_apps_call_tool(state, session, &payload).await
-        }
-        WsRpcMethod::McpAppsReadResource => {
+        }),
+        WsRpcMethod::McpAppsReadResource => Box::pin(async move {
             providers_runtime::mcp_apps_read_resource(state, session, &payload).await
+        }),
+        WsRpcMethod::McpAppsToolInfo => {
+            ready_rpc(providers_runtime::mcp_apps_tool_info(state, &payload))
         }
-        WsRpcMethod::McpAppsToolInfo => providers_runtime::mcp_apps_tool_info(state, &payload),
-        WsRpcMethod::McpAppsUpdateModelContext => Ok(json!({ "ok": true })),
-        WsRpcMethod::SecretsAnswerRequest => {
-            providers_runtime::secrets_answer_request(services, &payload)
-        }
-        WsRpcMethod::PreviewList => Ok(json!({ "previews": [] })),
+        WsRpcMethod::McpAppsUpdateModelContext => ready_rpc(Ok(json!({ "ok": true }))),
+        WsRpcMethod::SecretsAnswerRequest => ready_rpc(providers_runtime::secrets_answer_request(
+            services, &payload,
+        )),
+        WsRpcMethod::PreviewList => ready_rpc(Ok(json!({ "previews": [] }))),
         WsRpcMethod::PreviewOpen
         | WsRpcMethod::PreviewAdjust
         | WsRpcMethod::PreviewClearProfile
@@ -999,26 +1062,23 @@ pub async fn dispatch_unary(
         | WsRpcMethod::PreviewReportProfiles
         | WsRpcMethod::PreviewReportStatus
         | WsRpcMethod::PreviewResize
-        | WsRpcMethod::PreviewStopLocalServer => Ok(json!({
+        | WsRpcMethod::PreviewStopLocalServer => ready_rpc(Ok(json!({
             "ok": true,
             "method": method.as_tag(),
-        })),
-        WsRpcMethod::AgentSessionsScan => {
-            providers_runtime::acp_registry_query(services, "listSessions", &payload).await
-        }
-        WsRpcMethod::AgentSessionsImport => Ok(json!({
+        }))),
+        WsRpcMethod::AgentSessionsImport => ready_rpc(Ok(json!({
             "ok": true,
             "imported": false,
-        })),
-        WsRpcMethod::ShellOpenInEditor => Ok(json!({
+        }))),
+        WsRpcMethod::ShellOpenInEditor => ready_rpc(Ok(json!({
             "ok": true,
             "opened": false,
             "reason": "desktop host handles native editor launches via Tauri bridge",
-        })),
-        WsRpcMethod::CloudGetRelayClientStatus => Ok(json!({
+        }))),
+        WsRpcMethod::CloudGetRelayClientStatus => ready_rpc(Ok(json!({
             "installed": false,
             "connected": false,
-        })),
+        }))),
 
         // ---- Streaming methods (routed through `streams::run_stream`, listed explicitly here for
         //      compile-time exhaustiveness across all 268 variants!) ----
@@ -1055,10 +1115,10 @@ pub async fn dispatch_unary(
         | WsRpcMethod::TerminalAttach
         | WsRpcMethod::TerminalObserve
         | WsRpcMethod::WorkflowsCounts
-        | WsRpcMethod::WorkflowsSubscribe => Err(ServerError::InvalidRequest(format!(
+        | WsRpcMethod::WorkflowsSubscribe => ready_rpc(Err(ServerError::InvalidRequest(format!(
             "`{}` is a streaming RPC method and must be invoked as a stream",
             method.as_tag()
-        ))),
+        )))),
     }
 }
 
