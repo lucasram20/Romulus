@@ -1,0 +1,68 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Romulus",
+  "version": "0.2.0-nightly.0",
+  "identifier": "com.lucasram20.romulus",
+  "build": {
+    "beforeDevCommand": "bun run --cwd ../web-astro dev",
+    "beforeBuildCommand": "bun run --cwd ../web-astro build",
+    "devUrl": "http://127.0.0.1:4321",
+    "frontendDist": "../../web-astro/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Romulus",
+        "width": 1360,
+        "height": 860,
+        "minWidth": 900,
+        "minHeight": 600,
+        "resizable": true,
+        "fullscreen": false,
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' tauri: asset: http://tauri.localhost https://tauri.localhost; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: http://127.0.0.1:* http://localhost:* https: http:; font-src 'self' data: asset:; media-src 'self' blob: data: http://127.0.0.1:* http://localhost:*; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:* https: wss:; frame-src 'self' http://127.0.0.1:* http://localhost:* https:;"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "Privacy-first desktop GUI and control plane for coding agents",
+    "longDescription": "Romulus is a privacy-first, zero-telemetry open-source GUI and control plane for coding agents built with Tauri v2 and pure Rust.",
+    "copyright": "Copyright (c) 2026 T3 Tools Inc. and Romulus Contributors",
+    "license": "MIT",
+    "icon": [
+      "icons/32x32.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "./nsis/hooks.nsh"
+      }
+    },
+    "linux": {
+      "deb": {
+        "preInstallScript": "./linux/deb-before-install.sh"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "13.0"
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["romulus"]
+      }
+    }
+  }
+}

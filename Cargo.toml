@@ -11,6 +11,7 @@ members = [
   "crates/rom-runtime",
   "crates/rom-server",
   "crates/rom-cli",
+  "apps/desktop-tauri/src-tauri",
   "native/resource-monitor",
   "native/hyprland-snap-shot",
   "native/kde-snap-shot",
