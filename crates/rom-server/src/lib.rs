@@ -25,7 +25,6 @@ impl RomServer {
     }
 
     /// Builds the complete Axum [`Router`] for an initialized [`ServerState`].
-    #[must_use]
     pub fn build_router(state: ServerState) -> Router {
         http::build_router(state)
     }
