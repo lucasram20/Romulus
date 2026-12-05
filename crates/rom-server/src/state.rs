@@ -8,16 +8,14 @@ use dashmap::DashMap;
 use parking_lot::Mutex;
 use rom_mcp::{McpCallerContext, McpError, McpHttpState, McpResult, McpScopeResolver, McpServer};
 use rom_orchestrator::{NoopEffectExecutor, OrchestrationEngine};
-use rom_providers::ProviderRegistry;
+use rom_providers::registry::ProviderRegistry;
 use rom_runtime::assets::{AssetSigner, AttachmentStore};
 use rom_runtime::auth::{
     AuthRequest, AuthSigningKey, EnvironmentAuthService, EnvironmentIdentity, GuestShareState,
     GuestShareTokens, McpOAuthService, ReusableDevCredential,
 };
 use rom_runtime::device::DeviceBridge;
-use rom_runtime::keyring::{
-    FileBackedKeyringStore, MemoryKeyringStore, SecretStore, SecretValue, random_bytes,
-};
+use rom_runtime::keyring::{FileBackedKeyringStore, MemoryKeyringStore, SecretStore, SecretValue};
 use rom_runtime::monitor::{ResourceHistory, ResourceMonitor};
 use rom_runtime::peer::{PeerLinkManager, PeerThreadRelay};
 use rom_runtime::scheduler::ScheduledTaskService;
@@ -290,7 +288,11 @@ fn load_or_create_bytes(
         Some(existing) if !existing.is_empty() => Ok(hex::decode(existing.expose())
             .unwrap_or_else(|_| existing.expose().as_bytes().to_vec())),
         _ => {
-            let bytes = random_bytes(byte_length);
+            let mut bytes = Vec::with_capacity(byte_length);
+            while bytes.len() < byte_length {
+                bytes.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+            }
+            bytes.truncate(byte_length);
             store.set(name, &SecretValue::new(hex::encode(&bytes)))?;
             Ok(bytes)
         }
