@@ -1,15 +1,15 @@
-# Installs the Romulus CLI from a GitHub Release archive on Windows. Needs
-# only PowerShell 5.1+; no Node, npm, or compiler.
+# Installs the standalone native Romulus CLI (`rom.exe`) from a GitHub Release archive on Windows.
+# Needs only PowerShell 5.1+; zero Node.js, npm, or compiler.
 #
 #   irm https://raw.githubusercontent.com/lucasram20/Romulus/main/scripts/install.ps1 | iex
 #
 # Environment:
 #   T3CODE_CHANNEL           release train to follow: stable, nightly, or preview
-#                            (default: stable; preview is a maintainers' test train)
-#   T3CODE_VERSION           exact version to install (overrides T3CODE_CHANNEL)
+#                            (default: stable; also honors ROM_CHANNEL)
+#   T3CODE_VERSION           exact version to install (overrides channel; also honors ROM_VERSION)
 #   ROM_HOME                 Romulus data directory (default: ~\.rom; also honors T3CODE_HOME)
-#   T3CODE_INSTALL_BIN_DIR   where rom.cmd is linked (default: ~\.local\bin)
-#   T3CODE_RELEASE_BASE_URL  mirror for releases/download (default: GitHub)
+#   T3CODE_INSTALL_BIN_DIR   where rom.cmd is linked (default: ~\.local\bin; also honors ROM_INSTALL_BIN_DIR)
+#   T3CODE_RELEASE_BASE_URL  mirror for releases/download (default: GitHub; also honors ROM_RELEASE_BASE_URL)
 #
 # The archive is unpacked into $ROM_HOME\runtime\versions\<version>, the
 # same layout `rom service install` uses, so the service reuses this download.
@@ -17,15 +17,42 @@ $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $repo = "lucasram20/Romulus"
-$baseUrl = if ($env:T3CODE_RELEASE_BASE_URL) { $env:T3CODE_RELEASE_BASE_URL.TrimEnd("/") } else { "https://github.com/$repo/releases/download" }
+$baseUrl = if ($env:ROM_RELEASE_BASE_URL) {
+  $env:ROM_RELEASE_BASE_URL.TrimEnd("/")
+} elseif ($env:T3CODE_RELEASE_BASE_URL) {
+  $env:T3CODE_RELEASE_BASE_URL.TrimEnd("/")
+} else {
+  "https://github.com/$repo/releases/download"
+}
 $t3Home = if ($env:ROM_HOME) { $env:ROM_HOME } elseif ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $HOME ".rom" }
-$binDir = if ($env:T3CODE_INSTALL_BIN_DIR) { $env:T3CODE_INSTALL_BIN_DIR } else { Join-Path $HOME ".local\bin" }
+$binDir = if ($env:ROM_INSTALL_BIN_DIR) {
+  $env:ROM_INSTALL_BIN_DIR
+} elseif ($env:T3CODE_INSTALL_BIN_DIR) {
+  $env:T3CODE_INSTALL_BIN_DIR
+} else {
+  Join-Path $HOME ".local\bin"
+}
 # Absolute, so PATH never gets a folder that changes with the working directory.
 $binDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($binDir)
 
 function Fail([string] $message) {
   Write-Error "rom install: $message"
   exit 1
+}
+
+function Resolve-RomBinary([string] $rootDir) {
+  $candidates = @(
+    (Join-Path $rootDir "rom.exe"),
+    (Join-Path $rootDir "bin\rom.exe"),
+    (Join-Path $rootDir "t3.exe"),
+    (Join-Path $rootDir "bin\t3.exe")
+  )
+  foreach ($candidate in $candidates) {
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+      return $candidate
+    }
+  }
+  return $null
 }
 
 $terminal = -not [Console]::IsErrorRedirected -and $env:TERM -ne "dumb"
@@ -144,24 +171,25 @@ $arch = switch ($rawArch) {
   default { Fail "unsupported architecture $rawArch" }
 }
 
-$channel = if ($env:T3CODE_CHANNEL) { $env:T3CODE_CHANNEL } else { "stable" }
-$version = $env:T3CODE_VERSION
+$channel = if ($env:ROM_CHANNEL) { $env:ROM_CHANNEL } elseif ($env:T3CODE_CHANNEL) { $env:T3CODE_CHANNEL } else { "stable" }
+$explicitVersion = if ($env:ROM_VERSION) { $env:ROM_VERSION } else { $env:T3CODE_VERSION }
+$version = $explicitVersion
 if (-not $version) {
   $tagPattern = switch ($channel) {
     "stable" { '^v\d+\.\d+\.\d+$' }
-    "nightly" { '^v\d+\.\d+\.\d+-nightly\.\d+\.\d+$' }
-    "preview" { '^v\d+\.\d+\.\d+-preview\.\d+\.\d+$' }
+    "nightly" { '^v\d+\.\d+\.\d+-nightly\.\d+(?:\.\d+)*$' }
+    "preview" { '^v\d+\.\d+\.\d+-preview\.\d+(?:\.\d+)*$' }
     default { Fail "T3CODE_CHANNEL must be stable, nightly, or preview" }
   }
   if ($channel -eq "stable") {
     # release.yml marks only plain stable releases latest. This is a github.com
     # page, so it is not cut off by a page of newer nightlies or the API quota.
-    $release = Invoke-Retrying { Invoke-RestMethod -Uri "https://github.com/$repo/releases/latest" -Headers @{ "User-Agent" = "t3-install"; "Accept" = "application/json" } }
+    $release = Invoke-Retrying { Invoke-RestMethod -Uri "https://github.com/$repo/releases/latest" -Headers @{ "User-Agent" = "rom-install"; "Accept" = "application/json" } }
     $tag = ($release | Where-Object { $_.tag_name -match $tagPattern }).tag_name
   } else {
     $tag = $null
     for ($page = 1; -not $tag -and $page -le 10; $page++) {
-      $releases = Invoke-Retrying { Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases?per_page=100&page=$page" -Headers @{ "User-Agent" = "t3-install" } }
+      $releases = Invoke-Retrying { Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases?per_page=100&page=$page" -Headers @{ "User-Agent" = "rom-install" } }
       $tag = ($releases | Where-Object { -not $_.draft -and $_.tag_name -match $tagPattern } | Select-Object -First 1).tag_name
       if (-not $releases) { break }
     }
@@ -170,14 +198,17 @@ if (-not $version) {
   $version = $tag.Substring(1)
 }
 if ($version -match '-preview\.') {
-  Write-Warning "t3 $version is a preview build. Preview builds are cut by maintainers from unreleased branches to exercise the release pipeline. They can be broken, receive no fixes, and are never offered as updates. Set T3CODE_CHANNEL=stable (the default) for a supported build."
-  if ($channel -ne "preview" -and -not $env:T3CODE_VERSION) {
+  Write-Warning "Romulus $version is a preview build. Preview builds are cut by maintainers from unreleased branches to exercise the release pipeline. They can be broken, receive no fixes, and are never offered as updates. Set T3CODE_CHANNEL=stable (the default) for a supported build."
+  if ($channel -ne "preview" -and -not $explicitVersion) {
     Fail "refusing a preview build that was not explicitly requested"
   }
 }
 
-$stem = "t3-$version-win32-$arch"
-$archive = "$stem.zip"
+$candidateArchives = @(
+  "rom-$version-win32-$arch.zip",
+  "rom-$version-windows-$arch.zip",
+  "t3-$version-win32-$arch.zip"
+)
 $versionsDir = Join-Path $t3Home "runtime\versions"
 $targetDir = Join-Path $versionsDir $version
 $marker = Join-Path $targetDir ".install-complete"
@@ -193,7 +224,7 @@ if (Test-Path -LiteralPath $shim) {
       $ownedPrefixProbe = [System.IO.Path]::GetFullPath($versionsDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
       if ($detectedTarget.StartsWith($ownedPrefixProbe, [System.StringComparison]::OrdinalIgnoreCase)) {
         $relTarget = $detectedTarget.Substring($ownedPrefixProbe.Length)
-        if ($relTarget -match '^([^\\/]+)\\t3\.exe$') {
+        if ($relTarget -match '^([^\\/]+)\\(?:bin\\)?(?:rom|t3)\.exe$') {
           $previousVersion = $Matches[1]
         }
       }
@@ -203,7 +234,8 @@ if (Test-Path -LiteralPath $shim) {
   }
 }
 
-if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $version)) {
+$cachedBin = if (Test-Path $marker) { Resolve-RomBinary $targetDir } else { $null }
+if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $version) -and $cachedBin) {
   if ($previousVersion -and $previousVersion -ne $version) {
     Step "Version $version is already downloaded; updating from $previousVersion."
   } else {
@@ -221,36 +253,63 @@ if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $version)) {
       [Console]::Error.WriteLine("  ${muted}Installing$reset Romulus $bold$version$reset`n")
     }
     Step "Downloading..."
+    $sumsPath = Join-Path $staging "SHA256SUMS"
     try {
-      Fetch "$baseUrl/v$version/SHA256SUMS" (Join-Path $staging "SHA256SUMS")
+      Fetch "$baseUrl/v$version/SHA256SUMS" $sumsPath
     } catch {
-      $status = $_.Exception.Response.StatusCode.value__
+      $status = $null
+      if ($_.Exception.Response) { $status = $_.Exception.Response.StatusCode.value__ }
       if ($status -eq 404) {
-        Fail "t3 $version has no release archive for win32-$arch; releases before the self-contained CLI can only be installed with 'npm install -g t3@$version'"
+        Fail "Romulus $version has no release archive for win32-$arch; see https://github.com/$repo/releases"
       }
       throw
     }
-    Fetch "$baseUrl/v$version/$archive" (Join-Path $staging $archive) -progress
+
+    $sumsLines = Get-Content $sumsPath
+    $archive = $null
+    $expectedLine = $null
+    foreach ($candidate in $candidateArchives) {
+      $match = $sumsLines | Where-Object { $_ -match "\s\*?$([regex]::Escape($candidate))$" } | Select-Object -First 1
+      if ($match) {
+        $archive = $candidate
+        $expectedLine = $match
+        break
+      }
+    }
+    if (-not $archive -or -not $expectedLine) {
+      Fail "Romulus $version has no release archive for win32-$arch listed in SHA256SUMS"
+    }
+
+    $archivePath = Join-Path $staging $archive
+    Fetch "$baseUrl/v$version/$archive" $archivePath -progress
 
     Step "Verifying the download..."
-
-    $expected = (Get-Content (Join-Path $staging "SHA256SUMS") | Where-Object { $_ -match "\s\*?$([regex]::Escape($archive))$" } | Select-Object -First 1)
-    if (-not $expected) { Fail "$archive is not listed in SHA256SUMS" }
-    $expected = ($expected -split "\s+")[0].ToLowerInvariant()
-    $actual = (Get-FileHash -Algorithm SHA256 (Join-Path $staging $archive)).Hash.ToLowerInvariant()
+    $expected = ($expectedLine -split "\s+")[0].ToLowerInvariant()
+    $actual = (Get-FileHash -Algorithm SHA256 $archivePath).Hash.ToLowerInvariant()
     if ($actual -ne $expected) { Fail "checksum mismatch for $archive" }
 
     Step "Extracting Romulus..."
+    $extractDir = Join-Path $staging "extract"
+    New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
     # The archive module reads the global preference, not the caller's local scope.
     $savedProgress = $global:ProgressPreference
     try {
       $global:ProgressPreference = "SilentlyContinue"
-      Expand-Archive -Path (Join-Path $staging $archive) -DestinationPath $staging -Force
+      Expand-Archive -Path $archivePath -DestinationPath $extractDir -Force
     } finally { $global:ProgressPreference = $savedProgress }
-    Get-ChildItem (Join-Path $staging $stem) | Move-Item -Destination $staging
-    Remove-Item (Join-Path $staging $stem), (Join-Path $staging $archive), (Join-Path $staging "SHA256SUMS") -Recurse -Force
 
-    & (Join-Path $staging "t3.exe") --version | Out-Null
+    # Support both flat native archives (`rom.exe` at root) and wrapped top-level folders.
+    $topEntries = @(Get-ChildItem -LiteralPath $extractDir -Force)
+    $sourceDir = $extractDir
+    if ($topEntries.Count -eq 1 -and $topEntries[0].PSIsContainer) {
+      $sourceDir = $topEntries[0].FullName
+    }
+    Get-ChildItem -LiteralPath $sourceDir -Force | Move-Item -Destination $staging
+    Remove-Item $extractDir, $archivePath, $sumsPath -Recurse -Force
+
+    $stagedBin = Resolve-RomBinary $staging
+    if (-not $stagedBin) { Fail "downloaded archive did not contain a rom.exe executable" }
+    & $stagedBin --version | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail "the downloaded executable does not run" }
     Set-Content -Path (Join-Path $staging ".install-complete") -Value $version -NoNewline
 
@@ -262,28 +321,31 @@ if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $version)) {
   }
 }
 
+$targetBin = Resolve-RomBinary $targetDir
+if (-not $targetBin) { Fail "could not locate the installed rom.exe executable in $targetDir" }
+
 Step "Setting up the rom command..."
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 # Replace only a shim that runs a version in this home; never the desktop app's or another rom.
 if (Test-Path -LiteralPath $shim) {
   $existingTarget = ""
   # The shim is UTF-8 without a BOM; Windows PowerShell 5.1 reads files as ANSI by default.
-  # Only a shim exactly as written here counts; a user's wrapper that also runs t3.exe does not.
+  # Only a shim exactly as written here counts; a user's wrapper that also runs rom.exe does not.
   $existing = [System.IO.File]::ReadAllText($shim, [System.Text.Encoding]::UTF8)
   if ($existing -match '^@echo off\r?\n"([^"]+)" %\*\s*$') { $existingTarget = $Matches[1] }
   # Full paths, so a target like versions\..\other cannot pass as ours.
   $ownedPrefix = [System.IO.Path]::GetFullPath($versionsDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
   if ($existingTarget) { $existingTarget = [System.IO.Path]::GetFullPath($existingTarget) }
-  # Exactly <version>\t3.exe or <version>\rom.exe, never another program inside a version.
+  # Exactly <version>\{bin\}(rom|t3).exe, never another program inside a version.
   $owned = $existingTarget.StartsWith($ownedPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and
-    ($existingTarget.Substring($ownedPrefix.Length) -match '^[^\\/]+\\(?:t3|rom)\.exe$')
+    ($existingTarget.Substring($ownedPrefix.Length) -match '^[^\\/]+\\(?:bin\\)?(?:rom|t3)\.exe$')
   if (-not $owned) {
-    Fail "another rom is already at $shim. Remove it and run this again, or run $(Join-Path $targetDir 't3.exe') directly."
+    Fail "another rom is already at $shim. Remove it and run this again, or run $targetBin directly."
   }
 }
 # UTF-8 without a BOM: cmd.exe reads the shim as-is, and ASCII would corrupt
 # non-ASCII characters in the user's home path.
-[System.IO.File]::WriteAllText($shim, "@echo off`r`n`"$(Join-Path $targetDir 't3.exe')`" %*", (New-Object System.Text.UTF8Encoding $false))
+[System.IO.File]::WriteAllText($shim, "@echo off`r`n`"$targetBin`" %*", (New-Object System.Text.UTF8Encoding $false))
 # Pruning keeps what this shim points at; a background service cannot see $binDir otherwise.
 $launchers = Join-Path $t3Home "runtime\launchers"
 $shimPath = (Resolve-Path -LiteralPath $shim).Path
@@ -302,8 +364,8 @@ if ($binDir.Contains(";")) {
 } else {
   # Either side may end in a separator. Trim only here: a drive root keeps its `\` for Join-Path.
   $added = ($env:PATH -split ";" | ForEach-Object { $_.TrimEnd('\', '/') }) -notcontains $binDir.TrimEnd('\', '/')
-  # `irm | iex` runs in the user's own session, so t3 works in this window right away.
-  # Last, so it never shadows another t3.
+  # `irm | iex` runs in the user's own session, so rom works in this window right away.
+  # Last, so it never shadows another rom.
   if ($added) { $env:Path = "$env:Path;$binDir" }
   # A rom earlier on PATH runs instead, so name this one in full.
   $first = Get-Command rom -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1

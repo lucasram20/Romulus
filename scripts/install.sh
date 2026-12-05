@@ -1,16 +1,16 @@
 #!/bin/sh
-# Installs the Romulus CLI from a GitHub Release archive. Needs only sh, tar,
-# sha256sum or shasum, and curl or wget; no Node, npm, or compiler.
+# Installs the standalone native Romulus CLI (`rom`) from a GitHub Release archive.
+# Needs only sh, tar, sha256sum or shasum, and curl or wget; zero Node.js, npm, or compiler.
 #
 #   curl -fsSL https://raw.githubusercontent.com/lucasram20/Romulus/main/scripts/install.sh | sh
 #
 # Environment:
 #   T3CODE_CHANNEL           release train to follow: stable, nightly, or preview
-#                            (default: stable; preview is a maintainers' test train)
-#   T3CODE_VERSION           exact version to install (overrides T3CODE_CHANNEL)
+#                            (default: stable; also honors ROM_CHANNEL)
+#   T3CODE_VERSION           exact version to install (overrides channel; also honors ROM_VERSION)
 #   ROM_HOME                 Romulus data directory (default: ~/.rom; also honors T3CODE_HOME)
-#   T3CODE_INSTALL_BIN_DIR   where the `rom` command goes (default: ~/.local/bin)
-#   T3CODE_RELEASE_BASE_URL  mirror for releases/download (default: GitHub)
+#   T3CODE_INSTALL_BIN_DIR   where the `rom` command goes (default: ~/.local/bin; also honors ROM_INSTALL_BIN_DIR)
+#   T3CODE_RELEASE_BASE_URL  mirror for releases/download (default: GitHub; also honors ROM_RELEASE_BASE_URL)
 #
 # The archive is unpacked into $ROM_HOME/runtime/versions/<version>, the
 # same layout `rom service install` uses, so the service reuses this download
@@ -18,7 +18,7 @@
 set -eu
 
 repo="lucasram20/Romulus"
-base_url="${T3CODE_RELEASE_BASE_URL:-https://github.com/${repo}/releases/download}"
+base_url="${ROM_RELEASE_BASE_URL:-${T3CODE_RELEASE_BASE_URL:-https://github.com/${repo}/releases/download}}"
 t3_home="${ROM_HOME:-${T3CODE_HOME:-$HOME/.rom}}"
 case "$t3_home" in
   /*) ;;
@@ -28,8 +28,8 @@ case "$t3_home" in
     t3_home="${t3_cwd%??}/$t3_home"
     ;;
 esac
-bin_dir="${T3CODE_INSTALL_BIN_DIR:-$HOME/.local/bin}"
-# Trailing slashes would put `//` in the paths the t3 command guard compares.
+bin_dir="${ROM_INSTALL_BIN_DIR:-${T3CODE_INSTALL_BIN_DIR:-$HOME/.local/bin}}"
+# Trailing slashes would put `//` in the paths the rom command guard compares.
 while [ "${t3_home%/}" != "$t3_home" ] && [ "$t3_home" != / ]; do t3_home="${t3_home%/}"; done
 while [ "${bin_dir%/}" != "$bin_dir" ] && [ "$bin_dir" != / ]; do bin_dir="${bin_dir%/}"; done
 # Absolute, so the PATH hint never adds a folder that changes with the working directory.
@@ -163,16 +163,13 @@ download() {
 case "$(uname -s)" in
   Darwin) platform="darwin" ;;
   Linux) platform="linux" ;;
-  *) fail "unsupported operating system $(uname -s); use the desktop app or npm" ;;
+  *) fail "unsupported operating system $(uname -s); use the desktop app from https://github.com/${repo}/releases" ;;
 esac
 case "$(uname -m)" in
   arm64 | aarch64) arch="arm64" ;;
   x86_64 | amd64) arch="x64" ;;
   *) fail "unsupported architecture $(uname -m)" ;;
 esac
-if [ "${platform}-${arch}" = darwin-x64 ]; then
-  fail "there is no t3 CLI for Intel Macs. Download the desktop app from https://github.com/${repo}/releases, or run a server from source: https://github.com/${repo}/blob/main/docs/user/install.md#intel-macs"
-fi
 command -v tar >/dev/null 2>&1 || fail "tar is required"
 if command -v sha256sum >/dev/null 2>&1; then
   checksum() { sha256sum < "$1" | cut -d' ' -f1; }
@@ -182,12 +179,12 @@ else
   fail "sha256sum or shasum is required"
 fi
 
-channel="${T3CODE_CHANNEL:-stable}"
-version="${T3CODE_VERSION:-}"
+channel="${ROM_CHANNEL:-${T3CODE_CHANNEL:-stable}}"
+version="${ROM_VERSION:-${T3CODE_VERSION:-}}"
 if [ -z "$version" ]; then
   case "$channel" in
     stable) tag_pattern='v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)' ;;
-    nightly | preview) tag_pattern="v\([0-9][^\"]*-${channel}\.[0-9]*\.[0-9]*\)" ;;
+    nightly | preview) tag_pattern="v\([0-9][^\"]*-${channel}\.[0-9][0-9.]*\)" ;;
     *) fail "T3CODE_CHANNEL must be stable, nightly, or preview" ;;
   esac
   tmp_index="$(mktemp)"
@@ -211,23 +208,35 @@ fi
 case "$version" in
   *-preview.*)
     printf '%s\n' \
-      "t3 ${version} is a preview build." \
+      "Romulus ${version} is a preview build." \
       "  Preview builds are cut by maintainers from unreleased branches to exercise the release" \
       "  pipeline. They can be broken, receive no fixes, and are never offered as updates." \
       "  Set T3CODE_CHANNEL=stable (the default) for a supported build." >&2
-    if [ "$channel" != "preview" ] && [ -z "${T3CODE_VERSION:-}" ]; then
+    if [ "$channel" != "preview" ] && [ -z "${ROM_VERSION:-${T3CODE_VERSION:-}}" ]; then
       fail "refusing a preview build that was not explicitly requested"
     fi
     ;;
 esac
 
-stem="t3-${version}-${platform}-${arch}"
-archive="${stem}.tar.gz"
+native_archive="rom-${version}-${platform}-${arch}.tar.gz"
+legacy_archive="t3-${version}-${platform}-${arch}.tar.gz"
 versions_dir="${t3_home}/runtime/versions"
 target_dir="${versions_dir}/${version}"
 
-# Exec by absolute path: through a symlink, argv0 is the link, and the Cursor SDK looks for its
-# helpers beside it. t3 update and t3 install write the same script.
+# Resolve the standalone native `rom` binary (or legacy `bin/rom` / `t3` layouts) inside $1.
+resolve_binary() {
+  if [ -f "$1/rom" ] && [ ! -L "$1/rom" ]; then
+    printf '%s' "$1/rom"
+  elif [ -f "$1/bin/rom" ] && [ ! -L "$1/bin/rom" ]; then
+    printf '%s' "$1/bin/rom"
+  elif [ -f "$1/t3" ] && [ ! -L "$1/t3" ]; then
+    printf '%s' "$1/t3"
+  elif [ -f "$1/bin/t3" ] && [ ! -L "$1/bin/t3" ]; then
+    printf '%s' "$1/bin/t3"
+  fi
+}
+
+# Exec by absolute path so argv0 resolves beside the installed runtime directory.
 nl='
 '
 launcher_head="#!/bin/sh${nl}exec '"
@@ -238,7 +247,7 @@ launcher_script() {
   printf '%s%s%s' "$launcher_head" "${quoted%x}" "$launcher_tail"
 }
 # The executable an unedited launcher script at $1 runs; a user's own wrapper prints nothing.
-script_t3() {
+script_rom() {
   [ -f "$1" ] && [ ! -L "$1" ] && [ "$(wc -c < "$1")" -le 4096 ] || return 0
   contents="$(cat "$1"; printf x)"
   contents="${contents%x}"
@@ -251,10 +260,17 @@ script_t3() {
 }
 # Replace only this home's own rom launchers: into its versions, or the desktop app's launcher.
 # Anything else (a user's script, a copied binary) belongs to someone else.
-# Exactly <versions>/<version>/t3 or <versions>/<version>/rom ($1 under $2).
-version_t3() {
+# Matches <versions>/<version>/(rom|bin/rom|t3|bin/t3) ($1 under $2).
+version_rom() {
   case "$1" in "$2"/*) ;; *) return 1 ;; esac
-  case "${1#"$2"/}" in */*/*) return 1 ;; */t3 | */rom) return 0 ;; *) return 1 ;; esac
+  rel="${1#"$2"/}"
+  case "$rel" in
+    */*/*/*) return 1 ;;
+    */bin/rom | */bin/t3) return 0 ;;
+    */*/*) return 1 ;;
+    */rom | */t3) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 previous_version=
@@ -263,7 +279,7 @@ if [ -e "${bin_dir}/rom" ] || [ -L "${bin_dir}/rom" ]; then
     detected="$(readlink "${bin_dir}/rom" 2>/dev/null || true)"
     case "$detected" in /*) ;; *) detected="${bin_dir}/${detected}" ;; esac
   else
-    detected="$(script_t3 "${bin_dir}/rom")"
+    detected="$(script_rom "${bin_dir}/rom")"
   fi
   if [ -n "$detected" ]; then
     real_versions_probe=
@@ -273,25 +289,26 @@ if [ -e "${bin_dir}/rom" ] || [ -L "${bin_dir}/rom" ]; then
     case "$detected" in
       */./* | */../* | */. | */..) ;;
       *)
-        if version_t3 "$detected" "$versions_dir"; then
-          previous_version="${detected#"$versions_dir"/}"
-          previous_version="${previous_version%/*}"
-        elif [ -n "$real_versions_probe" ] && version_t3 "$detected" "$real_versions_probe"; then
-          previous_version="${detected#"$real_versions_probe"/}"
-          previous_version="${previous_version%/*}"
+        if version_rom "$detected" "$versions_dir"; then
+          rel_prev="${detected#"$versions_dir"/}"
+          previous_version="${rel_prev%%/*}"
+        elif [ -n "$real_versions_probe" ] && version_rom "$detected" "$real_versions_probe"; then
+          rel_prev="${detected#"$real_versions_probe"/}"
+          previous_version="${rel_prev%%/*}"
         fi
         ;;
     esac
     if [ -z "$previous_version" ] && [ -n "$real_versions_probe" ]; then
       detected_dir="$(CDPATH='' cd -P -- "$(dirname -- "$detected")" 2>/dev/null && pwd || true)"
-      if [ -n "$detected_dir" ] && version_t3 "${detected_dir}/${detected##*/}" "$real_versions_probe"; then
-        previous_version="${detected_dir#"$real_versions_probe"/}"
+      if [ -n "$detected_dir" ] && version_rom "${detected_dir}/${detected##*/}" "$real_versions_probe"; then
+        rel_prev="${detected_dir#"$real_versions_probe"/}"
+        previous_version="${rel_prev%%/*}"
       fi
     fi
   fi
 fi
 
-if [ -f "${target_dir}/.install-complete" ] && [ "$(cat "${target_dir}/.install-complete")" = "$version" ]; then
+if [ -f "${target_dir}/.install-complete" ] && [ "$(cat "${target_dir}/.install-complete")" = "$version" ] && [ -n "$(resolve_binary "$target_dir")" ]; then
   if [ -n "$previous_version" ] && [ "$previous_version" != "$version" ]; then
     step "Version ${version} is already downloaded; updating from ${previous_version}."
   else
@@ -315,12 +332,22 @@ else
   fetch_status=0
   fetch "${base_url}/v${version}/SHA256SUMS" "${staging}/SHA256SUMS" || fetch_status=$?
   if [ "$fetch_status" -eq 44 ]; then
-    fail "t3 ${version} has no release archive for ${platform}-${arch}; releases before the self-contained CLI can only be installed with \`npm install -g t3@${version}\`"
+    fail "Romulus ${version} has no release archive for ${platform}-${arch}; see https://github.com/${repo}/releases"
   elif [ "$fetch_status" -ne 0 ]; then
     fail "could not download the release checksums"
   fi
-  expected="$(grep " \*\{0,1\}${archive}\$" "${staging}/SHA256SUMS" | cut -d' ' -f1)"
-  [ -n "$expected" ] || fail "t3 ${version} has no release archive for ${platform}-${arch}"
+
+  archive=
+  expected=
+  for candidate in "$native_archive" "$legacy_archive"; do
+    sum_match="$(grep " \*\{0,1\}${candidate}\$" "${staging}/SHA256SUMS" | head -n 1 | cut -d' ' -f1 || true)"
+    if [ -n "$sum_match" ]; then
+      archive="$candidate"
+      expected="$sum_match"
+      break
+    fi
+  done
+  [ -n "$expected" ] || fail "Romulus ${version} has no release archive for ${platform}-${arch}"
   download "${base_url}/v${version}/${archive}" "${staging}/${archive}" || fail "could not download ${archive}"
 
   step "Verifying the download..."
@@ -328,9 +355,36 @@ else
   [ "$actual" = "$expected" ] || fail "checksum mismatch for ${archive}"
 
   step "Extracting Romulus..."
-  tar -xzf "${staging}/${archive}" -C "$staging" --strip-components=1
+  mkdir -p "${staging}/extract"
+  tar -xzf "${staging}/${archive}" -C "${staging}/extract"
   rm -f "${staging}/${archive}" "${staging}/SHA256SUMS"
-  "${staging}/t3" --version >/dev/null || fail "the downloaded executable does not run"
+
+  # Support both flat native archives (`rom` at archive root) and wrapped top-level folders.
+  unwrap_dir=
+  entry_count=0
+  for entry in "${staging}/extract"/* "${staging}/extract"/.[!.]* "${staging}/extract"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    entry_count=$((entry_count + 1))
+    if [ "$entry_count" -eq 1 ] && [ -d "$entry" ] && [ ! -L "$entry" ]; then
+      unwrap_dir="$entry"
+    else
+      unwrap_dir=
+    fi
+  done
+  src_dir="${staging}/extract"
+  if [ -n "$unwrap_dir" ]; then
+    src_dir="$unwrap_dir"
+  fi
+  for item in "$src_dir"/* "$src_dir"/.[!.]* "$src_dir"/..?*; do
+    [ -e "$item" ] || [ -L "$item" ] || continue
+    mv "$item" "${staging}/"
+  done
+  rm -rf "${staging}/extract"
+
+  staged_bin="$(resolve_binary "$staging")"
+  [ -n "$staged_bin" ] || fail "downloaded archive did not contain a rom executable"
+  chmod 755 "$staged_bin"
+  "$staged_bin" --version >/dev/null || fail "the downloaded executable does not run"
   printf '%s\n' "$version" > "${staging}/.install-complete"
 
   rm -rf "$target_dir"
@@ -339,6 +393,9 @@ else
   rm -rf "${target_dir}/${staging##*/}"
   trap - EXIT
 fi
+
+target_bin="$(resolve_binary "$target_dir")"
+[ -n "$target_bin" ] || fail "could not locate the installed rom executable in ${target_dir}"
 
 step "Setting up the rom command..."
 mkdir -p "$bin_dir"
@@ -351,7 +408,7 @@ if [ -e "${bin_dir}/rom" ] || [ -L "${bin_dir}/rom" ]; then
     existing="$(readlink "${bin_dir}/rom" 2>/dev/null || true)"
     case "$existing" in /*) ;; *) existing="${bin_dir}/${existing}" ;; esac
   else
-    existing="$(script_t3 "${bin_dir}/rom")"
+    existing="$(script_rom "${bin_dir}/rom")"
   fi
   if [ -n "$existing" ]; then
     # Through a symlinked Romulus home the path names the alias; resolve its folder to compare.
@@ -360,21 +417,21 @@ if [ -e "${bin_dir}/rom" ] || [ -L "${bin_dir}/rom" ]; then
     case "$existing" in
       */./* | */../* | */. | */..) ;;
       *)
-        if version_t3 "$existing" "$versions_dir" || version_t3 "$existing" "$real_versions_dir" ||
+        if version_rom "$existing" "$versions_dir" || version_rom "$existing" "$real_versions_dir" ||
           [ "$existing" = "${t3_home}/bin/rom" ] || [ "$existing" = "${t3_home}/bin/t3" ]; then owned=true; fi
         ;;
     esac
-    if [ -n "$existing_dir" ] && version_t3 "${existing_dir}/${existing##*/}" "$real_versions_dir"; then
+    if [ -n "$existing_dir" ] && version_rom "${existing_dir}/${existing##*/}" "$real_versions_dir"; then
       owned=true
     fi
   fi
-  "$owned" || fail "another rom is already at ${bin_dir}/rom. Remove it and run this again, or run ${target_dir}/t3 directly."
+  "$owned" || fail "another rom is already at ${bin_dir}/rom. Remove it and run this again, or run ${target_bin} directly."
 fi
 launcher_tmp="$(mktemp "${bin_dir}/.rom.XXXXXX")"
 trap 'rm -f "$launcher_tmp"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-launcher_script "${target_dir}/t3" > "$launcher_tmp"
+launcher_script "$target_bin" > "$launcher_tmp"
 chmod 755 "$launcher_tmp"
 # An empty spot is hard-linked without -f, so a file that appears after the check above is kept.
 if "$slot_empty"; then
@@ -404,15 +461,15 @@ read_from() {
     /*) case "$1" in *[!A-Za-z0-9_./-]*) ;; *) printf '%s' "$1" ;; esac ;;
   esac
 }
-# A command to paste for zsh, Linux bash, or fish, like `t3 install` prints. macOS bash reads only
-# one of several startup files, so no single file is safe to change there.
+# A command to paste for zsh, Linux bash, or fish. macOS bash reads only one of several startup
+# files, so no single file is safe to change there.
 path_command=
 path_rest="$bin_dir"
 path_prefix=
 case "$bin_dir" in "$HOME"/*) path_rest="${bin_dir#"$HOME"}" path_prefix='$HOME' ;; esac
 case "$path_rest" in *[!A-Za-z0-9_./-]*) path_rest= ;; esac
 if [ -n "$path_rest" ]; then
-  # Last on PATH, so it never shadows another t3.
+  # Last on PATH, so it never shadows another rom.
   path_line="export PATH=\"\$PATH:${path_prefix}${path_rest}\""
   shell_name="${SHELL:-}"
   case "${shell_name##*/}" in
@@ -430,11 +487,11 @@ if [ -n "$path_rest" ]; then
 fi
 # A rom earlier on PATH runs instead; the PATH command adds this folder last.
 # A PATH entry with a trailing slash gives `dir//rom`.
-first_t3="$(command -v rom 2>/dev/null | tr -s / || true)"
-case "$first_t3" in "" | "${bin_dir}/rom") first_t3= ;; esac
-if [ -n "$first_t3" ]; then
+first_rom="$(command -v rom 2>/dev/null | tr -s / || true)"
+case "$first_rom" in "" | "${bin_dir}/rom") first_rom= ;; esac
+if [ -n "$first_rom" ]; then
   shown="$(printf '%sx' "${bin_dir}/rom" | sed "s/'/'\\\\''/g")"
-  printf "  Another rom at %s runs first, so run %s'%s'%s to use this one.\\n\\n" "$first_t3" "$bold" "${shown%x}" "$reset"
+  printf "  Another rom at %s runs first, so run %s'%s'%s to use this one.\\n\\n" "$first_rom" "$bold" "${shown%x}" "$reset"
 else
   case ":${PATH}:" in
     *":${bin_dir}:"* | *":${bin_dir}/:"*) printf '  Run %srom%s to use Romulus here, or %srom up%s to use it from your other devices.\n\n' "$bold" "$reset" "$bold" "$reset" ;;
