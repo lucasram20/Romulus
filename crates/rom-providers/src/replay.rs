@@ -679,7 +679,7 @@ impl ProviderAdapter for ReplayProviderAdapter {
         send_event(
             &state.events,
             ProviderEvent::SessionClosed {
-                session_id,
+                session_id: session_id.to_string(),
                 reason: None,
             },
         )

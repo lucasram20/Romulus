@@ -162,7 +162,7 @@ pub struct CompatibilityRange {
 }
 
 /// Root shape of the bundled offline model manifest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelManifest {
     pub version: u32,
