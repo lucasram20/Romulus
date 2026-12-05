@@ -1,0 +1,735 @@
+//! Codex driver: drives `codex app-server` over its JSON-RPC 2.0 stdio protocol
+//! directly, mirroring `packages/effect-codex-app-server` with zero Node.js.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::{Value, json};
+
+use crate::adapter::{
+    PermissionDecision, ProviderCapabilities, ProviderDriverKind, ProviderEvent, ProviderModelInfo,
+    RuntimeMode, SessionStartRequest, TokenUsage, TurnRequest,
+};
+use crate::error::{ProviderError, ProviderResult};
+
+use super::process::{
+    BinaryResolver, FrameContext, FrameParser, OPTION_LAUNCH_ARGS, SpawnSpec, StdioDriver,
+    StdioProtocol, impl_direct_driver, json_id, json_string, json_string_at, json_u64,
+    option_value, protocol_error, resolve_program_for, split_launch_args, str_args,
+};
+
+const CODEX_KIND: ProviderDriverKind = ProviderDriverKind::Codex;
+const INITIALIZE_REQUEST_ID: u64 = 1;
+const THREAD_REQUEST_ID: u64 = 2;
+
+/// Construction options for the Codex app-server driver.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodexConfig {
+    /// Explicit `codex` executable path (bypasses PATH lookup).
+    pub binary_path: Option<PathBuf>,
+    /// Extra CLI arguments appended after `app-server`.
+    pub launch_args: Vec<String>,
+}
+
+impl CodexConfig {
+    /// Pins an explicit executable path.
+    pub fn with_binary_path(mut self, path: PathBuf) -> Self {
+        self.binary_path = Some(path);
+        self
+    }
+
+    /// Appends extra CLI arguments.
+    pub fn with_launch_args(mut self, launch_args: Vec<String>) -> Self {
+        self.launch_args = launch_args;
+        self
+    }
+}
+
+/// Maps a Romulus runtime mode to the Codex `approvalPolicy` value.
+pub fn codex_approval_policy(runtime_mode: RuntimeMode) -> &'static str {
+    match runtime_mode {
+        RuntimeMode::ApprovalRequired => "untrusted",
+        RuntimeMode::AutoAcceptEdits => "on-request",
+        RuntimeMode::Auto => "on-failure",
+        RuntimeMode::FullAccess => "never",
+    }
+}
+
+/// Maps a Romulus runtime mode to the Codex sandbox policy value.
+pub fn codex_sandbox(runtime_mode: RuntimeMode) -> &'static str {
+    match runtime_mode {
+        RuntimeMode::FullAccess => "danger-full-access",
+        RuntimeMode::ApprovalRequired | RuntimeMode::AutoAcceptEdits | RuntimeMode::Auto => {
+            "workspace-write"
+        }
+    }
+}
+
+/// Builds `thread/start` (or `thread/resume`) params for one session.
+pub fn build_codex_thread_params(request: &SessionStartRequest) -> Value {
+    let mut params = json!({
+        "cwd": request.cwd.to_string_lossy(),
+        "approvalPolicy": codex_approval_policy(request.runtime_mode),
+        "sandbox": codex_sandbox(request.runtime_mode),
+    });
+    if let Some(object) = params.as_object_mut() {
+        if let Some(model) = request
+            .model
+            .as_deref()
+            .filter(|model| !model.trim().is_empty())
+        {
+            object.insert("model".to_string(), Value::from(model.to_string()));
+        }
+        if let Some(thread_id) = request.resume_provider_session_id.as_deref() {
+            object.insert("threadId".to_string(), Value::from(thread_id.to_string()));
+        }
+        if !request.mcp_servers.is_empty() {
+            let servers = request
+                .mcp_servers
+                .iter()
+                .map(|server| {
+                    json!({
+                        "name": server.server_name,
+                        "command": server.command,
+                        "args": server.args,
+                        "env": server.env,
+                        "url": server.http_url,
+                    })
+                })
+                .collect::<Vec<Value>>();
+            object.insert("mcpServers".to_string(), Value::Array(servers));
+        }
+    }
+    params
+}
+
+/// Builds `turn/start` params for one prompt turn.
+pub fn build_codex_turn_params(request: &TurnRequest, thread_id: &str) -> Value {
+    let mut input = vec![json!({ "type": "text", "text": request.prompt })];
+    for attachment in &request.attachments {
+        let text = match &attachment.local_path {
+            Some(path) => format!(
+                "[attachment: {} ({}) at {}]",
+                attachment.name,
+                attachment.mime_type,
+                path.display()
+            ),
+            None => format!(
+                "[attachment: {} ({})]",
+                attachment.name, attachment.mime_type
+            ),
+        };
+        input.push(json!({ "type": "text", "text": text }));
+    }
+    json!({
+        "threadId": thread_id,
+        "input": input,
+    })
+}
+
+/// Builds the `codex app-server` argument list.
+pub fn build_codex_launch_args(launch_args: &[String]) -> Vec<String> {
+    let mut args = str_args(&["app-server"]);
+    args.extend_from_slice(launch_args);
+    args
+}
+
+fn is_approval_method(method: &str) -> bool {
+    matches!(
+        method,
+        "item/commandExecution/requestApproval"
+            | "item/fileChange/requestApproval"
+            | "item/permissions/requestApproval"
+            | "execCommandApproval"
+            | "applyPatchApproval"
+    )
+}
+
+fn is_tool_item(item_type: &str) -> bool {
+    matches!(
+        item_type,
+        "commandExecution"
+            | "fileChange"
+            | "mcpToolCall"
+            | "webSearch"
+            | "customToolCall"
+            | "patch"
+    )
+}
+
+fn item_success(item: &Value) -> bool {
+    match json_string(item, "status").as_deref() {
+        Some("failed") | Some("declined") | Some("cancelled") => false,
+        _ => true,
+    }
+}
+
+fn turn_usage(frame: &Value) -> Option<TokenUsage> {
+    let usage = frame.get("usage")?;
+    Some(TokenUsage {
+        input_tokens: json_u64(usage, "input_tokens")
+            .or_else(|| json_u64(usage, "inputTokens"))
+            .unwrap_or_default(),
+        output_tokens: json_u64(usage, "output_tokens")
+            .or_else(|| json_u64(usage, "outputTokens"))
+            .unwrap_or_default(),
+        cache_read_tokens: json_u64(usage, "cached_input_tokens")
+            .or_else(|| json_u64(usage, "cachedInputTokens"))
+            .unwrap_or_default(),
+        cache_write_tokens: 0,
+        cost_usd: None,
+    })
+}
+
+fn parse_item(item: &Value, turn_id: &str, completed: bool) -> Vec<ProviderEvent> {
+    let item_type = json_string(item, "type").unwrap_or_default();
+    let call_id = json_string(item, "id").unwrap_or_default();
+    if is_tool_item(&item_type) {
+        return if completed {
+            vec![ProviderEvent::ToolCallCompleted {
+                turn_id: turn_id.to_string(),
+                call_id,
+                success: item_success(item),
+                output: item.clone(),
+            }]
+        } else {
+            vec![ProviderEvent::ToolCallStarted {
+                turn_id: turn_id.to_string(),
+                call_id,
+                tool_name: item_type,
+                arguments: item.clone(),
+            }]
+        };
+    }
+    if completed && item_type == "error" {
+        return vec![ProviderEvent::TurnFailed {
+            turn_id: turn_id.to_string(),
+            message: json_string(item, "message").unwrap_or_else(|| item.to_string()),
+            recoverable: false,
+        }];
+    }
+    Vec::new()
+}
+
+/// Pure JSON-RPC frame parser for the Codex app-server protocol.
+#[derive(Debug, Default)]
+pub struct CodexRpcParser {
+    external_session_id: Option<String>,
+    initialized: bool,
+    thread_ready: bool,
+    saw_agent_delta: bool,
+}
+
+impl CodexRpcParser {
+    /// Creates an empty parser awaiting the connection handshake.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the codex thread id learned from `thread/start` or `thread/started`.
+    pub fn thread_id(&self) -> Option<&str> {
+        self.external_session_id.as_deref()
+    }
+
+    fn parse_response(
+        &mut self,
+        frame: &Value,
+        context: &FrameContext<'_>,
+    ) -> ProviderResult<Vec<ProviderEvent>> {
+        let Some(id) = frame.get("id").and_then(Value::as_u64) else {
+            return Ok(Vec::new());
+        };
+        let error_message = frame
+            .get("error")
+            .and_then(|error| json_string(error, "message").or_else(|| Some(error.to_string())));
+        match id {
+            INITIALIZE_REQUEST_ID => {
+                if let Some(message) = error_message {
+                    return Err(ProviderError::AuthRequired {
+                        provider: CODEX_KIND.as_str().to_string(),
+                        message,
+                    });
+                }
+                self.initialized = true;
+                Ok(Vec::new())
+            }
+            THREAD_REQUEST_ID => {
+                if let Some(message) = error_message {
+                    return Err(protocol_error(
+                        CODEX_KIND,
+                        format!("codex rejected the thread request: {message}"),
+                    ));
+                }
+                self.thread_ready = true;
+                if let Some(thread_id) = json_string_at(frame, &["result", "thread", "id"]) {
+                    self.external_session_id = Some(thread_id);
+                }
+                Ok(Vec::new())
+            }
+            _ => {
+                if let Some(message) = error_message {
+                    return Ok(vec![ProviderEvent::TurnFailed {
+                        turn_id: context.turn_id.to_string(),
+                        message,
+                        recoverable: false,
+                    }]);
+                }
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    fn parse_server_request(
+        &mut self,
+        frame: &Value,
+        context: &FrameContext<'_>,
+    ) -> Vec<ProviderEvent> {
+        let method = json_string(frame, "method").unwrap_or_default();
+        if !is_approval_method(&method) {
+            tracing::debug!(
+                target: "rom_providers::drivers::codex",
+                "ignoring unsupported codex server request {method}"
+            );
+            return Vec::new();
+        }
+        let params = frame.get("params").cloned().unwrap_or(Value::Null);
+        let summary = json_string(&params, "command")
+            .or_else(|| json_string(&params, "reason"))
+            .or_else(|| json_string(&params, "justification"));
+        vec![ProviderEvent::PermissionRequested {
+            turn_id: context.turn_id.to_string(),
+            request_id: match frame.get("id") {
+                Some(Value::Number(number)) => number.to_string(),
+                Some(Value::String(text)) => text.clone(),
+                _ => String::new(),
+            },
+            action: method,
+            summary,
+            details: params,
+        }]
+    }
+
+    fn parse_notification(
+        &mut self,
+        frame: &Value,
+        context: &FrameContext<'_>,
+    ) -> Vec<ProviderEvent> {
+        let Some(method) = json_string(frame, "method") else {
+            return Vec::new();
+        };
+        let params = frame.get("params").cloned().unwrap_or(Value::Null);
+        match method.as_str() {
+            "thread/started" | "thread/resumed" => {
+                if let Some(thread_id) = json_string_at(&params, &["thread", "id"]) {
+                    self.external_session_id = Some(thread_id);
+                }
+                self.thread_ready = true;
+                Vec::new()
+            }
+            "turn/started" => vec![ProviderEvent::TurnStarted {
+                turn_id: json_string_at(&params, &["turn", "id"])
+                    .unwrap_or_else(|| context.turn_id.to_string()),
+                model: json_string_at(&params, &["turn", "model"]),
+            }],
+            "turn/completed" => {
+                let status = json_string_at(&params, &["turn", "status"]).unwrap_or_default();
+                if status == "interrupted" || status == "cancelled" {
+                    return vec![ProviderEvent::TurnInterrupted {
+                        turn_id: context.turn_id.to_string(),
+                    }];
+                }
+                vec![ProviderEvent::TurnCompleted {
+                    turn_id: context.turn_id.to_string(),
+                    stop_reason: Some(status),
+                    usage: params.get("turn").and_then(turn_usage),
+                }]
+            }
+            "turn/failed" | "error" => vec![ProviderEvent::TurnFailed {
+                turn_id: context.turn_id.to_string(),
+                message: json_string(&params, "message").unwrap_or_else(|| params.to_string()),
+                recoverable: false,
+            }],
+            "item/started" => match params.get("item") {
+                Some(item) => parse_item(item, context.turn_id, false),
+                None => Vec::new(),
+            },
+            "item/completed" => match params.get("item") {
+                Some(item) => {
+                    let mut events = parse_item(item, context.turn_id, true);
+                    let item_type = json_string(item, "type").unwrap_or_default();
+                    let completed_text = if !self.saw_agent_delta && item_type == "agentMessage" {
+                        json_string(item, "text")
+                    } else {
+                        None
+                    };
+                    if let Some(text) = completed_text {
+                        events.push(ProviderEvent::TextDelta {
+                            turn_id: context.turn_id.to_string(),
+                            text,
+                        });
+                    }
+                    events
+                }
+                None => Vec::new(),
+            },
+            "item/agentMessage/delta" => {
+                self.saw_agent_delta = true;
+                match json_string(&params, "delta") {
+                    Some(text) => vec![ProviderEvent::TextDelta {
+                        turn_id: context.turn_id.to_string(),
+                        text,
+                    }],
+                    None => Vec::new(),
+                }
+            }
+            "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" => {
+                match json_string(&params, "delta") {
+                    Some(text) => vec![ProviderEvent::ThinkingDelta {
+                        turn_id: context.turn_id.to_string(),
+                        text,
+                    }],
+                    None => Vec::new(),
+                }
+            }
+            "item/commandExecution/outputDelta" => match json_string(&params, "delta") {
+                Some(chunk) => vec![ProviderEvent::ToolCallUpdated {
+                    turn_id: context.turn_id.to_string(),
+                    call_id: json_string(&params, "itemId").unwrap_or_default(),
+                    status: "running".to_string(),
+                    output: Some(Value::from(chunk)),
+                }],
+                None => Vec::new(),
+            },
+            "codex/event" => self.parse_legacy_event(&params, context.turn_id),
+            other => {
+                tracing::debug!(
+                    target: "rom_providers::drivers::codex",
+                    "ignoring codex notification {other}"
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    fn parse_legacy_event(&mut self, params: &Value, turn_id: &str) -> Vec<ProviderEvent> {
+        let Some(message) = params.get("msg") else {
+            return Vec::new();
+        };
+        let message_type = json_string(message, "type").unwrap_or_default();
+        match message_type.as_str() {
+            "agent_message" => match json_string(message, "message") {
+                Some(text) => {
+                    self.saw_agent_delta = true;
+                    vec![ProviderEvent::TextDelta {
+                        turn_id: turn_id.to_string(),
+                        text,
+                    }]
+                }
+                None => Vec::new(),
+            },
+            "agent_message_delta" => match json_string(message, "delta") {
+                Some(text) => {
+                    self.saw_agent_delta = true;
+                    vec![ProviderEvent::TextDelta {
+                        turn_id: turn_id.to_string(),
+                        text,
+                    }]
+                }
+                None => Vec::new(),
+            },
+            "agent_reasoning" | "agent_reasoning_delta" => {
+                let text = json_string(message, "text").or_else(|| json_string(message, "delta"));
+                match text {
+                    Some(text) => vec![ProviderEvent::ThinkingDelta {
+                        turn_id: turn_id.to_string(),
+                        text,
+                    }],
+                    None => Vec::new(),
+                }
+            }
+            "exec_command_begin" => vec![ProviderEvent::ToolCallStarted {
+                turn_id: turn_id.to_string(),
+                call_id: json_string(message, "call_id").unwrap_or_default(),
+                tool_name: "exec_command".to_string(),
+                arguments: message.clone(),
+            }],
+            "exec_command_end" => {
+                let exit_code = message.get("exit_code").and_then(Value::as_i64);
+                vec![ProviderEvent::ToolCallCompleted {
+                    turn_id: turn_id.to_string(),
+                    call_id: json_string(message, "call_id").unwrap_or_default(),
+                    success: exit_code.unwrap_or(0) == 0,
+                    output: message.clone(),
+                }]
+            }
+            "task_complete" => vec![ProviderEvent::TurnCompleted {
+                turn_id: turn_id.to_string(),
+                stop_reason: Some("complete".to_string()),
+                usage: None,
+            }],
+            "error" => vec![ProviderEvent::TurnFailed {
+                turn_id: turn_id.to_string(),
+                message: json_string(message, "message").unwrap_or_else(|| message.to_string()),
+                recoverable: false,
+            }],
+            _ => Vec::new(),
+        }
+    }
+}
+
+impl FrameParser for CodexRpcParser {
+    fn parse_frame(
+        &mut self,
+        frame: &Value,
+        context: &FrameContext<'_>,
+    ) -> ProviderResult<Vec<ProviderEvent>> {
+        let has_method = frame.get("method").is_some();
+        let has_id = frame.get("id").is_some();
+        if has_method && has_id {
+            return Ok(self.parse_server_request(frame, context));
+        }
+        if has_method {
+            return Ok(self.parse_notification(frame, context));
+        }
+        if has_id && (frame.get("result").is_some() || frame.get("error").is_some()) {
+            return self.parse_response(frame, context);
+        }
+        Err(protocol_error(
+            CODEX_KIND,
+            "codex app-server frame is neither a request, a response, nor a notification",
+        ))
+    }
+
+    fn external_session_id(&self) -> Option<String> {
+        self.external_session_id.clone()
+    }
+
+    fn handshake_complete(&self) -> bool {
+        self.initialized && self.thread_ready
+    }
+}
+
+/// Codex app-server protocol implementation.
+pub struct CodexProtocol {
+    resolver: BinaryResolver,
+    launch_args: Vec<String>,
+    next_request_id: AtomicU64,
+}
+
+impl CodexProtocol {
+    /// Creates a protocol from driver configuration.
+    pub fn new(config: CodexConfig) -> Self {
+        let mut resolver = BinaryResolver::new("codex");
+        if let Some(path) = config.binary_path {
+            resolver = resolver.with_explicit_path(path);
+        }
+        Self {
+            resolver,
+            launch_args: config.launch_args,
+            next_request_id: AtomicU64::new(THREAD_REQUEST_ID + 1),
+        }
+    }
+
+    fn next_id(&self) -> u64 {
+        self.next_request_id.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+impl StdioProtocol for CodexProtocol {
+    fn driver_kind(&self) -> ProviderDriverKind {
+        CODEX_KIND
+    }
+
+    fn display_name(&self) -> String {
+        "Codex".to_string()
+    }
+
+    fn resolver(&self) -> &BinaryResolver {
+        &self.resolver
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_calls: true,
+            mcp_stdio_bridge: true,
+            session_resume: true,
+            session_list: true,
+            slash_commands: true,
+            permission_arbitration: true,
+            images: true,
+            supports_acp_v2: false,
+        }
+    }
+
+    fn runtime_modes(&self) -> Vec<RuntimeMode> {
+        vec![
+            RuntimeMode::ApprovalRequired,
+            RuntimeMode::AutoAcceptEdits,
+            RuntimeMode::Auto,
+            RuntimeMode::FullAccess,
+        ]
+    }
+
+    fn models(&self) -> Vec<ProviderModelInfo> {
+        vec![ProviderModelInfo {
+            id: "gpt-5-codex".to_string(),
+            label: Some("GPT-5 Codex".to_string()),
+            options: Vec::new(),
+            supports_images: true,
+            supports_streaming: true,
+            context_window: None,
+        }]
+    }
+
+    fn constraints(&self) -> Vec<String> {
+        vec!["requires an authenticated `codex` CLI exposing `app-server`".to_string()]
+    }
+
+    fn spawn_spec(&self, request: &SessionStartRequest) -> ProviderResult<SpawnSpec> {
+        let program = resolve_program_for(&self.resolver, &request.options)?;
+        let launch_args = match option_value(&request.options, OPTION_LAUNCH_ARGS) {
+            Some(raw) => split_launch_args(&raw),
+            None => self.launch_args.clone(),
+        };
+        Ok(SpawnSpec::new(program)
+            .args(build_codex_launch_args(&launch_args))
+            .with_cwd(request.cwd.clone())
+            .with_env(&request.env))
+    }
+
+    fn prelude_frames(&self, request: &SessionStartRequest) -> ProviderResult<Vec<Value>> {
+        let initialize = json!({
+            "jsonrpc": "2.0",
+            "id": INITIALIZE_REQUEST_ID,
+            "method": "initialize",
+            "params": {
+                "clientInfo": {
+                    "name": "romulus",
+                    "title": "Romulus",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+            },
+        });
+        let method = if request.resume_provider_session_id.is_some() {
+            "thread/resume"
+        } else {
+            "thread/start"
+        };
+        let thread = json!({
+            "jsonrpc": "2.0",
+            "id": THREAD_REQUEST_ID,
+            "method": method,
+            "params": build_codex_thread_params(request),
+        });
+        Ok(vec![initialize, thread])
+    }
+
+    fn needs_handshake(&self) -> bool {
+        true
+    }
+
+    fn prompt_frames(
+        &self,
+        request: &TurnRequest,
+        external_session_id: Option<&str>,
+    ) -> ProviderResult<Vec<Value>> {
+        let thread_id = match external_session_id {
+            Some(thread_id) => thread_id.to_string(),
+            None => {
+                return Err(protocol_error(
+                    CODEX_KIND,
+                    "codex turn requires a thread id from the app-server handshake",
+                ));
+            }
+        };
+        Ok(vec![json!({
+            "jsonrpc": "2.0",
+            "id": self.next_id(),
+            "method": "turn/start",
+            "params": build_codex_turn_params(request, &thread_id),
+        })])
+    }
+
+    fn interrupt_frames(
+        &self,
+        turn_id: &str,
+        external_session_id: Option<&str>,
+    ) -> ProviderResult<Vec<Value>> {
+        let Some(thread_id) = external_session_id else {
+            return Ok(Vec::new());
+        };
+        Ok(vec![json!({
+            "jsonrpc": "2.0",
+            "id": self.next_id(),
+            "method": "turn/interrupt",
+            "params": { "threadId": thread_id, "turnId": turn_id },
+        })])
+    }
+
+    fn permission_frame(
+        &self,
+        request_id: &str,
+        decision: &PermissionDecision,
+    ) -> ProviderResult<Value> {
+        let result = if decision.allow {
+            json!({ "decision": "approved" })
+        } else {
+            json!({
+                "decision": "denied",
+                "reason": decision
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| "The user denied this request.".to_string()),
+            })
+        };
+        Ok(json!({
+            "jsonrpc": "2.0",
+            "id": json_id(request_id),
+            "result": result,
+        }))
+    }
+
+    fn parser(&self) -> Box<dyn FrameParser> {
+        Box::new(CodexRpcParser::new())
+    }
+}
+
+/// Direct native Codex app-server driver.
+pub struct CodexDriver {
+    engine: StdioDriver,
+}
+
+impl CodexDriver {
+    /// Creates a driver using PATH discovery for `codex`.
+    pub fn new(provider_instance_id: impl Into<String>) -> Self {
+        Self::with_config(provider_instance_id, CodexConfig::default())
+    }
+
+    /// Creates a driver from explicit configuration.
+    pub fn with_config(provider_instance_id: impl Into<String>, config: CodexConfig) -> Self {
+        Self {
+            engine: StdioDriver::new(
+                provider_instance_id,
+                std::sync::Arc::new(CodexProtocol::new(config)),
+            ),
+        }
+    }
+
+    /// Returns the protocol for parser and argument assertions.
+    pub fn protocol(config: CodexConfig) -> CodexProtocol {
+        CodexProtocol::new(config)
+    }
+
+    /// Returns the underlying engine.
+    pub fn engine(&self) -> &StdioDriver {
+        &self.engine
+    }
+}
+
+impl_direct_driver!(CodexDriver);
+
+/// Aggregates the token usage reported by one `turn` payload.
+pub fn codex_turn_usage(turn: &Value) -> Option<TokenUsage> {
+    turn_usage(turn)
+}
