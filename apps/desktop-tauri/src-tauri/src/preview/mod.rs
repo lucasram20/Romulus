@@ -1,1 +1,1 @@
-//! Multi-webview DesktopPreviewBridge implementation (Track 4C).
+//! Multi-webview `DesktopPreviewBridge` implementation (Track 4C).

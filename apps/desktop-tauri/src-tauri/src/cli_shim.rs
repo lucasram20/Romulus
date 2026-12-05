@@ -1,1 +1,1 @@
-//! Native om CLI shim installer and PATH registration (Track 4A).
+//! Native `rom` CLI shim installer and PATH registration (Track 4A).
