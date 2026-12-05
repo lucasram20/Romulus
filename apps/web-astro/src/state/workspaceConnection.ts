@@ -1,0 +1,147 @@
+import type { DesktopBridge } from "@t3tools/contracts";
+
+import { isTauriRuntime } from "~/bridge/environment";
+import { ENVIRONMENT_DESCRIPTOR_PATH, resolveRpcEndpoints, type RpcEndpoints } from "~/rpc/endpoints";
+import { RomRpcClient, fetchEnvironmentJson, type ConnectionState } from "~/rpc/romRpcClient";
+import { workspaceStore } from "~/state/workspaceStore";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
+
+/**
+ * Wires the Effect-RPC client into the workspace store: endpoint resolution
+ * (desktop bootstraps or single origin), descriptor + shell hydration, and
+ * connection-status bookkeeping. The store performs no I/O itself.
+ */
+
+export interface ShellSnapshotLike {
+  readonly projects: ReadonlyArray<{
+    readonly id: string;
+    readonly title: string;
+    readonly workspaceRoot: string;
+    readonly pinnedAt?: string | null;
+    readonly archivedAt?: string | null;
+  }>;
+  readonly threads: ReadonlyArray<{
+    readonly id: string;
+    readonly projectId: string;
+    readonly title: string;
+    readonly status: string;
+    readonly pinnedAt?: string | null;
+    readonly archivedAt?: string | null;
+    readonly settledAt?: string | null;
+    readonly snoozedUntil?: string | null;
+    readonly updatedAt: string;
+    readonly itemCount: number;
+  }>;
+}
+
+export interface WorkspaceConnection {
+  /** Starts (or restarts) the connection; returns a disposer. */
+  readonly start: (bridge: DesktopBridge | null) => () => void;
+  readonly client: () => RomRpcClient | null;
+}
+
+export async function hydrateWorkspaceFromServer(
+  endpoints: RpcEndpoints,
+  store: typeof workspaceStore,
+  bearerToken?: string | null,
+): Promise<void> {
+  store.getState().setConnectionStatus("connecting");
+  const descriptor = await fetchEnvironmentJson<ExecutionEnvironmentDescriptor>(
+    endpoints,
+    ENVIRONMENT_DESCRIPTOR_PATH,
+    { bearerToken: bearerToken ?? null },
+  );
+  if (descriptor !== null) store.getState().setDescriptor(descriptor);
+
+  const snapshot = await fetchEnvironmentJson<ShellSnapshotLike>(endpoints, "/api/orchestration/shell", {
+    bearerToken: bearerToken ?? null,
+  });
+  if (snapshot !== null) {
+    store.getState().syncProjects(
+      snapshot.projects.map((project) => ({
+        id: project.id,
+        title: project.title,
+        workspaceRoot: project.workspaceRoot,
+        pinnedAt: project.pinnedAt ?? null,
+        archivedAt: project.archivedAt ?? null,
+      })),
+    );
+    store.getState().syncThreads(
+      snapshot.threads.map((thread) => ({
+        id: thread.id,
+        projectId: thread.projectId,
+        title: thread.title,
+        status: thread.status,
+        pinnedAt: thread.pinnedAt ?? null,
+        archivedAt: thread.archivedAt ?? null,
+        settledAt: thread.settledAt ?? null,
+        snoozedUntil: thread.snoozedUntil ?? null,
+        updatedAt: thread.updatedAt,
+        itemCount: thread.itemCount,
+      })),
+    );
+  }
+  store.getState().setConnectionStatus("open");
+}
+
+export function createWorkspaceConnection(
+  store: typeof workspaceStore = workspaceStore,
+): WorkspaceConnection {
+  let client: RomRpcClient | null = null;
+
+  return {
+    client: () => client,
+    start: (bridge) => {
+      client?.close();
+      const bootstraps =
+        bridge !== null && isTauriRuntime() ? bridge.getLocalEnvironmentBootstraps() : undefined;
+      const endpoints =
+        bootstraps === undefined
+          ? resolveRpcEndpoints()
+          : resolveRpcEndpoints({ bootstraps });
+      if (endpoints === null) {
+        store.getState().setConnectionStatus("closed", "No serving origin");
+        return () => undefined;
+      }
+
+      const rpc = new RomRpcClient(
+        { endpoints, bearerToken: null },
+        {
+          onStateChange: (state: ConnectionState) => {
+            store.getState().setConnectionStatus(state);
+          },
+          onNotification: (tag, payload) => {
+            const record: Record<string, unknown> =
+              typeof payload === "object" && payload !== null
+                ? (payload as Record<string, unknown>)
+                : {};
+            const threadId = record["threadId"];
+            if (tag === "orchestration.subscribeThread" && typeof threadId === "string") {
+              store.getState().openThread(threadId);
+            }
+          },
+          onDefect: (defect) => {
+            const message = defect["message"];
+            store
+              .getState()
+              .setConnectionStatus("reconnecting", typeof message === "string" ? message : null);
+          },
+        },
+      );
+      client = rpc;
+      rpc.connect();
+      void hydrateWorkspaceFromServer(endpoints, store).catch((cause: unknown) => {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        store.getState().setConnectionStatus("failed", message);
+      });
+
+      return () => {
+        rpc.close();
+        if (client === rpc) client = null;
+      };
+    },
+  };
+}
+
+/** The app's singleton connection. */
+export const workspaceConnection = createWorkspaceConnection();

@@ -25,7 +25,11 @@ declare module "bun:test" {
     toContain(expected: unknown): void;
     toHaveLength(expected: number): void;
     toMatch(pattern: RegExp | string): void;
-    toThrow(expected?: string | RegExp): void;
+    /**
+     * `bun test` accepts a message, a pattern, or an error class. `never[]` is
+     * the standard trick that lets any constructor be passed here.
+     */
+    toThrow(expected?: string | RegExp | (new (...args: Array<never>) => Error)): void;
   }
 
   export function expect(value?: unknown): MatchResult;
