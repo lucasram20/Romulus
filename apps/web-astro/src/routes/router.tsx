@@ -1,0 +1,149 @@
+import {
+  createBrowserHistory,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+  useNavigate,
+} from "@tanstack/react-router";
+import { useEffect, type ReactNode } from "react";
+
+import { SettingsView } from "~/components/SettingsView";
+import { ThreadView } from "~/components/ThreadView";
+import { WelcomeView } from "~/components/WelcomeView";
+import { WorkspaceView } from "~/components/WorkspaceView";
+import { useI18n } from "~/i18n/I18nProvider";
+
+/**
+ * Code-based TanStack Router tree for the static Astro SPA: `/`, the full
+ * thread view, settings, and onboarding. Browser history serves the SPA
+ * fallback; memory history covers non-URL hosts (tests, embedded shells).
+ */
+
+const WorkspaceRoute = () => <WorkspaceView />;
+
+const ThreadRoute = () => {
+  const { threadId } = threadRoute.useParams();
+  return <ThreadView threadId={threadId} />;
+};
+
+const SettingsRoute = () => <SettingsView />;
+
+const WelcomeRoute = () => <WelcomeView />;
+
+const NotFoundRoute = () => {
+  const navigate = useNavigate();
+  useEffect(() => {
+    void navigate({ to: "/", replace: true });
+  }, [navigate]);
+  return null;
+};
+
+function RootShell({ children }: { readonly children?: ReactNode }) {
+  const { t } = useI18n();
+  return (
+    <div className="flex h-dvh w-full flex-col">
+      <nav className="border-border bg-card flex items-center gap-1 border-b px-3 py-1.5 text-sm">
+        <span className="mr-2 font-semibold tracking-tight">Rom</span>
+        <a className="text-muted-foreground hover:text-foreground rounded px-2 py-1" href="/">
+          {t("nav.workspace")}
+        </a>
+        <a className="text-muted-foreground hover:text-foreground rounded px-2 py-1" href="/settings">
+          {t("nav.settings")}
+        </a>
+      </nav>
+      <div className="min-h-0 flex-1">{children ?? <Outlet />}</div>
+    </div>
+  );
+}
+
+export const rootRoute = createRootRoute({
+  component: RootShell,
+  notFoundComponent: NotFoundRoute,
+});
+
+export const indexRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  component: WorkspaceRoute,
+});
+
+export const threadRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/threads/$threadId",
+  component: ThreadRoute,
+});
+
+export const settingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/settings",
+  component: SettingsRoute,
+});
+
+export const welcomeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/welcome",
+  component: WelcomeRoute,
+});
+
+export const routeTree = rootRoute.addChildren([
+  indexRoute,
+  threadRoute,
+  settingsRoute,
+  welcomeRoute,
+]);
+
+export interface RouteLike {
+  /** TanStack keeps the declared path on `options`, not on the route object. */
+  readonly options?: { readonly path?: string };
+  readonly children?: ReadonlyArray<RouteLike>;
+}
+
+function joinRoutePath(parent: string, declared: string): string {
+  if (declared.startsWith("/")) return declared;
+  if (declared === "") return parent;
+  const base = parent === "/" ? "" : parent;
+  return `${base}/${declared}`;
+}
+
+/** Flattens the route tree into the absolute path patterns it registers. */
+export function routePaths(
+  route: RouteLike = routeTree as unknown as RouteLike,
+  parent = "",
+): Array<string> {
+  const declared = route.options?.path ?? (parent === "" ? "/" : "");
+  const full = joinRoutePath(parent, declared);
+  const children = route.children;
+  if (children === undefined || children.length === 0) return [full === "" ? "/" : full];
+  return children.flatMap((child) => routePaths(child, full));
+}
+
+export type RomRouter = ReturnType<typeof createRomRouter>;
+
+/** Browser history on http(s) pages; memory history elsewhere (tests, embeds). */
+function defaultHistory() {
+  const protocol = typeof window === "undefined" ? null : window.location.protocol;
+  if (protocol !== "http:" && protocol !== "https:") {
+    const location = typeof window === "undefined" ? null : window.location;
+    const initial =
+      location === null
+        ? "/"
+        : `${location.pathname}${location.search}${location.hash}`;
+    return createMemoryHistory({ initialEntries: [initial] });
+  }
+  return createBrowserHistory();
+}
+
+export function createRomRouter(history = defaultHistory()) {
+  return createRouter({
+    routeTree,
+    history,
+    defaultPreload: "intent",
+  });
+}
+
+export function RomulusRouterProvider() {
+  return <RouterProvider router={createRomRouter()} />;
+}
