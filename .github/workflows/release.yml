@@ -7,11 +7,15 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.1.13). Defaults to apps/desktop/package.json version when blank."
+        description: "Release version (e.g. 0.2.0). Defaults to apps/desktop-tauri/package.json version when blank."
         required: false
         default: ""
       draft:
         description: "Create as a draft GitHub Release"
+        type: boolean
+        default: false
+      skip_publish:
+        description: "Build and verify all platform artifacts without creating a GitHub Release"
         type: boolean
         default: false
 
@@ -21,10 +25,11 @@ permissions:
 jobs:
   privacy-audit:
     name: Privacy Audit Gate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       version: ${{ steps.resolve.outputs.version }}
+      mobile_version: ${{ steps.resolve.outputs.mobile_version }}
       tag: ${{ steps.resolve.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
@@ -42,9 +47,10 @@ jobs:
           elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
           else
-            VERSION="$(node -p "require('./apps/desktop/package.json').version")"
+            VERSION="$(node -p "require('./apps/desktop-tauri/package.json').version")"
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "mobile_version=${VERSION%%-*}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
 
   build-windows-x64:
@@ -53,9 +59,9 @@ jobs:
     with:
       label: windows-x64
       runner: windows-latest
-      platform: win
-      target: nsis
+      platform: win32
       arch: x64
+      bundles: nsis
       version: ${{ needs.privacy-audit.outputs.version }}
 
   build-macos-arm64:
@@ -64,9 +70,9 @@ jobs:
     with:
       label: macos-arm64
       runner: macos-latest
-      platform: mac
-      target: dmg
+      platform: darwin
       arch: arm64
+      bundles: app
       version: ${{ needs.privacy-audit.outputs.version }}
 
   build-linux-x64:
@@ -76,8 +82,8 @@ jobs:
       label: linux-x64
       runner: ubuntu-24.04
       platform: linux
-      target: AppImage
       arch: x64
+      bundles: deb,appimage
       version: ${{ needs.privacy-audit.outputs.version }}
 
   build-mobile-android:
@@ -114,7 +120,7 @@ jobs:
         env:
           APP_VARIANT: production
           MOBILE_VERSION_POLICY: appVersion
-          T3CODE_MOBILE_VERSION: ${{ needs.privacy-audit.outputs.version }}
+          T3CODE_MOBILE_VERSION: ${{ needs.privacy-audit.outputs.mobile_version }}
           EXPO_NO_GIT_STATUS: "1"
           CI: "1"
         run: vp exec expo prebuild --platform android --clean --no-install
@@ -123,7 +129,7 @@ jobs:
         env:
           APP_VARIANT: production
           MOBILE_VERSION_POLICY: appVersion
-          T3CODE_MOBILE_VERSION: ${{ needs.privacy-audit.outputs.version }}
+          T3CODE_MOBILE_VERSION: ${{ needs.privacy-audit.outputs.mobile_version }}
           NODE_ENV: production
         run: |
           chmod +x gradlew
@@ -193,7 +199,7 @@ jobs:
         env:
           APP_VARIANT: production
           MOBILE_VERSION_POLICY: appVersion
-          T3CODE_MOBILE_VERSION: ${{ needs.privacy-audit.outputs.version }}
+          T3CODE_MOBILE_VERSION: ${{ needs.privacy-audit.outputs.mobile_version }}
           T3CODE_IOS_PERSONAL_TEAM: "1"
           T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID: com.lucasram20.romulus
           EXPO_NO_GIT_STATUS: "1"
@@ -208,7 +214,7 @@ jobs:
           VERSION: ${{ needs.privacy-audit.outputs.version }}
           APP_VARIANT: production
           MOBILE_VERSION_POLICY: appVersion
-          T3CODE_MOBILE_VERSION: ${{ needs.privacy-audit.outputs.version }}
+          T3CODE_MOBILE_VERSION: ${{ needs.privacy-audit.outputs.mobile_version }}
           T3CODE_IOS_PERSONAL_TEAM: "1"
           T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID: com.lucasram20.romulus
           NODE_ENV: production
@@ -260,7 +266,7 @@ jobs:
       - build-linux-x64
       - build-mobile-android
       - build-mobile-ios
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Download release artifacts
@@ -275,7 +281,14 @@ jobs:
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
           ls -lh
+      - name: Upload SHA256SUMS artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: romulus-release-checksums
+          path: dist-release/SHA256SUMS
+          if-no-files-found: error
       - name: Publish to GitHub Releases
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.skip_publish }}
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.privacy-audit.outputs.tag }}
@@ -283,14 +296,14 @@ jobs:
           draft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
           generate_release_notes: true
           body: |
-            Zero-telemetry, privacy-first open-source release builds of **Romulus** (independent MIT-licensed fork of `pingdotgg/t3code`).
+            Zero-telemetry, privacy-first open-source release builds of **Romulus** (Tauri v2 + pure Rust + Astro/React on Desktop/CLI/Web; React Native / Expo + Kotlin/Swift on Mobile).
 
             ### Included Artifacts
-            - **Windows (x64):** `Romulus-Setup-${{ needs.privacy-audit.outputs.version }}-x64.exe` (NSIS installer)
-            - **macOS (Apple Silicon):** `Romulus-${{ needs.privacy-audit.outputs.version }}-arm64.dmg` & `.zip`
-            - **Linux (x64):** `Romulus-x86_64.AppImage` & `Romulus-${{ needs.privacy-audit.outputs.version }}-amd64.deb`
-            - **Android (arm64):** `Romulus-${{ needs.privacy-audit.outputs.version }}-android-arm64.apk`
-            - **iOS (unsigned sideload IPA):** `Romulus-${{ needs.privacy-audit.outputs.version }}-ios-unsigned.ipa` (sideload with AltStore, SideStore, TrollStore, or Sideloadly)
+            - **Windows (x64 — Tauri v2 + Native CLI):** `Romulus-Setup-${{ needs.privacy-audit.outputs.version }}-x64.exe` (NSIS installer), `rom-${{ needs.privacy-audit.outputs.version }}-win32-x64.zip`
+            - **macOS (Apple Silicon — Tauri v2 + Native CLI):** `Romulus-${{ needs.privacy-audit.outputs.version }}-arm64.dmg`, `Romulus-${{ needs.privacy-audit.outputs.version }}-arm64.zip`, `rom-${{ needs.privacy-audit.outputs.version }}-darwin-arm64.tar.gz`
+            - **Linux (x64 — Tauri v2 + Native CLI):** `Romulus-${{ needs.privacy-audit.outputs.version }}-x86_64.AppImage`, `Romulus-${{ needs.privacy-audit.outputs.version }}-amd64.deb`, `rom-${{ needs.privacy-audit.outputs.version }}-linux-x64.tar.gz`
+            - **Android (arm64 — React Native / Expo):** `Romulus-${{ needs.privacy-audit.outputs.version }}-android-arm64.apk`
+            - **iOS (arm64 Unsigned Sideload IPA — React Native / Expo):** `Romulus-${{ needs.privacy-audit.outputs.version }}-ios-unsigned.ipa` (sideload with AltStore, SideStore, TrollStore, or Sideloadly)
             - **Integrity:** `SHA256SUMS`
 
             All builds passed the automated `audit:privacy` guardrail confirming zero outbound telemetry endpoints, PostHog keys, Axiom relay exporters, or `expo-observe` crash reporters.
