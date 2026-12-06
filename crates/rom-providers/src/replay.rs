@@ -499,6 +499,7 @@ impl ProviderAdapter for ReplayProviderAdapter {
                 supports_images: false,
                 supports_streaming: true,
                 context_window: Some(1_000_000),
+                ..ProviderModelInfo::default()
             }],
             constraints: vec![
                 "deterministic offline replay; never contacts a network provider".to_string(),
