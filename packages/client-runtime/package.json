@@ -243,6 +243,18 @@
       "types": "./src/state/revisionedQuery.ts",
       "default": "./src/state/revisionedQuery.ts"
     },
+    "./state/romPetState": {
+      "types": "./src/state/romPetState.ts",
+      "default": "./src/state/romPetState.ts"
+    },
+    "./state/romContextBudget": {
+      "types": "./src/state/romContextBudget.ts",
+      "default": "./src/state/romContextBudget.ts"
+    },
+    "./state/romVialMetrics": {
+      "types": "./src/state/romVialMetrics.ts",
+      "default": "./src/state/romVialMetrics.ts"
+    },
     "./state/auth": {
       "types": "./src/state/auth.ts",
       "default": "./src/state/auth.ts"

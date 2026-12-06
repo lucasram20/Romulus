@@ -90,6 +90,21 @@ export const ServerProviderModel = Schema.Struct({
   // application text generation. Absent means supported.
   supportsTextGeneration: Schema.optional(Schema.Boolean),
   capabilities: Schema.NullOr(ModelCapabilities),
+  /**
+   * Context and output limits the provider reports for this model, so clients can size the
+   * Context Vial before the first live usage update. Absent means the server does not know.
+   */
+  limits: Schema.optional(
+    Schema.Struct({
+      contextWindowTokens: Schema.optional(PositiveInt),
+      /** Token sizes selectable through a context-window option, keyed by option id, such as `{"1m": 1048576}`. */
+      contextWindowOptionTokens: Schema.optional(Schema.Record(Schema.String, PositiveInt)),
+      maxInputTokens: Schema.optional(PositiveInt),
+      maxOutputTokens: Schema.optional(PositiveInt),
+      /** True when the output budget is carved from the context window instead of added to it. */
+      sharedOutputBudget: Schema.optional(Schema.Boolean),
+    }),
+  ),
 });
 export type ServerProviderModel = typeof ServerProviderModel.Type;
 
