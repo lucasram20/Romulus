@@ -59,18 +59,20 @@ pub struct ManifestModel {
 #[serde(rename_all = "camelCase")]
 pub struct ManifestOptionDescriptor {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[serde(rename = "type", default)]
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<ManifestOptionChoice>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_value: Option<Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_injected_values: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
 }
 
 /// One selectable choice inside a manifest option descriptor.
@@ -78,11 +80,11 @@ pub struct ManifestOptionDescriptor {
 #[serde(rename_all = "camelCase")]
 pub struct ManifestOptionChoice {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_default: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 
@@ -90,7 +92,7 @@ pub struct ManifestOptionChoice {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManifestCapabilities {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub option_descriptors: Vec<ManifestOptionDescriptor>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -265,6 +267,18 @@ impl ModelManifest {
         alias: &str,
     ) -> Option<&'a ManifestModel> {
         find_catalog_model(self.providers.get(provider)?, alias)
+    }
+
+    /// Full wire-ready `capabilities` JSON object (including `optionDescriptors`) for one model.
+    pub fn model_capabilities_json(&self, provider: &str, slug: &str) -> Option<Value> {
+        let catalog = self.providers.get(provider)?;
+        let model = find_catalog_model(catalog, slug)?;
+        let capabilities = model
+            .profile
+            .as_ref()
+            .and_then(|profile| catalog.profiles.get(profile))
+            .and_then(|profile| profile.capabilities.as_ref())?;
+        serde_json::to_value(capabilities).ok()
     }
 
     /// Interactive option specs declared by a model's profile.

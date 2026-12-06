@@ -13,8 +13,12 @@ use rom_protocol::scopes::AuthEnvironmentScope;
 use rom_providers::adapter::{
     ProviderDescriptor, ProviderDriverKind, ProviderModelInfo, RuntimeMode as ProviderRuntimeMode,
 };
-use rom_providers::drivers::process::{BinaryResolver, read_version};
+use rom_providers::drivers::process::{
+    BinaryResolver, read_version, resolve_managed_antigravity_binary_in,
+    resolve_managed_tool_binary_in,
+};
 use rom_providers::manifest::ModelManifest;
+use rom_providers::registry::manifest_key_for_kind;
 use rom_runtime::assets::SignAssetOptions;
 use rom_runtime::auth::{
     AuthenticatedSession, CreatePairingLink, GuestShareClaim, GuestShareState, GuestShareStatus,
@@ -220,18 +224,198 @@ fn resolve_instance_enabled(driver: &str, cfg: Option<&Value>) -> bool {
         .unwrap_or_else(|| default_enabled_for_driver(driver))
 }
 
-fn models_to_wire_json(models: &[ProviderModelInfo]) -> Vec<Value> {
+/// Extracts a clean semver-like version string from noisy CLI `--version` output
+/// (e.g. `python.exe C:\...\vibe-acp 3.1.4` -> `3.1.4`, `v2.1.336 (Claude Code)` -> `2.1.336`,
+/// `agy_acp_server_1.5.24` -> `1.5.24`).
+fn extract_clean_version(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Scan whitespace-separated tokens for a `major.minor[.patch]` version (optionally prefixed
+    // by `v` or `agy_acp_server_`).
+    for token in trimmed.split_whitespace() {
+        let stripped = token
+            .trim_matches(|ch: char| matches!(ch, '(' | ')' | '[' | ']' | ',' | ';'))
+            .trim_start_matches("agy_acp_server_")
+            .trim_start_matches(['v', 'V']);
+        let mut parts = stripped.split('.');
+        let Some(major) = parts.next() else {
+            continue;
+        };
+        let Some(minor) = parts.next() else {
+            continue;
+        };
+        if !major.is_empty()
+            && major.chars().all(|ch| ch.is_ascii_digit())
+            && !minor.is_empty()
+            && minor.chars().take_while(|ch| ch.is_ascii_digit()).count() > 0
+        {
+            return Some(stripped.to_owned());
+        }
+    }
+    Some(trimmed.to_owned())
+}
+
+fn default_setup_for_driver(driver: &str) -> Option<Value> {
+    match driver {
+        "antigravity" => Some(json!({
+            "canAuthenticate": true,
+            "canInstall": true,
+        })),
+        "acpRegistry" => Some(json!({
+            "canAuthenticate": true,
+            "canInstall": false,
+        })),
+        _ => None,
+    }
+}
+
+/// Resolves Romulus/legacy home roots from `services.config.state_dir` (`<home>/userdata`).
+///
+/// In-memory test servers return an empty list so tests stay completely isolated from the host.
+/// Non-home temporary `state_dir`s only include their own parent directory, while the live
+/// `~/.rom/userdata` directory also falls back to `~/.t3` for Electron 0.1.x upgrades.
+pub(crate) fn home_roots_for_services(services: &ServerServices) -> Vec<PathBuf> {
+    if services.config.in_memory {
+        return Vec::new();
+    }
+    let mut roots = Vec::new();
+    let Some(parent) = services.config.state_dir.parent() else {
+        return roots;
+    };
+    roots.push(parent.to_path_buf());
+    if let Some(home) = dirs::home_dir() {
+        let live_rom = home.join(".rom");
+        let live_t3 = home.join(".t3");
+        if parent == live_rom && !roots.contains(&live_t3) {
+            roots.push(live_t3);
+        } else if parent == live_t3 && !roots.contains(&live_rom) {
+            roots.push(live_rom);
+        }
+    }
+    roots
+}
+
+fn read_cached_provider_snapshot(roots: &[PathBuf], instance_id: &str) -> Option<Value> {
+    let trimmed = instance_id.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return None;
+    }
+    for root in roots {
+        let path = root.join("caches").join(format!("{trimmed}.json"));
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+            && parsed.is_object()
+        {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+fn normalize_manifest_capabilities(
+    driver_kind: ProviderDriverKind,
+    model: &ProviderModelInfo,
+    manifest: Option<&ModelManifest>,
+) -> Value {
+    if let Some(manifest) = manifest {
+        let key = manifest_key_for_kind(driver_kind);
+        if let Some(caps) = manifest.model_capabilities_json(key, model.id.trim())
+            && caps
+                .get("optionDescriptors")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| !arr.is_empty())
+        {
+            return caps;
+        }
+    }
+    if model.options.is_empty() {
+        return Value::Null;
+    }
+    let descriptors: Vec<Value> = model
+        .options
+        .iter()
+        .filter(|opt| !opt.id.trim().is_empty())
+        .map(|opt| {
+            let label = match opt.id.as_str() {
+                "effort" | "reasoningEffort" => "Reasoning",
+                "thought_level" | "thinking" => "Thinking",
+                "fastMode" => "Fast Mode",
+                "contextWindow" => "Context Window",
+                other => other,
+            };
+            let is_boolean = opt.values.len() == 2
+                && opt.values.iter().any(|v| v == "true")
+                && opt.values.iter().any(|v| v == "false");
+            if is_boolean {
+                json!({
+                    "id": opt.id,
+                    "label": label,
+                    "type": "boolean",
+                })
+            } else {
+                let choices: Vec<Value> = opt
+                    .values
+                    .iter()
+                    .map(|val| {
+                        let mut choice = json!({
+                            "id": val,
+                            "label": val,
+                        });
+                        if opt.default.as_deref() == Some(val.as_str())
+                            && let Some(obj) = choice.as_object_mut()
+                        {
+                            obj.insert("isDefault".to_owned(), Value::Bool(true));
+                        }
+                        choice
+                    })
+                    .collect();
+                json!({
+                    "id": opt.id,
+                    "label": label,
+                    "type": "select",
+                    "options": choices,
+                })
+            }
+        })
+        .collect();
+    if descriptors.is_empty() {
+        Value::Null
+    } else {
+        json!({ "optionDescriptors": descriptors })
+    }
+}
+
+fn models_to_wire_json(
+    driver_kind: ProviderDriverKind,
+    models: &[ProviderModelInfo],
+    manifest: Option<&ModelManifest>,
+) -> Vec<Value> {
+    let manifest_key = manifest_key_for_kind(driver_kind);
+    let default_slug = manifest.and_then(|m| m.default_chat_model(manifest_key));
+    let has_explicit_default =
+        default_slug.is_some_and(|slug| models.iter().any(|model| model.id.trim() == slug));
     models
         .iter()
         .filter(|model| !model.id.trim().is_empty())
         .enumerate()
         .map(|(index, model)| {
+            let slug = model.id.trim();
+            let manifest_entry = manifest.and_then(|m| m.resolve_model_alias(manifest_key, slug));
             let name = model
                 .label
                 .as_deref()
                 .map(str::trim)
                 .filter(|label| !label.is_empty())
-                .unwrap_or(model.id.trim());
+                .or_else(|| manifest_entry.map(|entry| entry.name.as_str()))
+                .unwrap_or(slug);
             let mut limits = Map::new();
             if let Some(ctx) = model.context_window.filter(|&v| v > 0) {
                 limits.insert("contextWindowTokens".to_owned(), json!(ctx));
@@ -245,26 +429,132 @@ fn models_to_wire_json(models: &[ProviderModelInfo]) -> Vec<Value> {
             if let Some(shared) = model.shared_output_budget {
                 limits.insert("sharedOutputBudget".to_owned(), Value::Bool(shared));
             }
+            let is_default = if has_explicit_default {
+                default_slug == Some(slug)
+            } else {
+                index == 0
+            };
+            let capabilities = normalize_manifest_capabilities(driver_kind, model, manifest);
             let mut row = json!({
-                "slug": model.id.trim(),
+                "slug": slug,
                 "name": name,
                 "isCustom": false,
-                "isDefault": index == 0,
-                "capabilities": Value::Null,
+                "isDefault": is_default,
+                "capabilities": capabilities,
             });
-            if !limits.is_empty()
-                && let Some(obj) = row.as_object_mut()
-            {
-                obj.insert("limits".to_owned(), Value::Object(limits));
+            if let Some(obj) = row.as_object_mut() {
+                if !limits.is_empty() {
+                    obj.insert("limits".to_owned(), Value::Object(limits));
+                }
+                if let Some(entry) = manifest_entry {
+                    if !entry.aliases.is_empty() {
+                        obj.insert("aliases".to_owned(), json!(entry.aliases));
+                    }
+                    if let Some(sub) = entry
+                        .sub_provider
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        obj.insert("subProvider".to_owned(), Value::String(sub.to_owned()));
+                    }
+                }
             }
             row
         })
         .collect()
 }
 
-pub(crate) fn provider_descriptor_to_server_provider(
+/// Applies rich cached provider metadata from Electron 0.1.x / Romulus (`~/.rom/caches/<id>.json`)
+/// while preserving live probe health (`installed`, `enabled`, `status`).
+fn apply_cached_provider_snapshot(provider: &mut Value, cached: &Value) {
+    let Some(obj) = provider.as_object_mut() else {
+        return;
+    };
+    let Some(cache_obj) = cached.as_object() else {
+        return;
+    };
+    let installed = obj
+        .get("installed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    // Hydrate discovered models (including capabilities/optionDescriptors, aliases, limits)
+    // whenever the cache has a valid non-empty model list.
+    if let Some(cached_models) = cache_obj.get("models").and_then(Value::as_array) {
+        let valid_models: Vec<Value> = cached_models
+            .iter()
+            .filter(|item| {
+                item.get("slug")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                    && item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+            })
+            .cloned()
+            .collect();
+        if !valid_models.is_empty() {
+            obj.insert("models".to_owned(), Value::Array(valid_models));
+        }
+    }
+
+    if installed {
+        if let Some(cached_auth) = cache_obj.get("auth").filter(|v| v.is_object())
+            && cached_auth.get("status").and_then(Value::as_str) == Some("authenticated")
+        {
+            obj.insert("auth".to_owned(), cached_auth.clone());
+        }
+        let missing_version = obj
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_none_or(str::is_empty);
+        if missing_version
+            && let Some(cached_ver) = cache_obj
+                .get("version")
+                .and_then(Value::as_str)
+                .and_then(extract_clean_version)
+        {
+            obj.insert("version".to_owned(), Value::String(cached_ver));
+        }
+    }
+
+    for key in [
+        "setup",
+        "slashCommands",
+        "skills",
+        "usageLimits",
+        "nativeSessions",
+        "configurableProviders",
+        "showInteractionModeToggle",
+        "supportsConversationRollback",
+        "reportsContextWindow",
+        "supportedRuntimeModes",
+        "continuation",
+    ] {
+        if let Some(val) = cache_obj.get(key)
+            && !val.is_null()
+        {
+            obj.insert(key.to_owned(), val.clone());
+        }
+    }
+    if obj.get("iconUrl").is_none()
+        && let Some(icon_url) = cache_obj
+            .get("iconUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+    {
+        obj.insert("iconUrl".to_owned(), Value::String(icon_url.to_owned()));
+    }
+}
+
+pub(crate) fn provider_descriptor_to_server_provider_with_manifest(
     desc: &ProviderDescriptor,
     checked_at: &str,
+    manifest: Option<&ModelManifest>,
 ) -> Value {
     let driver = wire_provider_driver_kind(desc.driver_kind);
     let instance_id = sanitize_provider_slug(&desc.provider_instance_id, driver);
@@ -273,12 +563,7 @@ pub(crate) fn provider_descriptor_to_server_provider(
     } else {
         desc.display_name.trim()
     };
-    let version = desc
-        .version
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
+    let version = desc.version.as_deref().and_then(extract_clean_version);
     let supported_modes: Vec<&'static str> = if desc.runtime_modes.is_empty() {
         vec![
             "approval-required",
@@ -293,7 +578,7 @@ pub(crate) fn provider_descriptor_to_server_provider(
             .map(wire_provider_runtime_mode)
             .collect()
     };
-    let models = models_to_wire_json(&desc.models);
+    let models = models_to_wire_json(desc.driver_kind, &desc.models, manifest);
 
     let enabled = default_enabled_for_driver(driver);
     let status = if !enabled {
@@ -330,18 +615,29 @@ pub(crate) fn provider_descriptor_to_server_provider(
         "slashCommands": [],
         "skills": [],
     });
-    if !desc.available
-        && let Some(reason) = desc
-            .constraints
-            .iter()
-            .rev()
-            .map(|s| s.trim())
-            .find(|s| !s.is_empty())
-        && let Some(obj) = provider.as_object_mut()
-    {
-        obj.insert("message".to_owned(), Value::String(reason.to_owned()));
+    if let Some(obj) = provider.as_object_mut() {
+        if let Some(setup) = default_setup_for_driver(driver) {
+            obj.insert("setup".to_owned(), setup);
+        }
+        if !desc.available
+            && let Some(reason) = desc
+                .constraints
+                .iter()
+                .rev()
+                .map(|s| s.trim())
+                .find(|s| !s.is_empty())
+        {
+            obj.insert("message".to_owned(), Value::String(reason.to_owned()));
+        }
     }
     provider
+}
+
+pub(crate) fn provider_descriptor_to_server_provider(
+    desc: &ProviderDescriptor,
+    checked_at: &str,
+) -> Value {
+    provider_descriptor_to_server_provider_with_manifest(desc, checked_at, None)
 }
 
 fn driver_kind_from_wire(driver: &str) -> ProviderDriverKind {
@@ -429,9 +725,17 @@ fn candidate_binaries_for_configured_instance(
 async fn probe_custom_instance_binary(
     driver: &str,
     cfg: &Value,
+    home_roots: &[PathBuf],
 ) -> (bool, Option<String>, Option<String>) {
     let kind = driver_kind_from_wire(driver);
     let (explicit, candidates) = candidate_binaries_for_configured_instance(driver, cfg);
+    let agent_id = cfg
+        .get("config")
+        .and_then(|c| c.get("agentId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     let resolver = if let Some(path) = explicit {
         BinaryResolver::new(path.to_string_lossy().into_owned()).with_explicit_path(path)
     } else if let Some((first, rest)) = candidates.split_first() {
@@ -439,13 +743,25 @@ async fn probe_custom_instance_binary(
         for candidate in rest {
             r = r.with_candidate(candidate.clone());
         }
+        if driver == "antigravity"
+            && let Some(managed) = resolve_managed_antigravity_binary_in(home_roots)
+        {
+            r = r.with_managed_path(managed);
+        } else if let Some(agent_id) = agent_id {
+            let name_refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
+            if let Some(managed) = resolve_managed_tool_binary_in(home_roots, agent_id, &name_refs)
+            {
+                r = r.with_managed_path(managed);
+            }
+        }
         r
     } else {
         return (false, None, Some("CLI not detected on PATH.".to_owned()));
     };
     match resolver.resolve() {
         Ok(path) => {
-            let version = read_version(kind, &path, &["--version".to_owned()]).await;
+            let raw_version = read_version(kind, &path, &["--version".to_owned()]).await;
+            let version = raw_version.as_deref().and_then(extract_clean_version);
             (true, version, None)
         }
         Err(err) => (false, None, Some(err.to_string())),
@@ -505,143 +821,205 @@ async fn build_server_providers(
     settings: &Value,
     checked_at: &str,
 ) -> Vec<Value> {
+    let home_roots = home_roots_for_services(services);
+    let manifest = services.providers.manifest();
     let raw_providers = services.providers.probe_all_with_models().await;
     let mut providers: Vec<Value> = raw_providers
         .iter()
-        .map(|desc| provider_descriptor_to_server_provider(desc, checked_at))
+        .map(|desc| {
+            provider_descriptor_to_server_provider_with_manifest(desc, checked_at, manifest)
+        })
         .collect();
 
-    let Some(instances_map) = settings.get("providerInstances").and_then(Value::as_object) else {
-        return providers;
-    };
-
-    for (raw_id, cfg) in instances_map {
-        let Some(driver) = cfg
-            .get("driver")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let instance_id = sanitize_provider_slug(raw_id, driver);
-        let has_custom_binary = cfg
-            .get("config")
-            .and_then(|c| c.get("binaryPath").or_else(|| c.get("command")))
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
-
-        if let Some(existing) = providers.iter_mut().find(|entry| {
-            entry
-                .get("instanceId")
-                .and_then(Value::as_str)
-                .is_some_and(|id| id == instance_id)
-        }) {
-            if has_custom_binary {
-                let (installed, version, message) = probe_custom_instance_binary(driver, cfg).await;
-                if let Some(obj) = existing.as_object_mut() {
-                    obj.insert("installed".to_owned(), Value::Bool(installed));
-                    obj.insert(
-                        "version".to_owned(),
-                        version.map_or(Value::Null, Value::String),
-                    );
-                    obj.insert(
-                        "auth".to_owned(),
-                        json!({
-                            "status": if installed { "authenticated" } else { "unknown" }
-                        }),
-                    );
-                    if let Some(msg) = message {
-                        obj.insert("message".to_owned(), Value::String(msg));
-                    } else {
-                        obj.remove("message");
-                    }
-                }
-            }
-            apply_instance_settings_overlay(existing, driver, cfg);
-            continue;
+    // Ensure managed Antigravity binaries inside `<state_dir>/../tools/antigravity-acp` are
+    // detected even when `ROM_HOME` differs from `~/.rom` (e.g. custom profile or tests).
+    if let Some(managed_agy) = resolve_managed_antigravity_binary_in(&home_roots)
+        && let Some(agy) = providers
+            .iter_mut()
+            .find(|entry| entry.get("driver").and_then(Value::as_str) == Some("antigravity"))
+        && agy.get("installed").and_then(Value::as_bool) != Some(true)
+    {
+        let raw_version = read_version(
+            ProviderDriverKind::Antigravity,
+            &managed_agy,
+            &["--version".to_owned()],
+        )
+        .await;
+        let version = raw_version.as_deref().and_then(extract_clean_version);
+        if let Some(obj) = agy.as_object_mut() {
+            obj.insert("installed".to_owned(), Value::Bool(true));
+            obj.insert(
+                "version".to_owned(),
+                version.map_or(Value::Null, Value::String),
+            );
+            obj.insert("auth".to_owned(), json!({ "status": "authenticated" }));
+            obj.remove("message");
+            let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            obj.insert(
+                "status".to_owned(),
+                Value::String(if enabled { "ready" } else { "disabled" }.to_owned()),
+            );
         }
+    }
 
-        // Extra or ACP-registry configured instance (e.g. `acpRegistry_mistral_vibe`).
-        let mut base = providers
-            .iter()
-            .find(|entry| entry.get("driver").and_then(Value::as_str) == Some(driver))
-            .cloned();
-
-        let mut provider = if let Some(mut cloned) = base.take() {
-            if let Some(obj) = cloned.as_object_mut() {
-                obj.insert("instanceId".to_owned(), Value::String(instance_id.clone()));
-            }
-            if has_custom_binary {
-                let (installed, version, message) = probe_custom_instance_binary(driver, cfg).await;
-                if let Some(obj) = cloned.as_object_mut() {
-                    obj.insert("installed".to_owned(), Value::Bool(installed));
-                    obj.insert(
-                        "version".to_owned(),
-                        version.map_or(Value::Null, Value::String),
-                    );
-                    obj.insert(
-                        "auth".to_owned(),
-                        json!({
-                            "status": if installed { "authenticated" } else { "unknown" }
-                        }),
-                    );
-                    if let Some(msg) = message {
-                        obj.insert("message".to_owned(), Value::String(msg));
-                    } else {
-                        obj.remove("message");
-                    }
-                }
-            }
-            cloned
-        } else {
-            let (installed, version, message) = probe_custom_instance_binary(driver, cfg).await;
-            let kind = driver_kind_from_wire(driver);
-            let manifest_models = services.providers.manifest_models_for(kind);
-            let models = models_to_wire_json(&manifest_models);
-            let display_name = cfg
-                .get("displayName")
+    if let Some(instances_map) = settings.get("providerInstances").and_then(Value::as_object) {
+        for (raw_id, cfg) in instances_map {
+            let Some(driver) = cfg
+                .get("driver")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or(driver);
-            let mut row = json!({
-                "instanceId": instance_id,
-                "driver": driver,
-                "displayName": display_name,
-                "reportsContextWindow": true,
-                "supportedRuntimeModes": [
-                    "approval-required",
-                    "auto-accept-edits",
-                    "auto",
-                    "full-access"
-                ],
-                "supportsConversationRollback": false,
-                "supportsTextGeneration": true,
-                "enabled": true,
-                "installed": installed,
-                "version": version,
-                "status": if installed { "ready" } else { "warning" },
-                "auth": {
-                    "status": if installed { "authenticated" } else { "unknown" },
-                },
-                "checkedAt": checked_at,
-                "availability": "available",
-                "models": models,
-                "slashCommands": [],
-                "skills": [],
-            });
-            if !installed
-                && let Some(msg) = message
-                && let Some(obj) = row.as_object_mut()
-            {
-                obj.insert("message".to_owned(), Value::String(msg));
-            }
-            row
-        };
+            else {
+                continue;
+            };
+            let instance_id = sanitize_provider_slug(raw_id, driver);
+            let has_custom_binary = cfg
+                .get("config")
+                .and_then(|c| c.get("binaryPath").or_else(|| c.get("command")))
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
 
-        apply_instance_settings_overlay(&mut provider, driver, cfg);
-        providers.push(provider);
+            if let Some(existing) = providers.iter_mut().find(|entry| {
+                entry
+                    .get("instanceId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id == instance_id)
+            }) {
+                if has_custom_binary {
+                    let (installed, version, message) =
+                        probe_custom_instance_binary(driver, cfg, &home_roots).await;
+                    if let Some(obj) = existing.as_object_mut() {
+                        obj.insert("installed".to_owned(), Value::Bool(installed));
+                        obj.insert(
+                            "version".to_owned(),
+                            version.map_or(Value::Null, Value::String),
+                        );
+                        obj.insert(
+                            "auth".to_owned(),
+                            json!({
+                                "status": if installed { "authenticated" } else { "unknown" }
+                            }),
+                        );
+                        if let Some(msg) = message {
+                            obj.insert("message".to_owned(), Value::String(msg));
+                        } else {
+                            obj.remove("message");
+                        }
+                    }
+                }
+                apply_instance_settings_overlay(existing, driver, cfg);
+                continue;
+            }
+
+            // Extra or ACP-registry configured instance (e.g. `acpRegistry_mistral_vibe`).
+            let mut base = providers
+                .iter()
+                .find(|entry| entry.get("driver").and_then(Value::as_str) == Some(driver))
+                .cloned();
+
+            let mut provider = if let Some(mut cloned) = base.take() {
+                if let Some(obj) = cloned.as_object_mut() {
+                    obj.insert("instanceId".to_owned(), Value::String(instance_id.clone()));
+                }
+                if has_custom_binary {
+                    let (installed, version, message) =
+                        probe_custom_instance_binary(driver, cfg, &home_roots).await;
+                    if let Some(obj) = cloned.as_object_mut() {
+                        obj.insert("installed".to_owned(), Value::Bool(installed));
+                        obj.insert(
+                            "version".to_owned(),
+                            version.map_or(Value::Null, Value::String),
+                        );
+                        obj.insert(
+                            "auth".to_owned(),
+                            json!({
+                                "status": if installed { "authenticated" } else { "unknown" }
+                            }),
+                        );
+                        if let Some(msg) = message {
+                            obj.insert("message".to_owned(), Value::String(msg));
+                        } else {
+                            obj.remove("message");
+                        }
+                    }
+                }
+                cloned
+            } else {
+                let (installed, version, message) =
+                    probe_custom_instance_binary(driver, cfg, &home_roots).await;
+                let kind = driver_kind_from_wire(driver);
+                let manifest_models = services.providers.manifest_models_for(kind);
+                let models = models_to_wire_json(kind, &manifest_models, manifest);
+                let display_name = cfg
+                    .get("displayName")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(driver);
+                let mut row = json!({
+                    "instanceId": instance_id,
+                    "driver": driver,
+                    "displayName": display_name,
+                    "reportsContextWindow": true,
+                    "supportedRuntimeModes": [
+                        "approval-required",
+                        "auto-accept-edits",
+                        "auto",
+                        "full-access"
+                    ],
+                    "supportsConversationRollback": false,
+                    "supportsTextGeneration": true,
+                    "enabled": true,
+                    "installed": installed,
+                    "version": version,
+                    "status": if installed { "ready" } else { "warning" },
+                    "auth": {
+                        "status": if installed { "authenticated" } else { "unknown" },
+                    },
+                    "checkedAt": checked_at,
+                    "availability": "available",
+                    "models": models,
+                    "slashCommands": [],
+                    "skills": [],
+                });
+                if let Some(obj) = row.as_object_mut() {
+                    if let Some(setup) = default_setup_for_driver(driver) {
+                        obj.insert("setup".to_owned(), setup);
+                    }
+                    if !installed && let Some(msg) = message {
+                        obj.insert("message".to_owned(), Value::String(msg));
+                    }
+                }
+                row
+            };
+
+            apply_instance_settings_overlay(&mut provider, driver, cfg);
+            providers.push(provider);
+        }
+    }
+
+    // Hydrate every provider with rich Electron 0.1.x / Romulus cached metadata (models,
+    // reasoning optionDescriptors, auth details, setup, slash commands, skills, usageLimits).
+    for provider in &mut providers {
+        let Some(instance_id) = provider
+            .get("instanceId")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        if let Some(cached) = read_cached_provider_snapshot(&home_roots, &instance_id) {
+            apply_cached_provider_snapshot(provider, &cached);
+        }
+        // Guarantee Antigravity always advertises its setup block so the UI never displays
+        // "Update required — Update this environment to manage Antigravity."
+        if provider.get("driver").and_then(Value::as_str) == Some("antigravity")
+            && provider.get("setup").is_none()
+            && let Some(obj) = provider.as_object_mut()
+            && let Some(setup) = default_setup_for_driver("antigravity")
+        {
+            obj.insert("setup".to_owned(), setup);
+        }
     }
 
     providers
@@ -3185,5 +3563,166 @@ mod tests {
         assert_eq!(row["status"], "ready");
         assert_eq!(row["displayName"], "Mistral Vibe");
         assert_eq!(row["iconUrl"], "https://example.com/vibe.svg");
+    }
+
+    #[test]
+    fn extract_clean_version_strips_wrappers_and_prefixes() {
+        assert_eq!(
+            extract_clean_version(r"python.exe C:\Users\demo\.local\bin\vibe-acp 3.1.4"),
+            Some("3.1.4".to_owned())
+        );
+        assert_eq!(
+            extract_clean_version("v2.1.336 (Claude Code)"),
+            Some("2.1.336".to_owned())
+        );
+        assert_eq!(
+            extract_clean_version("agy_acp_server_1.5.24"),
+            Some("1.5.24".to_owned())
+        );
+        assert_eq!(
+            extract_clean_version("codex-cli 0.163.0"),
+            Some("0.163.0".to_owned())
+        );
+        assert_eq!(extract_clean_version("   "), None);
+    }
+
+    #[test]
+    fn manifest_models_hydrate_option_descriptors_and_defaults() {
+        let manifest = ModelManifest::bundled().expect("bundled manifest must parse");
+        let models = manifest.provider_models("claudeAgent");
+        let wire = models_to_wire_json(ProviderDriverKind::Claude, &models, Some(&manifest));
+        assert!(wire.len() > 1, "expected full claudeAgent catalog");
+        let opus = wire
+            .iter()
+            .find(|item| item["slug"] == "claude-opus-5-5")
+            .expect("claude-opus-5-5 entry");
+        assert_eq!(opus["isDefault"], true);
+        let descriptors = opus["capabilities"]["optionDescriptors"]
+            .as_array()
+            .expect("optionDescriptors array");
+        assert!(
+            descriptors.iter().any(|desc| desc["id"] == "effort"),
+            "expected effort descriptor on claude-opus-5-5"
+        );
+        // Optional fields must be omitted rather than serialized as null for Effect Schema parity.
+        for desc in descriptors {
+            assert!(
+                desc.get("description").is_none_or(|val| !val.is_null()),
+                "description must not be null"
+            );
+            assert!(
+                desc.get("currentValue").is_none_or(|val| !val.is_null()),
+                "currentValue must not be null"
+            );
+        }
+    }
+
+    #[test]
+    fn cached_provider_snapshot_hydrates_models_auth_and_setup_without_faking_install() {
+        let mut live = json!({
+            "instanceId": "antigravity",
+            "driver": "antigravity",
+            "displayName": "Antigravity",
+            "enabled": true,
+            "installed": true,
+            "version": Value::Null,
+            "status": "ready",
+            "auth": { "status": "authenticated" },
+            "models": [{ "slug": "gemini-3-pro", "name": "Gemini 3 Pro", "isCustom": false, "isDefault": true, "capabilities": Value::Null }],
+            "slashCommands": [],
+            "skills": [],
+        });
+        let cached = json!({
+            "version": "1.5.24",
+            "auth": {
+                "status": "authenticated",
+                "type": "oauth-personal",
+                "label": "Google account"
+            },
+            "setup": {
+                "canAuthenticate": true,
+                "canInstall": true
+            },
+            "models": [
+                {
+                    "slug": "gemini-4-neon",
+                    "name": "Gemini 4 Neon",
+                    "isCustom": false,
+                    "isDefault": true,
+                    "capabilities": {
+                        "optionDescriptors": [
+                            {
+                                "id": "thought_level",
+                                "label": "Thinking Level",
+                                "type": "select",
+                                "options": [{ "id": "high", "label": "High" }],
+                                "role": "reasoning"
+                            }
+                        ]
+                    }
+                }
+            ],
+            "slashCommands": [{ "name": "/review", "description": "Review changes" }]
+        });
+        apply_cached_provider_snapshot(&mut live, &cached);
+        assert_eq!(live["version"], "1.5.24");
+        assert_eq!(live["auth"]["label"], "Google account");
+        assert_eq!(live["setup"]["canInstall"], true);
+        assert_eq!(live["models"][0]["slug"], "gemini-4-neon");
+        assert_eq!(
+            live["models"][0]["capabilities"]["optionDescriptors"][0]["id"],
+            "thought_level"
+        );
+        assert_eq!(live["slashCommands"][0]["name"], "/review");
+    }
+
+    #[test]
+    fn managed_tool_resolvers_find_antigravity_and_mistral_vibe() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        #[cfg(all(windows, target_arch = "aarch64"))]
+        let (agy_plat, agy_bin, vibe_plat, vibe_bin) =
+            ("win32-arm64", "agy.exe", "windows-aarch64", "vibe-acp.exe");
+        #[cfg(all(windows, not(target_arch = "aarch64")))]
+        let (agy_plat, agy_bin, vibe_plat, vibe_bin) =
+            ("win32-x64", "agy.exe", "windows-x86_64", "vibe-acp.exe");
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let (agy_plat, agy_bin, vibe_plat, vibe_bin) =
+            ("darwin-arm64", "agy", "darwin-arm64", "vibe-acp");
+        #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+        let (agy_plat, agy_bin, vibe_plat, vibe_bin) =
+            ("darwin-x64", "agy", "darwin-x64", "vibe-acp");
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        let (agy_plat, agy_bin, vibe_plat, vibe_bin) =
+            ("linux-arm64", "agy", "linux-aarch64", "vibe-acp");
+        #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+        let (agy_plat, agy_bin, vibe_plat, vibe_bin) =
+            ("linux-x64", "agy", "linux-x86_64", "vibe-acp");
+
+        let agy_dir = root.join("tools").join("antigravity-acp").join(agy_plat);
+        let agy_ver = agy_dir.join("versions").join("rel-123");
+        std::fs::create_dir_all(&agy_ver).expect("create agy dir");
+        std::fs::write(agy_dir.join("active.json"), r#"{"releaseId":"rel-123"}"#)
+            .expect("write active.json");
+        let agy_exe = agy_ver.join(agy_bin);
+        std::fs::write(&agy_exe, b"bin").expect("write agy bin");
+
+        let vibe_dir = root
+            .join("tools")
+            .join("mistral-vibe")
+            .join("3.2.1")
+            .join(vibe_plat);
+        std::fs::create_dir_all(&vibe_dir).expect("create vibe dir");
+        let vibe_exe = vibe_dir.join(vibe_bin);
+        std::fs::write(&vibe_exe, b"bin").expect("write vibe bin");
+
+        assert_eq!(
+            resolve_managed_antigravity_binary_in(std::slice::from_ref(&root)),
+            Some(agy_exe)
+        );
+        assert_eq!(
+            resolve_managed_tool_binary_in(&[root], "mistral-vibe", &["vibe-acp", "vibe"]),
+            Some(vibe_exe)
+        );
     }
 }

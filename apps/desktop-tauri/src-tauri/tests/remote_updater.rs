@@ -748,23 +748,33 @@ fn packaging_upgrade_hooks_preserve_userdata_and_forbid_pattern_kills() -> TestR
     assert!(nsis_text.contains("!macro NSIS_HOOK_POSTINSTALL"));
     assert!(nsis_text.contains("$LOCALAPPDATA\\Programs\\Romulus"));
     assert!(nsis_text.contains("$PROFILE\\.rom\\userdata\\statev2.sqlite"));
+    assert!(nsis_text.contains("$APPDATA\\t3code-v2"));
+    assert!(nsis_text.contains("$LOCALAPPDATA\\romulus-updater"));
+    assert!(nsis_text.contains("$LOCALAPPDATA\\t3code-updater"));
     assert!(!nsis_text.to_ascii_lowercase().contains("taskkill"));
 
-    // Verify desktop shell startup config: main window starts visible, unused tauri-plugin-updater
-    // (which requires a tauri.conf.json pubkey and crashes startup when absent) is NOT registered,
-    // and single-instance is registered before other plugins.
+    // Verify desktop shell startup config: main window starts hidden with a dark native background
+    // (revealed cleanly once React paints, with a guaranteed fallback reveal timer in lib.rs),
+    // Windows creates a borderless dark window from the start via `tauri.windows.conf.json`,
+    // unused tauri-plugin-updater is NOT registered, and single-instance is registered first.
     let tauri_conf = std::fs::read_to_string(manifest_dir.join("tauri.conf.json"))?;
-    assert!(tauri_conf.contains("\"visible\": true"));
-    assert!(!tauri_conf.contains("\"visible\": false"));
+    assert!(tauri_conf.contains("\"visible\": false"));
+    assert!(tauri_conf.contains("\"backgroundColor\": \"#07090f\""));
     assert!(tauri_conf.contains("\"frontendDist\": \"../../web/dist\""));
     assert!(tauri_conf.contains("\"titleBarStyle\": \"Overlay\""));
     assert!(tauri_conf.contains("\"hiddenTitle\": true"));
+    assert!(tauri_conf.contains("\"compression\": \"lzma\""));
     assert!(tauri_conf.contains("http://ipc.localhost"));
     assert!(tauri_conf.contains("'wasm-unsafe-eval'"));
     assert!(tauri_conf.contains("\"installerIcon\": \"./icons/icon.ico\""));
     assert!(tauri_conf.contains("\"sidebarImage\": \"./nsis/sidebar.bmp\""));
     assert!(tauri_conf.contains("\"headerImage\": \"./nsis/header.bmp\""));
     assert!(tauri_conf.contains("\"background\": \"./dmg/dmg-background.png\""));
+    let tauri_win_conf = std::fs::read_to_string(manifest_dir.join("tauri.windows.conf.json"))?;
+    assert!(tauri_win_conf.contains("\"decorations\": false"));
+    assert!(tauri_win_conf.contains("\"shadow\": true"));
+    assert!(tauri_win_conf.contains("\"visible\": false"));
+    assert!(tauri_win_conf.contains("\"backgroundColor\": \"#07090f\""));
     let lib_rs = std::fs::read_to_string(manifest_dir.join("src").join("lib.rs"))?;
     assert!(!lib_rs.contains("tauri_plugin_updater"));
     let single_idx = lib_rs
@@ -781,6 +791,8 @@ fn packaging_upgrade_hooks_preserve_userdata_and_forbid_pattern_kills() -> TestR
     assert!(!lib_rs.contains("StateFlags::DECORATIONS"));
     assert!(lib_rs.contains("#[cfg(target_os = \"macos\")]"));
     assert!(lib_rs.contains("window.set_decorations(false)"));
+    assert!(lib_rs.contains("window.set_background_color"));
+    assert!(lib_rs.contains("fallback_window"));
     assert!(manifest_dir.join("nsis").join("sidebar.bmp").is_file());
     assert!(manifest_dir.join("nsis").join("header.bmp").is_file());
     assert!(

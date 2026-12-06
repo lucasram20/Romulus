@@ -25,8 +25,9 @@ use crate::ws::orchestration::{
     search_single_thread_items, stored_event_to_json,
 };
 use crate::ws::providers_runtime::{
-    list_all_scheduled_tasks, pairing_link_summary_to_json, scheduled_task_to_json,
-    server_get_config, server_get_resource_telemetry_snapshot, session_summary_to_json,
+    home_roots_for_services, list_all_scheduled_tasks, pairing_link_summary_to_json,
+    scheduled_task_to_json, server_get_config, server_get_resource_telemetry_snapshot,
+    session_summary_to_json,
 };
 
 /// Default unacknowledged chunk window per stream before applying backpressure.
@@ -755,12 +756,107 @@ pub(crate) async fn run_stream(
             Ok(())
         }
 
+        WsRpcMethod::ProviderAuthSubscribe => {
+            let instance_id = opt_str(&payload, &["instanceId", "providerInstanceId", "provider"])
+                .unwrap_or_else(|| "antigravity".to_owned());
+            if emitter
+                .send_chunk(json!({
+                    "instanceId": instance_id,
+                    "phase": "idle",
+                    "flowId": Value::Null,
+                    "authorizationUrl": Value::Null,
+                    "expiresAt": Value::Null,
+                    "message": Value::Null,
+                }))
+                .await
+            {
+                emitter.wait_cancelled().await;
+            }
+            Ok(())
+        }
+
+        WsRpcMethod::ProviderInstallSubscribe => {
+            let instance_id = opt_str(&payload, &["instanceId", "providerInstanceId", "provider"])
+                .unwrap_or_else(|| "antigravity".to_owned());
+            let driver = if instance_id.starts_with("acpRegistry") {
+                "acpRegistry"
+            } else if instance_id.starts_with("acpLocal") {
+                "acpLocal"
+            } else if instance_id.starts_with("claude") {
+                "claudeAgent"
+            } else if instance_id.starts_with("codex") {
+                "codex"
+            } else if instance_id.starts_with("cursor") {
+                "cursor"
+            } else if instance_id.starts_with("opencode") {
+                "opencode"
+            } else if instance_id.starts_with("kiro") {
+                "kiro"
+            } else if instance_id.starts_with("pi") {
+                "pi"
+            } else if instance_id.starts_with("muse") {
+                "muse"
+            } else if instance_id.starts_with("fx") {
+                "fx"
+            } else {
+                "antigravity"
+            };
+            let home_roots = home_roots_for_services(services);
+            let managed_path = if driver == "antigravity" {
+                rom_providers::drivers::process::resolve_managed_antigravity_binary_in(&home_roots)
+            } else {
+                None
+            };
+            let installed_version = if managed_path.is_some() {
+                home_roots
+                    .iter()
+                    .find_map(|root| {
+                        let raw = std::fs::read_to_string(
+                            root.join("caches").join(format!("{instance_id}.json")),
+                        )
+                        .ok()?;
+                        serde_json::from_str::<Value>(&raw)
+                            .ok()?
+                            .get("version")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
+                    .or_else(|| Some("installed".to_owned()))
+            } else {
+                None
+            };
+            let mut state = json!({
+                "driver": driver,
+                "operationId": Value::Null,
+                "phase": "idle",
+                "downloadedBytes": 0,
+                "totalBytes": Value::Null,
+                "version": installed_version,
+                "installedVersion": installed_version,
+                "canRemove": managed_path.is_some(),
+                "message": Value::Null,
+            });
+            if let Some(path) = managed_path
+                && let Some(obj) = state.as_object_mut()
+            {
+                obj.insert(
+                    "executablePath".to_owned(),
+                    Value::String(path.to_string_lossy().into_owned()),
+                );
+                obj.insert("source".to_owned(), Value::String("managed".to_owned()));
+            }
+            if emitter.send_chunk(state).await {
+                emitter.wait_cancelled().await;
+            }
+            Ok(())
+        }
+
         WsRpcMethod::OrchestrationSubscribeCommandOutput
         | WsRpcMethod::OrchestrationSubscribePromptSuggestion
         | WsRpcMethod::PeerLinksSubscribeThread
-        | WsRpcMethod::ProviderAuthSubscribe
         | WsRpcMethod::ProviderChatgptHandoffSubscribe
-        | WsRpcMethod::ProviderInstallSubscribe
         | WsRpcMethod::PullRequestsSubscribeLinkedThreadRefreshes
         | WsRpcMethod::PullRequestsSubscribeRefreshes
         | WsRpcMethod::SubscribeDiscoveredLocalServers

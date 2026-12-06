@@ -2,6 +2,26 @@
 
 All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/t3code`) are documented in this file.
 
+## Romulus `v0.2.5` — Provider Parity & Managed Runtime Hydration, Flicker-Free Frameless Launch, Animated Draggable Pets, Kiro Ghost Redesign, Production Task Manager Icons & Leaner Installers
+
+- **Full Electron `0.1.15` Provider Migration, Managed Runtimes & Reasoning Effort Levels (`crates/rom-providers`, `crates/rom-server`):**
+  - Resolved Romulus/legacy managed tool runtimes in `~/.rom/tools/` (with `~/.t3/tools/` fallback) before PATH lookup — detecting managed Antigravity ACP (`antigravity-acp/<platform>/active.json` → `agy.exe`) and managed ACP registry agents such as Mistral Vibe (`mistral-vibe/<ver>/<platform>/vibe-acp.exe`), and stripping noisy wrapper prefixes from CLI version strings.
+  - Hydrated full model catalogs and `capabilities.optionDescriptors` (reasoning effort / thinking levels, aliases, sub-providers, defaults) from the bundled offline `model-manifest.json` AND from existing `~/.rom/caches/<instanceId>.json` (and `~/.t3/caches/`) snapshots, preserving live `installed`/`enabled` status, auth labels, slash commands, skills, and usage limits.
+  - Advertised provider `setup` metadata (`canAuthenticate`, `canInstall`) and aligned `provider.auth.subscribe` (`ProviderAuthState`) and `provider.install.subscribe` (`ProviderInstallState`) stream payloads with `@t3tools/contracts`, removing the spurious _"Update required — Update this environment to manage Antigravity."_ banner.
+- **Flicker-Free Dark Frameless Launch & Minimize/Maximize Parity (`apps/desktop-tauri`, `apps/web`):**
+  - Added `tauri.windows.conf.json` (`decorations: false`, `shadow: true`, `visible: false`, `backgroundColor: "#07090f"`) and updated `tauri.conf.json` (`visible: false`, `backgroundColor: "#07090f"`) so Windows creates a dark borderless window from millisecond 0 without flashing the classic Win32 titlebar or white surface on launch.
+  - Revealed the main window cleanly after the first themed paint (`desktopBridge.revealWindow()` in `main.tsx` + boot-error fallback + 1200 ms Rust safety timer in `lib.rs`), and synchronized native window + WebView2 background colors in `desktop_set_theme` to eliminate white flickering on minimize, restore, and maximize.
+- **Production Desktop & Task Manager Icons + Stale Electron AppData Cleanup (`apps/desktop-tauri`):**
+  - Replaced all Tauri icon targets (`icon.ico`, `icon.icns`, `32x32`..`512x512` PNGs, Store/Square logos) with the crisp rounded-squircle production assets (`assets/prod/romulus-windows.ico`, `romulus-universal-1024.png`, `romulus-macos-1024.png`) so Windows Task Manager, taskbar, and installers show a single consistent Romulus emblem.
+  - Extended NSIS `hooks.nsh` post-install cleanup to remove stale Electron v0.1.x AppData directories (`%APPDATA%\t3code-v2`, `%LOCALAPPDATA%\romulus-updater`, `%LOCALAPPDATA%\t3code-updater`) while leaving `~/.rom/userdata/statev2.sqlite` untouched.
+- **Animated & Draggable Composer Pets + Kiro Ghost Redesign (`apps/web`, `apps/web-astro`):**
+  - Upgraded `RomPetStage` with a zero-re-render `requestAnimationFrame` physics & life loop: natural blinking, ambient hover/breathing, autonomous patrol walking along the full composer top rail (`calm` and `lively`, `0fps` pause when hidden or `prefers-reduced-motion`), quick click/pat hop bursts, and pointer grab/dangle/throw/gravity-bounce drag-and-drop placement.
+  - Redesigned Kiro's pet (`timber`) from a flat tan rectangle into an iconic luminous Kiro violet pixel ghost with pearl crown highlight, soft violet shading, scalloped floating tail, and subtle glowing spark.
+- **Desktop Installer Size Optimization (`Cargo.toml`, `.github/workflows/release-desktop.yml`, `tauri.conf.json`):**
+  - Disabled JS sourcemap emission (`T3CODE_WEB_SOURCEMAP=0`) for embedded desktop web builds (removing ~120 MB of `.js.map` files from `apps/web/dist`), enabled Rust `[profile.release]` `opt-level = "s"` + `lto = "fat"` + `strip = true` with explicit NSIS LZMA compression, scoped `NO_STRIP` strictly to Linux AppImage bundling, and cleared stale cached `target/release/bundle` artifacts before packaging.
+
+---
+
 ## Romulus `v0.2.4` — Windows Silent Subprocess Fix, Single-Process Lifecycle, Provider Status Parity & Interactive Obsidian-Prism Optics
 
 - **Zero Popup Console Windows & Single-Process Discipline (`crates/*`, `apps/desktop-tauri`):**

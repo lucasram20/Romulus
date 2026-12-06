@@ -15,7 +15,8 @@ use crate::error::{ProviderError, ProviderResult};
 use super::process::{
     AcpLiteParser, BinaryResolver, FrameContext, FrameParser, SpawnSpec, StdioDriver,
     StdioProtocol, acp_cancel_frames, acp_permission_reply, acp_prelude_frames, acp_prompt_frames,
-    effective_launch_args, impl_direct_driver, resolve_program_for, str_args,
+    effective_launch_args, impl_direct_driver, resolve_managed_antigravity_binary,
+    resolve_program_for, str_args,
 };
 
 const ANTIGRAVITY_KIND: ProviderDriverKind = ProviderDriverKind::Antigravity;
@@ -205,9 +206,11 @@ pub struct AntigravityProtocol {
 impl AntigravityProtocol {
     /// Creates a protocol from driver configuration.
     pub fn new(config: AntigravityConfig) -> Self {
-        let mut resolver = BinaryResolver::new("antigravity");
+        let mut resolver = BinaryResolver::new("antigravity").with_candidate("agy");
         if let Some(path) = config.binary_path.clone() {
             resolver = resolver.with_explicit_path(path);
+        } else if let Some(managed) = resolve_managed_antigravity_binary() {
+            resolver = resolver.with_managed_path(managed);
         }
         Self { resolver, config }
     }

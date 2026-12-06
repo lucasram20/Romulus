@@ -1391,6 +1391,17 @@ pub fn desktop_set_theme(
     state.set_window_theme(theme.as_str());
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_theme(theme.to_tauri_theme());
+        let resolved_light = match theme {
+            DesktopTheme::Light => true,
+            DesktopTheme::Dark => false,
+            DesktopTheme::System => matches!(window.theme().ok(), Some(tauri::Theme::Light)),
+        };
+        let background = if resolved_light {
+            tauri::window::Color(255, 255, 255, 255)
+        } else {
+            tauri::window::Color(7, 9, 15, 255)
+        };
+        let _ = window.set_background_color(Some(background));
     }
     Ok(())
 }

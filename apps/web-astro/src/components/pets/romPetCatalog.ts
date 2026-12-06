@@ -337,38 +337,38 @@ export const ROM_PET_CATALOG: Readonly<Record<RomPetId, RomPetDefinition>> = {
   },
   timber: {
     id: "timber",
-    name: "Timber",
+    name: "Kiro",
     providerLabel: "Kiro",
-    blurb: "Beaver carrying a blueprint-blue sheet.",
+    blurb: "Luminous pixel ghost with a floating violet spark.",
     palettes: palettePair(
       palette(
-        "oklch(0.6 0.07 60)",
-        "oklch(0.83 0.04 70)",
-        "oklch(0.55 0.11 250)",
-        "oklch(0.24 0.02 55)",
-        "oklch(0.7 0.06 60)",
-        "oklch(0.45 0.06 55)",
+        "oklch(0.76 0.12 292)",
+        "oklch(0.62 0.16 294)",
+        "oklch(0.68 0.22 315)",
+        "oklch(0.2 0.04 285)",
+        "oklch(0.92 0.05 292)",
+        "oklch(0.48 0.17 295)",
       ),
       palette(
-        "oklch(0.68 0.08 60)",
-        "oklch(0.78 0.04 70)",
-        "oklch(0.7 0.11 250)",
-        "oklch(0.16 0.02 55)",
-        "oklch(0.75 0.06 60)",
-        "oklch(0.5 0.06 55)",
+        "oklch(0.93 0.035 292)",
+        "oklch(0.74 0.15 294)",
+        "oklch(0.75 0.22 315)",
+        "oklch(0.16 0.04 285)",
+        "oklch(0.99 0.01 292)",
+        "oklch(0.58 0.18 295)",
       ),
     ),
     base: [
-      "...pppppppp.....",
-      "..ppppppppppp...",
-      ".pppppppppppppp.",
-      ".pppippppippppp.",
-      ".pppippppippppp.",
-      ".ppssssssssssppp",
-      "..psssssssssssp.",
-      "..pppppppppppp..",
-      ".aaaaaaaaaaaaaa.",
-      ".aa.aa.aa.aa.aa.",
+      ".....hhhhhh...a.",
+      "...hhppppppph...",
+      "..hppppppppppp..",
+      "..ppppipppippp..",
+      "..ppppipppippp..",
+      "..pppappppappp..",
+      "..ppsppppppspp..",
+      "..pssspppppssp..",
+      "..kksspppppskk..",
+      "..k..kk..kk..k..",
     ],
   },
   pika: {
@@ -731,7 +731,9 @@ export function buildRomPetFrame(
 ): ReadonlyArray<string> {
   const definition = ROM_PET_CATALOG[petId];
   const source =
-    definition.extraRow === undefined ? definition.base : [...definition.extraRow, ...definition.base];
+    definition.extraRow === undefined
+      ? definition.base
+      : [...definition.extraRow, ...definition.base];
   const posed = composePose(normalizeRows(source), pose);
   if (pose === "focus" && frame === "focus2") return blinkEyes(posed);
   return posed;
@@ -805,69 +807,13 @@ export function buildRomPetPathGroups(
 }
 
 const STATUS_ICONS: Readonly<Record<RomPetStatus, ReadonlyArray<string>>> = {
-  idle: [
-    ".......",
-    "..###..",
-    ".#...#.",
-    ".#...#.",
-    ".#...#.",
-    "..###..",
-    ".......",
-  ],
-  working: [
-    "....#..",
-    "...##..",
-    "..##...",
-    ".######",
-    "...##..",
-    "..##...",
-    "..#....",
-  ],
-  waiting: [
-    "#######",
-    ".#...#.",
-    "..#.#..",
-    "...#...",
-    "..#.#..",
-    ".#...#.",
-    "#######",
-  ],
-  queued: [
-    ".......",
-    "#######",
-    ".......",
-    "#######",
-    ".......",
-    "#######",
-    ".......",
-  ],
-  done: [
-    ".....##",
-    "....##.",
-    "...##..",
-    "#.##...",
-    "###....",
-    ".#.....",
-    ".......",
-  ],
-  error: [
-    "##...##",
-    "###.###",
-    ".#####.",
-    "..###..",
-    ".#####.",
-    "###.###",
-    "##...##",
-  ],
-  sleeping: [
-    ".......",
-    "#####..",
-    "...#...",
-    "..#....",
-    ".#.....",
-    "#####..",
-    ".......",
-  ],
+  idle: [".......", "..###..", ".#...#.", ".#...#.", ".#...#.", "..###..", "......."],
+  working: ["....#..", "...##..", "..##...", ".######", "...##..", "..##...", "..#...."],
+  waiting: ["#######", ".#...#.", "..#.#..", "...#...", "..#.#..", ".#...#.", "#######"],
+  queued: [".......", "#######", ".......", "#######", ".......", "#######", "......."],
+  done: [".....##", "....##.", "...##..", "#.##...", "###....", ".#.....", "......."],
+  error: ["##...##", "###.###", ".#####.", "..###..", ".#####.", "###.###", "##...##"],
+  sleeping: [".......", "#####..", "...#...", "..#....", ".#.....", "#####..", "......."],
 };
 
 export const ROM_PET_STATUS_ICON_SIZE = 7;

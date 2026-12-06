@@ -227,16 +227,30 @@ pub fn run() -> DesktopResult<()> {
                 });
             }
             if let Some(window) = app.get_webview_window("main") {
+                // Match Electron 0.1.15: keep the native window dark and borderless before
+                // reveal so Windows never flashes a classic Win32 titlebar or white frame on
+                // launch, minimize, or maximize.
+                let _ = window.set_background_color(Some(tauri::window::Color(7, 9, 15, 255)));
                 #[cfg(target_os = "windows")]
                 {
                     let _ = window.set_decorations(false);
                     let _ = window.set_shadow(true);
+                    let _ = window.set_theme(Some(tauri::Theme::Dark));
                 }
-                if window.is_minimized().unwrap_or(false) {
-                    let _ = window.unminimize();
-                }
-                let _ = window.show();
-                let _ = window.set_focus();
+                // The frontend reveals the window via `desktop_reveal_window` after painting
+                // its first themed frame; keep a guaranteed fallback reveal timer so startup
+                // can never stall invisible.
+                let fallback_window = window.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    if !fallback_window.is_visible().unwrap_or(true) {
+                        if fallback_window.is_minimized().unwrap_or(false) {
+                            let _ = fallback_window.unminimize();
+                        }
+                        let _ = fallback_window.show();
+                        let _ = fallback_window.set_focus();
+                    }
+                });
             }
             Ok(())
         })

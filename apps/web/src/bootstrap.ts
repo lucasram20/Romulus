@@ -16,5 +16,8 @@ export const boot = (tauriBridge ? tauriBridge.warmup().catch(() => undefined) :
   .then(() => import("./main"))
   .then(({ startup }) => startup)
   .catch((error: unknown) => {
-    if (!chunkLoadState.reloadScheduled) showBootError(error);
+    if (!chunkLoadState.reloadScheduled) {
+      showBootError(error);
+      void window.desktopBridge?.revealWindow().catch(() => undefined);
+    }
   });

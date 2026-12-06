@@ -36,7 +36,6 @@ jobs:
       ASTRO_TELEMETRY_DISABLED: "1"
       CARGO_TERM_COLOR: always
       CI: "true"
-      NO_STRIP: "true"
       APPIMAGE_EXTRACT_AND_RUN: "1"
       ROMULUS_UPDATE_REPOSITORY: ${{ github.repository }}
     steps:
@@ -75,7 +74,12 @@ jobs:
 
       - name: Build Romulus web frontend
         shell: bash
-        run: vp run --filter @t3tools/web build
+        env:
+          # Desktop binaries embed apps/web/dist; omit ~120 MB of JS sourcemaps to keep installers lean.
+          T3CODE_WEB_SOURCEMAP: "0"
+        run: |
+          vp run --filter @t3tools/web build
+          du -sh apps/web/dist
 
       - name: Install Tauri CLI dependencies
         working-directory: apps/desktop-tauri
@@ -104,11 +108,16 @@ jobs:
         working-directory: apps/desktop-tauri
         shell: bash
         run: |
+          # Remove any stale bundle artifacts restored by rust-cache before packaging this version.
+          rm -rf ../../target/release/bundle src-tauri/target/release/bundle
           # Frontend dist is already built above and beforeBuildCommand is cleared in tauri.conf.json.
           if [[ "${{ inputs.platform }}" == "darwin" && "${{ inputs.bundles }}" == *dmg* ]]; then
             # Attempt full Tauri DMG bundling (applies dmg-background.png, icon positions, and volume icon).
             # If headless Finder AppleScript times out on the runner, build the .app cleanly and package below.
             bun run tauri build --bundles "${{ inputs.bundles }}" || bun run tauri build --bundles app
+          elif [[ "${{ inputs.platform }}" == "linux" ]]; then
+            # linuxdeploy's bundled strip fails on modern .relr.dyn ELF sections; Cargo already strips binaries.
+            NO_STRIP=true bun run tauri build --bundles "${{ inputs.bundles }}"
           else
             bun run tauri build --bundles "${{ inputs.bundles }}"
           fi

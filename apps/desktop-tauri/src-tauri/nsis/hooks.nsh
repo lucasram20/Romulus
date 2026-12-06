@@ -343,6 +343,18 @@ Var RomulusHasTauriInstall
     DeleteRegKey HKCU "Software\${ROMULUS_ELECTRON_GUID}"
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "electron.app.Romulus"
 
+    ; Clean stale Electron v0.1.x Chromium/updater AppData directories (never touching
+    ; $PROFILE\.rom, $PROFILE\.t3, or Tauri v2's com.lucasram20.romulus profile).
+    ${If} ${FileExists} "$APPDATA\t3code-v2\*.*"
+      RMDir /r "$APPDATA\t3code-v2"
+    ${EndIf}
+    ${If} ${FileExists} "$LOCALAPPDATA\romulus-updater\*.*"
+      RMDir /r "$LOCALAPPDATA\romulus-updater"
+    ${EndIf}
+    ${If} ${FileExists} "$LOCALAPPDATA\t3code-updater\*.*"
+      RMDir /r "$LOCALAPPDATA\t3code-updater"
+    ${EndIf}
+
     ; Refresh any existing Desktop shortcut so it points at the freshly installed Tauri binary.
     ${If} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
       CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"

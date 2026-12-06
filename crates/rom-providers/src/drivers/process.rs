@@ -154,11 +154,12 @@ pub fn resolve_program_for(
     }
 }
 
-/// Resolves a CLI binary from PATH (or an explicit absolute path), never by pattern.
+/// Resolves a CLI binary from an explicit path, managed Romulus/T3 tool paths, or PATH.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinaryResolver {
     program: String,
     candidates: Vec<String>,
+    managed_paths: Vec<PathBuf>,
     explicit_path: Option<PathBuf>,
 }
 
@@ -168,6 +169,7 @@ impl BinaryResolver {
         Self {
             program: program.into(),
             candidates: Vec::new(),
+            managed_paths: Vec::new(),
             explicit_path: None,
         }
     }
@@ -175,6 +177,22 @@ impl BinaryResolver {
     /// Adds a fallback executable name that is probed after the primary program.
     pub fn with_candidate(mut self, candidate: impl Into<String>) -> Self {
         self.candidates.push(candidate.into());
+        self
+    }
+
+    /// Adds a Romulus-managed binary path probed after `explicit_path` and before PATH lookups.
+    pub fn with_managed_path(mut self, path: PathBuf) -> Self {
+        if !self.managed_paths.contains(&path) {
+            self.managed_paths.push(path);
+        }
+        self
+    }
+
+    /// Adds multiple Romulus-managed binary paths probed before PATH lookups.
+    pub fn with_managed_paths(mut self, paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        for path in paths {
+            self = self.with_managed_path(path);
+        }
         self
     }
 
@@ -205,6 +223,11 @@ impl BinaryResolver {
                 reason: format!("configured binary path does not exist: {}", path.display()),
             });
         }
+        for path in &self.managed_paths {
+            if path.is_file() {
+                return Ok(path.clone());
+            }
+        }
         if let Ok(found) = which::which(&self.program) {
             return Ok(found);
         }
@@ -218,6 +241,214 @@ impl BinaryResolver {
             reason: format!("no `{}` executable found on PATH", self.program),
         })
     }
+}
+
+/// Returns ordered Romulus home roots (`$ROM_HOME`, `$T3CODE_HOME`, `~/.rom`, `~/.t3`).
+pub fn default_rom_home_dirs() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut push_unique = |path: PathBuf| {
+        if !path.as_os_str().is_empty() && !roots.contains(&path) {
+            roots.push(path);
+        }
+    };
+    for var in ["ROM_HOME", "T3CODE_HOME"] {
+        if let Ok(raw) = std::env::var(var) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                push_unique(PathBuf::from(trimmed));
+            }
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        push_unique(home.join(".rom"));
+        push_unique(home.join(".t3"));
+    }
+    roots
+}
+
+fn platform_tool_dir_candidates() -> &'static [&'static str] {
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        &["win32-arm64", "windows-aarch64", "windows-arm64"]
+    }
+    #[cfg(all(target_os = "windows", not(target_arch = "aarch64")))]
+    {
+        &["win32-x64", "windows-x86_64", "windows-x64"]
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        &["darwin-arm64", "macos-aarch64", "darwin-aarch64"]
+    }
+    #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+    {
+        &["darwin-x64", "macos-x86_64", "darwin-x86_64"]
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        &["linux-arm64", "linux-aarch64"]
+    }
+    #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+    {
+        &["linux-x64", "linux-x86_64"]
+    }
+}
+
+fn find_executable_in_dir(dir: &Path, candidate_names: &[&str]) -> Option<PathBuf> {
+    for raw_name in candidate_names {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            if !name.ends_with(".exe") {
+                let exe = dir.join(format!("{name}.exe"));
+                if exe.is_file() {
+                    return Some(exe);
+                }
+            }
+        }
+        let exact = dir.join(name);
+        if exact.is_file() {
+            return Some(exact);
+        }
+    }
+    None
+}
+
+/// Resolves the managed Antigravity ACP binary under `<root>/tools/antigravity-acp/<platform>/`.
+pub fn resolve_managed_antigravity_binary_in(roots: &[PathBuf]) -> Option<PathBuf> {
+    const NAMES: &[&str] = &["agy", "antigravity", "agy_acp_server"];
+    for root in roots {
+        let base = root.join("tools").join("antigravity-acp");
+        for platform in platform_tool_dir_candidates() {
+            let platform_dir = base.join(platform);
+            if !platform_dir.is_dir() {
+                continue;
+            }
+            let active_path = platform_dir.join("active.json");
+            if let Ok(raw) = std::fs::read_to_string(&active_path)
+                && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+                && let Some(release_id) = parsed
+                    .get("releaseId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                let version_dir = platform_dir.join("versions").join(release_id);
+                if let Some(found) = find_executable_in_dir(&version_dir, NAMES) {
+                    return Some(found);
+                }
+            }
+            let versions_dir = platform_dir.join("versions");
+            if let Ok(entries) = std::fs::read_dir(&versions_dir) {
+                let mut version_dirs: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir())
+                    .collect();
+                version_dirs.sort();
+                for dir in version_dirs.into_iter().rev() {
+                    if let Some(found) = find_executable_in_dir(&dir, NAMES) {
+                        return Some(found);
+                    }
+                }
+            }
+            if let Some(found) = find_executable_in_dir(&platform_dir, NAMES) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// Resolves the managed Antigravity ACP binary across default Romulus/T3 home roots.
+pub fn resolve_managed_antigravity_binary() -> Option<PathBuf> {
+    resolve_managed_antigravity_binary_in(&default_rom_home_dirs())
+}
+
+fn parse_version_sort_key(name: &str) -> (Vec<u64>, String) {
+    let trimmed = name.trim().trim_start_matches('v');
+    let nums: Vec<u64> = trimmed
+        .split('.')
+        .map(|part| {
+            part.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+                .parse::<u64>()
+                .unwrap_or(0)
+        })
+        .collect();
+    (nums, name.to_owned())
+}
+
+/// Resolves a managed ACP/CLI tool binary under `<root>/tools/<agent_id>/<version>/<platform>/`.
+pub fn resolve_managed_tool_binary_in(
+    roots: &[PathBuf],
+    agent_id: &str,
+    candidate_names: &[&str],
+) -> Option<PathBuf> {
+    let trimmed_agent = agent_id.trim();
+    if trimmed_agent.is_empty() || candidate_names.is_empty() {
+        return None;
+    }
+    for root in roots {
+        let tool_root = root.join("tools").join(trimmed_agent);
+        if !tool_root.is_dir() {
+            continue;
+        }
+        let mut version_dirs: Vec<PathBuf> = std::fs::read_dir(&tool_root)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        version_dirs.sort_by(|left, right| {
+            let l_key = left
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(parse_version_sort_key);
+            let r_key = right
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(parse_version_sort_key);
+            r_key.cmp(&l_key)
+        });
+        for version_dir in version_dirs {
+            for platform in platform_tool_dir_candidates() {
+                let plat_dir = version_dir.join(platform);
+                if plat_dir.is_dir()
+                    && let Some(found) = find_executable_in_dir(&plat_dir, candidate_names)
+                {
+                    return Some(found);
+                }
+            }
+            if let Some(found) = find_executable_in_dir(&version_dir, candidate_names) {
+                return Some(found);
+            }
+            if let Ok(sub_entries) = std::fs::read_dir(&version_dir) {
+                for entry in sub_entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir()
+                        && let Some(found) = find_executable_in_dir(&path, candidate_names)
+                    {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        if let Some(found) = find_executable_in_dir(&tool_root, candidate_names) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Resolves a managed ACP/CLI tool binary across default Romulus/T3 home roots.
+pub fn resolve_managed_tool_binary(agent_id: &str, candidate_names: &[&str]) -> Option<PathBuf> {
+    resolve_managed_tool_binary_in(&default_rom_home_dirs(), agent_id, candidate_names)
 }
 
 /// One fully resolved child process invocation.

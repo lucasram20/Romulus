@@ -158,6 +158,7 @@ export const ROM_PET_CATALOG: Readonly<Record<RomPetId, RomPetDefinition>> = {
   drift: {
     id: "drift",
     name: "Drift",
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- provider brand label
     providerLabel: "Antigravity CLI ACP",
     blurb: "Lavender jellyfish that drifts one cell above the composer edge.",
     palettes: palettePair(
@@ -230,6 +231,7 @@ export const ROM_PET_CATALOG: Readonly<Record<RomPetId, RomPetDefinition>> = {
   caret: {
     id: "caret",
     name: "Caret",
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- provider brand label
     providerLabel: "Cursor / Grok Build editor",
     blurb: "Silver mouse with an I-beam cursor tail.",
     palettes: palettePair(
@@ -302,6 +304,7 @@ export const ROM_PET_CATALOG: Readonly<Record<RomPetId, RomPetDefinition>> = {
   hugin: {
     id: "hugin",
     name: "Hugin",
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- provider brand label
     providerLabel: "Grok Build CLI",
     blurb: "Raven with a scroll, dark plumage and a bright beak.",
     palettes: palettePair(
@@ -337,38 +340,38 @@ export const ROM_PET_CATALOG: Readonly<Record<RomPetId, RomPetDefinition>> = {
   },
   timber: {
     id: "timber",
-    name: "Timber",
+    name: "Kiro",
     providerLabel: "Kiro",
-    blurb: "Beaver carrying a blueprint-blue sheet.",
+    blurb: "Luminous pixel ghost with a floating violet spark.",
     palettes: palettePair(
       palette(
-        "oklch(0.6 0.07 60)",
-        "oklch(0.83 0.04 70)",
-        "oklch(0.55 0.11 250)",
-        "oklch(0.24 0.02 55)",
-        "oklch(0.7 0.06 60)",
-        "oklch(0.45 0.06 55)",
+        "oklch(0.76 0.12 292)",
+        "oklch(0.62 0.16 294)",
+        "oklch(0.68 0.22 315)",
+        "oklch(0.2 0.04 285)",
+        "oklch(0.92 0.05 292)",
+        "oklch(0.48 0.17 295)",
       ),
       palette(
-        "oklch(0.68 0.08 60)",
-        "oklch(0.78 0.04 70)",
-        "oklch(0.7 0.11 250)",
-        "oklch(0.16 0.02 55)",
-        "oklch(0.75 0.06 60)",
-        "oklch(0.5 0.06 55)",
+        "oklch(0.93 0.035 292)",
+        "oklch(0.74 0.15 294)",
+        "oklch(0.75 0.22 315)",
+        "oklch(0.16 0.04 285)",
+        "oklch(0.99 0.01 292)",
+        "oklch(0.58 0.18 295)",
       ),
     ),
     base: [
-      "...pppppppp.....",
-      "..ppppppppppp...",
-      ".pppppppppppppp.",
-      ".pppippppippppp.",
-      ".pppippppippppp.",
-      ".ppssssssssssppp",
-      "..psssssssssssp.",
-      "..pppppppppppp..",
-      ".aaaaaaaaaaaaaa.",
-      ".aa.aa.aa.aa.aa.",
+      ".....hhhhhh...a.",
+      "...hhppppppph...",
+      "..hppppppppppp..",
+      "..ppppipppippp..",
+      "..ppppipppippp..",
+      "..pppappppappp..",
+      "..ppsppppppspp..",
+      "..pssspppppssp..",
+      "..kksspppppskk..",
+      "..k..kk..kk..k..",
     ],
   },
   pika: {
@@ -482,6 +485,7 @@ export const ROM_PET_CATALOG: Readonly<Record<RomPetId, RomPetDefinition>> = {
   gust: {
     id: "gust",
     name: "Gust",
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- provider brand label
     providerLabel: "Mistral Vibe",
     blurb: "Swift in flight with sunset wingtips. No cat, no letter mark.",
     palettes: palettePair(
@@ -518,6 +522,7 @@ export const ROM_PET_CATALOG: Readonly<Record<RomPetId, RomPetDefinition>> = {
   relay: {
     id: "relay",
     name: "Relay",
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- provider brand label
     providerLabel: "Generic ACP / local ACP / Replay",
     blurb: "Small antenna robot tinted by the instance accent, with a 2-letter code.",
     palettes: palettePair(
@@ -846,18 +851,25 @@ export function snapRomPetCell(px: number): number {
 export function romPetStatusLabel(status: RomPetStatus): string {
   switch (status) {
     case "idle":
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- pet status label shared with web-astro catalog
       return "Idle";
     case "working":
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- pet status label shared with web-astro catalog
       return "Working";
     case "waiting":
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- pet status label shared with web-astro catalog
       return "Waiting";
     case "queued":
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- pet status label shared with web-astro catalog
       return "Queued";
     case "done":
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- pet status label shared with web-astro catalog
       return "Done";
     case "error":
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- pet status label shared with web-astro catalog
       return "Error";
     case "sleeping":
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- pet status label shared with web-astro catalog
       return "Sleeping";
   }
 }

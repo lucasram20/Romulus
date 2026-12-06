@@ -43,6 +43,15 @@ export const startup = Promise.all([
         )}
       </React.StrictMode>,
     );
+    // Reveal the hidden desktop window only after the first themed paint lands (matching Electron's
+    // `ready-to-show` lifecycle and avoiding any white or native-chrome flash on startup).
+    if (typeof window !== "undefined" && window.desktopBridge) {
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          void window.desktopBridge?.revealWindow().catch(() => undefined);
+        });
+      });
+    }
   })
   .catch((error: unknown) => {
     if (chunkLoadState.reloadScheduled) return;

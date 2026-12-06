@@ -446,15 +446,32 @@ impl ProviderRegistry {
         descriptors
     }
 
-    /// Probes every adapter, hydrating manifest models where a driver reports none.
+    /// Probes every adapter, hydrating full manifest models where a driver only reports a stub.
     pub async fn probe_all_with_models(&self) -> Vec<ProviderDescriptor> {
         let mut descriptors = self.probe_all().await;
         for descriptor in &mut descriptors {
+            let manifest_models = self.manifest_models_for(descriptor.driver_kind);
+            if manifest_models.is_empty() {
+                continue;
+            }
             if descriptor.models.is_empty() {
-                descriptor.models = self.manifest_models_for(descriptor.driver_kind);
+                descriptor.models = manifest_models;
+            } else if descriptor.models.len() <= 1 {
+                let mut merged = manifest_models;
+                for live in descriptor.models.drain(..) {
+                    if !merged.iter().any(|model| model.id == live.id) {
+                        merged.push(live);
+                    }
+                }
+                descriptor.models = merged;
             }
         }
         descriptors
+    }
+
+    /// Returns the loaded offline model manifest, if available.
+    pub fn manifest(&self) -> Option<&ModelManifest> {
+        self.manifest.as_ref()
     }
 
     /// Manifest model metadata for one driver kind.
