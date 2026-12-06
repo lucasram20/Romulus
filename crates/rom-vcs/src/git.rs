@@ -126,7 +126,7 @@ impl FetchMaintenanceScheduler {
             let oldest = self
                 .not_before
                 .iter()
-                .min_by_key(|(_, &deadline)| deadline)
+                .min_by_key(|(_, deadline)| **deadline)
                 .map(|(key, _)| key.clone());
             match oldest {
                 Some(key) => {
