@@ -99,7 +99,13 @@ jobs:
         working-directory: apps/desktop-tauri
         shell: bash
         run: |
-          bun run tauri build --bundles "${{ inputs.bundles }}"
+          if [[ "${{ inputs.platform }}" == "darwin" && "${{ inputs.bundles }}" == *dmg* ]]; then
+            # Attempt full Tauri DMG bundling (applies dmg-background.png, icon positions, and volume icon).
+            # If headless Finder AppleScript times out on the runner, build the .app cleanly and package below.
+            bun run tauri build --bundles "${{ inputs.bundles }}" || bun run tauri build --bundles app
+          else
+            bun run tauri build --bundles "${{ inputs.bundles }}"
+          fi
 
       - name: Build standalone native rom CLI (${{ inputs.label }})
         shell: bash
@@ -152,17 +158,28 @@ jobs:
             fi
             ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "release-out/Romulus-${VERSION}-${ARCH}.zip"
 
-            DMG_STAGE="$RUNNER_TEMP/romulus-dmg-stage"
-            rm -rf "$DMG_STAGE"
-            mkdir -p "$DMG_STAGE"
-            ditto "$APP_BUNDLE" "$DMG_STAGE/Romulus.app"
-            ln -s /Applications "$DMG_STAGE/Applications"
-            hdiutil create \
-              -volname "Romulus" \
-              -srcfolder "$DMG_STAGE" \
-              -ov \
-              -format UDZO \
-              "release-out/Romulus-${VERSION}-${ARCH}.dmg"
+            TAURI_DMG="$(find "$BUNDLE_ROOT/dmg" -maxdepth 2 -type f -name '*.dmg' 2>/dev/null | head -n 1 || true)"
+            if [[ -n "$TAURI_DMG" ]]; then
+              echo "Using branded Tauri DMG: ${TAURI_DMG}"
+              cp "$TAURI_DMG" "release-out/Romulus-${VERSION}-${ARCH}.dmg"
+            else
+              echo "Tauri DMG not found; creating fallback DMG with Romulus volume icon."
+              DMG_STAGE="$RUNNER_TEMP/romulus-dmg-stage"
+              rm -rf "$DMG_STAGE"
+              mkdir -p "$DMG_STAGE"
+              ditto "$APP_BUNDLE" "$DMG_STAGE/Romulus.app"
+              ln -s /Applications "$DMG_STAGE/Applications"
+              cp "apps/desktop-tauri/src-tauri/icons/icon.icns" "$DMG_STAGE/.VolumeIcon.icns"
+              if command -v SetFile >/dev/null 2>&1; then
+                SetFile -a C "$DMG_STAGE" || true
+              fi
+              hdiutil create \
+                -volname "Romulus" \
+                -srcfolder "$DMG_STAGE" \
+                -ov \
+                -format UDZO \
+                "release-out/Romulus-${VERSION}-${ARCH}.dmg"
+            fi
 
             mkdir -p "$RUNNER_TEMP/rom-cli-stage"
             cp "target/release/rom" "$RUNNER_TEMP/rom-cli-stage/rom"

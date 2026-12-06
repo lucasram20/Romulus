@@ -46,16 +46,43 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
+        "installerIcon": "./icons/icon.ico",
+        "uninstallerIcon": "./icons/icon.ico",
+        "headerImage": "./nsis/header.bmp",
+        "uninstallerHeaderImage": "./nsis/header.bmp",
+        "sidebarImage": "./nsis/sidebar.bmp",
         "installerHooks": "./nsis/hooks.nsh"
       }
     },
     "linux": {
       "deb": {
-        "preInstallScript": "./linux/deb-before-install.sh"
+        "preInstallScript": "./linux/deb-before-install.sh",
+        "postInstallScript": "./linux/deb-after-install.sh",
+        "replaces": ["desktop", "t3tools-desktop", "t3code"],
+        "conflicts": ["desktop", "t3tools-desktop", "t3code"],
+        "files": {
+          "/usr/share/metainfo/com.lucasram20.romulus.metainfo.xml": "./linux/com.lucasram20.romulus.metainfo.xml",
+          "/usr/share/doc/romulus/copyright": "../../../LICENSE"
+        }
       }
     },
     "macOS": {
-      "minimumSystemVersion": "13.0"
+      "minimumSystemVersion": "13.0",
+      "dmg": {
+        "background": "./dmg/dmg-background.png",
+        "windowSize": {
+          "width": 640,
+          "height": 432
+        },
+        "appPosition": {
+          "x": 166,
+          "y": 214
+        },
+        "applicationFolderPosition": {
+          "x": 474,
+          "y": 214
+        }
+      }
     }
   },
   "plugins": {

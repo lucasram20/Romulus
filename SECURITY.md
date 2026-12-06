@@ -1,19 +1,22 @@
 # Security
 
-Report vulnerabilities to [security@t3.codes](mailto:security@t3.codes). The
-[security policy](.github/SECURITY.md) covers disclosure and safe harbor.
+Report security vulnerabilities privately through the
+[**GitHub Security Advisories** tab on `lucasram20/Romulus`](https://github.com/lucasram20/Romulus/security/advisories/new).
+See the [security policy](.github/SECURITY.md) for reporting instructions and supported versions.
+
+> **Independence Notice:** Romulus is a standalone, zero-telemetry rewrite in **Tauri v2 + pure Rust** (with an Astro + React frontend and React Native mobile client). It is **not affiliated with T3 Tools, Inc.** — do not report Romulus vulnerabilities to upstream T3 Tools addresses.
 
 The rest of this file is for agents and maintainers auditing Romulus or triaging
 reports. It defines who is trusted with what, which boundaries a real finding
 crosses, and what is intended. The reasoning behind each boundary lives in
 [environment auth](docs/internals/04_environment-auth.md),
-[T3 Connect](docs/internals/06_rom-connect.md), and
+[Rom Connect](docs/internals/06_rom-connect.md), and
 [remote environments](docs/internals/05_remote.md); read those before reporting
 in their area.
 
 ## The model in one paragraph
 
-An environment is a T3 server running as an OS user. It is not a sandbox: it
+An environment is a Rust `rom-server` running as an OS user (standalone via `rom` or embedded in-process inside the Tauri v2 desktop shell). It is not a sandbox: it
 intentionally runs agents and terminals with that user's privileges. Clients
 gain authority by pairing, which issues a scoped session. A full-scope session
 equals a shell as the server's OS user, because `terminal:operate` opens a PTY
@@ -30,13 +33,13 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 | Narrow client                                                                                     | Pairing link with explicit scopes                                        | Only the RPCs and routes its scopes allow. Can never widen its own grant.                                                                                                                                                |
 | MCP client (outside agent, subject `mcp-client`)                                                  | OAuth on `/mcp`                                                          | Only `/mcp`, within a read-only grant or a runtime-mode ceiling. Every other route rejects it.                                                                                                                           |
 | Linked environment (peer link)                                                                    | OAuth client `t3code-peer-link`                                          | Work it starts carries its `linkOrigin` and never exceeds the access it was paired with. A thread moved here arrives the same way; only a user of this environment can adopt it, which lifts that limit for that thread. |
-| Agent run by T3                                                                                   | Thread's runtime mode and thread credential                              | Within its runtime mode, managed policy, and the MCP access declared per tool.                                                                                                                                           |
+| Agent run by Romulus                                                                              | Thread's runtime mode and thread credential                              | Within its runtime mode, managed policy, and the MCP access declared per tool.                                                                                                                                           |
 | Guest link                                                                                        | HMAC token for one share                                                 | Read one thread and propose messages. Never a session; no RPC, WebSocket, or MCP path accepts it.                                                                                                                        |
 | Signed asset URL                                                                                  | Minted with `filesystem:read`                                            | One file, by device and inode identity, until it expires.                                                                                                                                                                |
 | Webhook sender                                                                                    | A task's webhook URL, plus its signing secret when the task requires one | Start that one task's run with content of its choosing. Nothing in the request is trusted beyond the signature check.                                                                                                    |
-| T3 Connect relay                                                                                  | Environment link                                                         | Trusted broker for mint requests. It never sees environment session tokens. With `requireConnectDeviceApproval` on, a new device key also needs approval from someone with `access:write`.                               |
+| Rom Connect relay                                                                                 | Environment link                                                         | Trusted broker for mint requests. It never sees environment session tokens. With `requireConnectDeviceApproval` on, a new device key also needs approval from someone with `access:write`.                               |
 | Managed policy                                                                                    | Admin-deployed file, read at startup                                     | Ceilings and locks the server enforces for every client.                                                                                                                                                                 |
-| Preview pages, HTML renders, file previews, agent output                                          | Rendered by clients                                                      | Untrusted content. It must never run script in the app's origin or reach Electron IPC or Node.                                                                                                                           |
+| Preview pages, HTML renders, file previews, agent output                                          | Rendered by clients                                                      | Untrusted content. It must never run script in the app's origin or reach Tauri IPC (`window.__TAURI_INTERNALS__`) or host files.                                                                                         |
 
 ## A real finding crosses one of these
 
@@ -126,14 +129,14 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 
 ## Where enforcement lives
 
-- Session issuance, pairing, token exchange: [`auth/http.ts`](apps/server/src/auth/http.ts), [`auth/EnvironmentAuth.ts`](apps/server/src/auth/EnvironmentAuth.ts), [`auth/dpop.ts`](apps/server/src/auth/dpop.ts)
-- Per-RPC scopes: [`auth/RpcAuthorization.ts`](apps/server/src/auth/RpcAuthorization.ts). It also enforces the scopes [`clientRpcPermissions.ts`](packages/contracts/src/clientRpcPermissions.ts) declares for client UI.
-- MCP: [`auth/McpOAuth.ts`](apps/server/src/auth/McpOAuth.ts), [`mcp/McpToolAccess.ts`](apps/server/src/mcp/McpToolAccess.ts), [`mcp/threadAccess.ts`](apps/server/src/mcp/threadAccess.ts), [`mcp/linkOrigin.ts`](apps/server/src/mcp/linkOrigin.ts)
-- Guest links: [`guest/GuestShareService.ts`](apps/server/src/guest/GuestShareService.ts)
-- Files and assets: [`workspace/WorkspaceFileSystem.ts`](apps/server/src/workspace/WorkspaceFileSystem.ts), [`assets/AssetAccess.ts`](apps/server/src/assets/AssetAccess.ts)
-- Managed policy: [`apps/server/src/policy`](apps/server/src/policy)
-- T3 Connect: [`cloud/CloudLink.ts`](apps/server/src/cloud/CloudLink.ts), [`EnvironmentConnector.ts`](infra/relay/src/environments/EnvironmentConnector.ts)
-- Desktop preview isolation: [`preview/WebviewPreferences.ts`](apps/desktop/src/preview/WebviewPreferences.ts)
+- Session issuance, pairing, token exchange, DPoP: [`crates/rom-runtime/src/auth/`](crates/rom-runtime/src/auth/), [`crates/rom-server/src/http/auth.rs`](crates/rom-server/src/http/auth.rs)
+- Per-RPC scopes: [`crates/rom-server/src/ws/dispatch.rs`](crates/rom-server/src/ws/dispatch.rs) & [`crates/rom-protocol/src/scopes.rs`](crates/rom-protocol/src/scopes.rs) (enforcing every scope declared in [`packages/contracts/src/clientRpcPermissions.ts`](packages/contracts/src/clientRpcPermissions.ts))
+- MCP OAuth 2.1, toolkits & scope enforcement: [`crates/rom-runtime/src/auth/oauth.rs`](crates/rom-runtime/src/auth/oauth.rs), [`crates/rom-mcp/src/`](crates/rom-mcp/src/), [`crates/rom-server/src/mcp_backend.rs`](crates/rom-server/src/mcp_backend.rs)
+- Guest links: [`crates/rom-runtime/src/auth/guest.rs`](crates/rom-runtime/src/auth/guest.rs)
+- Files, workspace containment & CSP-sandboxed assets: [`crates/rom-server/src/ws/orchestration.rs`](crates/rom-server/src/ws/orchestration.rs), [`crates/rom-runtime/src/assets/`](crates/rom-runtime/src/assets/), [`crates/rom-server/src/http/assets.rs`](crates/rom-server/src/http/assets.rs)
+- Peer links & relay: [`crates/rom-runtime/src/peer/`](crates/rom-runtime/src/peer/)
+- Desktop Tauri capabilities & multi-webview preview isolation: [`apps/desktop-tauri/src-tauri/capabilities/default.json`](apps/desktop-tauri/src-tauri/capabilities/default.json), [`apps/desktop-tauri/src-tauri/src/preview/`](apps/desktop-tauri/src-tauri/src/preview/)
+- Zero-telemetry guardrail & CLI secret redaction: [`scripts/audit-privacy.ts`](scripts/audit-privacy.ts), [`crates/rom-runtime/src/monitor/redaction.rs`](crates/rom-runtime/src/monitor/redaction.rs)
 
 ## How to audit and triage
 

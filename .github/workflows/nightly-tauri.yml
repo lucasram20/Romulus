@@ -71,7 +71,7 @@ jobs:
       runner: macos-latest
       platform: darwin
       arch: arm64
-      bundles: app
+      bundles: app,dmg
       version: ${{ needs.privacy-audit.outputs.version }}
 
   build-linux-x64:
