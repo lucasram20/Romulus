@@ -4,6 +4,16 @@ All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/
 
 ## Romulus `v0.2.3` — Windows Electron → Tauri Upgrade Fix & Desktop Launch/Connection Reliability
 
+### Published Release: [`v0.2.3`](https://github.com/lucasram20/Romulus/releases/tag/v0.2.3)
+
+- **GitHub Actions CI Runs:** `dev-nightly` [#47630038613](https://github.com/lucasram20/Romulus/actions/runs/47630038613) · `main` [#47631097015](https://github.com/lucasram20/Romulus/actions/runs/47631097015) (**7/7 green** across Linux, macOS, Windows, Web Astro, Typecheck, Mobile Contracts, and Privacy Audit with `0` violations across 3,779 files).
+- **GitHub Actions Release Run:** [#47631097287](https://github.com/lucasram20/Romulus/actions/runs/47631097287) (**7/7 green**, `SHA256SUMS` verified across all 10 published artifacts):
+  - **Windows (x64):** `Romulus-Setup-0.2.3-x64.exe` (**5.71 MB**, branded NSIS), `rom-0.2.3-win32-x64.zip` (**5.70 MB**)
+  - **macOS (arm64):** `Romulus-0.2.3-arm64.dmg` (**7.48 MB**, branded DMG), `Romulus-0.2.3-arm64.zip` (**7.39 MB**), `rom-0.2.3-darwin-arm64.tar.gz` (**5.24 MB**)
+  - **Linux (x64):** `Romulus-0.2.3-amd64.deb` (**9.71 MB**), `Romulus-0.2.3-x86_64.AppImage` (**84.12 MB**), `rom-0.2.3-linux-x64.tar.gz` (**6.07 MB**)
+  - **Android (arm64):** `Romulus-0.2.3-android-arm64.apk` (**103.05 MB**)
+  - **iOS (arm64 unsigned IPA):** `Romulus-0.2.3-ios-unsigned.ipa` (**44.64 MB**)
+
 - **Fixed Silent Desktop Launch Crash & Hidden Window (`apps/desktop-tauri`):**
   - Removed the unused `tauri-plugin-updater` plugin registration from `apps/desktop-tauri/src-tauri/src/lib.rs` and `Cargo.toml` (Romulus uses its own GitHub Releases + SHA-256 updater in `src/updater.rs`; initializing the unused plugin without a `plugins.updater.pubkey` caused immediate exit with code 1 before any window opened).
   - Set the main window `"visible": true` in `tauri.conf.json`, excluded `StateFlags::VISIBLE` from `tauri-plugin-window-state` so restored geometry can never leave Romulus invisible, registered `tauri-plugin-single-instance` first (per Tauri v2 requirements), eagerly warmed up the embedded `rom-server` on startup, called `revealWindow()` from `RomulusApp`, and added startup error/panic logging to `<state_dir>/desktop-startup.log`.
