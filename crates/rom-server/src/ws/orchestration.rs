@@ -937,7 +937,7 @@ pub(crate) fn live_event_to_shell_stream_item(
     services: &ServerServices,
     event: &LiveEvent,
 ) -> Option<Value> {
-    let seq = event.sequence.max(0);
+    let seq = event.sequence;
     if !event.thread_id.trim().is_empty() {
         let loaded = services.storage.read(|conn| {
             let Some(thread) = projections::get_v2_thread(conn, &event.thread_id)? else {

@@ -173,7 +173,7 @@ pub(crate) async fn run_stream(
                     if !emitter
                         .send_chunk(json!({
                             "kind": "event",
-                            "sequence": event.sequence.max(0),
+                            "sequence": event.sequence,
                             "event": stored_event_to_json(&event),
                         }))
                         .await
@@ -217,7 +217,7 @@ pub(crate) async fn run_stream(
                         if !emitter
                             .send_chunk(json!({
                                 "kind": "event",
-                                "sequence": event.sequence.max(0),
+                                "sequence": event.sequence,
                                 "event": live_event_to_json(&event),
                             }))
                             .await
