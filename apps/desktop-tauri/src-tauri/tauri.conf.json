@@ -4,10 +4,10 @@
   "version": "0.2.3",
   "identifier": "com.lucasram20.romulus",
   "build": {
-    "beforeDevCommand": "bun run --cwd ../web-astro dev",
-    "beforeBuildCommand": "bun run --cwd ../web-astro build",
-    "devUrl": "http://127.0.0.1:4321",
-    "frontendDist": "../../web-astro/dist"
+    "beforeDevCommand": "pnpm --filter @t3tools/web dev",
+    "beforeBuildCommand": "pnpm --filter @t3tools/web build",
+    "devUrl": "http://localhost:5733",
+    "frontendDist": "../../web/dist"
   },
   "app": {
     "windows": [
@@ -20,11 +20,13 @@
         "minHeight": 600,
         "resizable": true,
         "fullscreen": false,
-        "visible": true
+        "visible": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
       }
     ],
     "security": {
-      "csp": "default-src 'self' tauri: asset: http://tauri.localhost https://tauri.localhost; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: http://127.0.0.1:* http://localhost:* https: http:; font-src 'self' data: asset:; media-src 'self' blob: data: http://127.0.0.1:* http://localhost:*; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:* https: wss:; frame-src 'self' http://127.0.0.1:* http://localhost:* https:;"
+      "csp": "default-src 'self' tauri: asset: http://tauri.localhost https://tauri.localhost; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' data: blob: asset: http://127.0.0.1:* http://localhost:* https: http:; font-src 'self' data: asset:; media-src 'self' blob: data: http://127.0.0.1:* http://localhost:*; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:* https: wss:; frame-src 'self' http://127.0.0.1:* http://localhost:* https:;"
     }
   },
   "bundle": {

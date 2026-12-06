@@ -60,6 +60,11 @@ jobs:
             xdg-utils \
             file
 
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/web... --filter=@t3tools/scripts...
+          save-pnpm-store: "false"
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
@@ -68,12 +73,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build static Astro frontend
-        working-directory: apps/web-astro
+      - name: Build Romulus web frontend
         shell: bash
-        run: |
-          bun install --frozen-lockfile
-          bun run build
+        run: vp run --filter @t3tools/web build
 
       - name: Install Tauri CLI dependencies
         working-directory: apps/desktop-tauri
@@ -99,12 +101,13 @@ jobs:
         working-directory: apps/desktop-tauri
         shell: bash
         run: |
+          # Frontend dist is already built above; override beforeBuildCommand so Tauri does not rebuild twice.
           if [[ "${{ inputs.platform }}" == "darwin" && "${{ inputs.bundles }}" == *dmg* ]]; then
             # Attempt full Tauri DMG bundling (applies dmg-background.png, icon positions, and volume icon).
             # If headless Finder AppleScript times out on the runner, build the .app cleanly and package below.
-            bun run tauri build --bundles "${{ inputs.bundles }}" || bun run tauri build --bundles app
+            bun run tauri build --config '{"build":{"beforeBuildCommand":""}}' --bundles "${{ inputs.bundles }}" || bun run tauri build --config '{"build":{"beforeBuildCommand":""}}' --bundles app
           else
-            bun run tauri build --bundles "${{ inputs.bundles }}"
+            bun run tauri build --config '{"build":{"beforeBuildCommand":""}}' --bundles "${{ inputs.bundles }}"
           fi
 
       - name: Build standalone native rom CLI (${{ inputs.label }})

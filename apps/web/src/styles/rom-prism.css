@@ -1,0 +1,551 @@
+/* =====================================================================
+   Romulus Theme Studio (Obsidian-Prism, Ambient Layers & Composer Hover)
+   Pure static CSS driven by `data-rom-*` attributes written onto <html>.
+   No keyframes, no polling, no continuous repaint loops — only discrete
+   attribute flips and pointer hover/focus transitions on the composer.
+   ===================================================================== */
+
+/* ---- Typography: UI scale + code ligatures ------------------------- */
+html[data-rom-ui-font="12"] {
+  font-size: 12px;
+}
+html[data-rom-ui-font="14"] {
+  font-size: 14px;
+}
+html[data-rom-ui-font="16"] {
+  font-size: 16px;
+}
+
+html[data-rom-code-ligatures="off"] pre,
+html[data-rom-code-ligatures="off"] code,
+html[data-rom-code-ligatures="off"] kbd,
+html[data-rom-code-ligatures="off"] samp {
+  font-variant-ligatures: none;
+}
+
+/* ---- Corner scales: sm/md/lg radii used by rounded-* utilities ------ */
+html[data-rom-corners="sharp"] {
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --radius-lg: 6px;
+}
+
+html[data-rom-corners="soft"] {
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+}
+
+/* ---- Preset palettes (light values, dark variants below) ------------ */
+
+html[data-rom-preset="rom-prism"] {
+  --background: oklch(0.978 0.005 255);
+  --foreground: oklch(0.24 0.02 260);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.24 0.02 260);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.24 0.02 260);
+  --primary: oklch(0.54 0.21 286);
+  --ring: oklch(0.54 0.21 286);
+  --border: oklch(0.905 0.012 255);
+  --input: oklch(0.875 0.014 255);
+  --muted: oklch(0.952 0.007 255);
+  --muted-foreground: oklch(0.49 0.018 260);
+  --accent: oklch(0.952 0.01 262);
+  --accent-foreground: oklch(0.24 0.02 260);
+}
+
+/* Obsidian-Prism Dark: deep obsidian-black base matching 0.1.15 sleekness,
+   letting the sapphire-cyan horizon glow, monospace glyph matrix, frosted
+   horizon ridge, and prismatic composer hover shine cleanly. */
+html.dark[data-rom-preset="rom-prism"] {
+  --background: #07090f;
+  --foreground: #f4f6fb;
+  --card: oklch(0.16 0.014 260);
+  --card-foreground: #f4f6fb;
+  --popover: oklch(0.165 0.016 260);
+  --popover-foreground: #f4f6fb;
+  --surface-raised: oklch(0.16 0.014 260);
+  --primary: oklch(0.67 0.2 288);
+  --ring: oklch(0.67 0.2 288);
+  --border: rgb(255 255 255 / 9%);
+  --input: rgb(255 255 255 / 12%);
+  --muted: rgb(255 255 255 / 4%);
+  --muted-foreground: oklch(0.72 0.016 260);
+  --accent: rgb(255 255 255 / 6%);
+  --accent-foreground: #f4f6fb;
+}
+
+html[data-rom-preset="rom-midnight"] {
+  --background: oklch(0.972 0.007 250);
+  --foreground: oklch(0.27 0.02 255);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.27 0.02 255);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.27 0.02 255);
+  --primary: oklch(0.55 0.17 258);
+  --ring: oklch(0.55 0.17 258);
+  --border: oklch(0.91 0.012 252);
+  --input: oklch(0.88 0.014 252);
+  --muted: oklch(0.948 0.008 252);
+  --muted-foreground: oklch(0.5 0.018 255);
+  --accent: oklch(0.948 0.012 255);
+  --accent-foreground: oklch(0.27 0.02 255);
+}
+
+html.dark[data-rom-preset="rom-midnight"] {
+  --background: oklch(0.155 0.024 258);
+  --foreground: oklch(0.92 0.012 255);
+  --card: oklch(0.205 0.028 258);
+  --card-foreground: oklch(0.92 0.012 255);
+  --popover: oklch(0.205 0.028 258);
+  --popover-foreground: oklch(0.92 0.012 255);
+  --primary: oklch(0.66 0.18 258);
+  --ring: oklch(0.66 0.18 258);
+  --border: oklch(0.32 0.032 258);
+  --input: oklch(0.38 0.038 258);
+  --muted: oklch(0.25 0.028 258);
+  --muted-foreground: oklch(0.7 0.02 256);
+  --accent: oklch(0.27 0.036 258);
+  --accent-foreground: oklch(0.92 0.012 255);
+}
+
+html[data-rom-preset="rom-warm-carbon"] {
+  --background: oklch(0.968 0.008 75);
+  --foreground: oklch(0.28 0.018 65);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.28 0.018 65);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.28 0.018 65);
+  --primary: oklch(0.58 0.14 65);
+  --ring: oklch(0.58 0.14 65);
+  --border: oklch(0.9 0.014 72);
+  --input: oklch(0.87 0.016 72);
+  --muted: oklch(0.945 0.01 72);
+  --muted-foreground: oklch(0.51 0.02 65);
+  --accent: oklch(0.945 0.014 70);
+  --accent-foreground: oklch(0.28 0.018 65);
+}
+
+html.dark[data-rom-preset="rom-warm-carbon"] {
+  --background: oklch(0.175 0.012 65);
+  --foreground: oklch(0.92 0.008 75);
+  --card: oklch(0.22 0.014 65);
+  --card-foreground: oklch(0.92 0.008 75);
+  --popover: oklch(0.22 0.014 65);
+  --popover-foreground: oklch(0.92 0.008 75);
+  --primary: oklch(0.72 0.13 70);
+  --ring: oklch(0.72 0.13 70);
+  --border: oklch(0.32 0.018 65);
+  --input: oklch(0.38 0.02 65);
+  --muted: oklch(0.26 0.016 65);
+  --muted-foreground: oklch(0.71 0.012 72);
+  --accent: oklch(0.29 0.02 65);
+  --accent-foreground: oklch(0.92 0.008 75);
+}
+
+html[data-rom-preset="rom-slate-emerald"] {
+  --background: oklch(0.973 0.008 168);
+  --foreground: oklch(0.27 0.02 172);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.27 0.02 172);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.27 0.02 172);
+  --primary: oklch(0.54 0.12 168);
+  --ring: oklch(0.54 0.12 168);
+  --border: oklch(0.91 0.014 168);
+  --input: oklch(0.88 0.016 168);
+  --muted: oklch(0.948 0.01 168);
+  --muted-foreground: oklch(0.5 0.02 172);
+  --accent: oklch(0.948 0.012 170);
+  --accent-foreground: oklch(0.27 0.02 172);
+}
+
+html.dark[data-rom-preset="rom-slate-emerald"] {
+  --background: oklch(0.175 0.022 172);
+  --foreground: oklch(0.92 0.01 168);
+  --card: oklch(0.22 0.025 172);
+  --card-foreground: oklch(0.92 0.01 168);
+  --popover: oklch(0.22 0.025 172);
+  --popover-foreground: oklch(0.92 0.01 168);
+  --primary: oklch(0.67 0.13 168);
+  --ring: oklch(0.67 0.13 168);
+  --border: oklch(0.32 0.028 172);
+  --input: oklch(0.38 0.032 172);
+  --muted: oklch(0.26 0.025 172);
+  --muted-foreground: oklch(0.7 0.018 170);
+  --accent: oklch(0.29 0.03 172);
+  --accent-foreground: oklch(0.92 0.01 168);
+}
+
+html[data-rom-preset="rom-frost"] {
+  --background: oklch(0.985 0.005 240);
+  --foreground: oklch(0.26 0.022 250);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.26 0.022 250);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.26 0.022 250);
+  --primary: oklch(0.53 0.19 250);
+  --ring: oklch(0.53 0.19 250);
+  --border: oklch(0.905 0.014 242);
+  --input: oklch(0.875 0.018 242);
+  --muted: oklch(0.95 0.008 242);
+  --muted-foreground: oklch(0.5 0.02 250);
+  --accent: oklch(0.95 0.012 244);
+  --accent-foreground: oklch(0.26 0.022 250);
+}
+
+html.dark[data-rom-preset="rom-frost"] {
+  --background: oklch(0.18 0.026 250);
+  --foreground: oklch(0.93 0.01 245);
+  --card: oklch(0.225 0.03 250);
+  --card-foreground: oklch(0.93 0.01 245);
+  --popover: oklch(0.225 0.03 250);
+  --popover-foreground: oklch(0.93 0.01 245);
+  --primary: oklch(0.7 0.17 250);
+  --ring: oklch(0.7 0.17 250);
+  --border: oklch(0.33 0.036 250);
+  --input: oklch(0.39 0.042 250);
+  --muted: oklch(0.27 0.03 250);
+  --muted-foreground: oklch(0.72 0.018 248);
+  --accent: oklch(0.3 0.036 250);
+  --accent-foreground: oklch(0.93 0.01 245);
+}
+
+html[data-rom-preset="rom-parchment"] {
+  --background: oklch(0.965 0.013 88);
+  --foreground: oklch(0.3 0.02 72);
+  --card: oklch(0.985 0.008 90);
+  --card-foreground: oklch(0.3 0.02 72);
+  --popover: oklch(0.985 0.008 90);
+  --popover-foreground: oklch(0.3 0.02 72);
+  --primary: oklch(0.5 0.13 52);
+  --ring: oklch(0.5 0.13 52);
+  --border: oklch(0.89 0.02 84);
+  --input: oklch(0.86 0.022 84);
+  --muted: oklch(0.935 0.016 86);
+  --muted-foreground: oklch(0.5 0.02 76);
+  --accent: oklch(0.935 0.018 84);
+  --accent-foreground: oklch(0.3 0.02 72);
+}
+
+html.dark[data-rom-preset="rom-parchment"] {
+  --background: oklch(0.185 0.014 82);
+  --foreground: oklch(0.91 0.01 85);
+  --card: oklch(0.23 0.016 82);
+  --card-foreground: oklch(0.91 0.01 85);
+  --popover: oklch(0.23 0.016 82);
+  --popover-foreground: oklch(0.91 0.01 85);
+  --primary: oklch(0.71 0.13 72);
+  --ring: oklch(0.71 0.13 72);
+  --border: oklch(0.33 0.02 82);
+  --input: oklch(0.39 0.024 82);
+  --muted: oklch(0.27 0.018 82);
+  --muted-foreground: oklch(0.7 0.014 84);
+  --accent: oklch(0.3 0.022 82);
+  --accent-foreground: oklch(0.91 0.01 85);
+}
+
+/* ---- Accent tones: active when non-stock accent or Prism preset selected ---- */
+
+html[data-rom-accent="violet"],
+html.dark[data-rom-accent="violet"] {
+  --primary: oklch(0.59 0.22 292);
+  --ring: oklch(0.59 0.22 292);
+}
+
+html[data-rom-accent="cobalt"],
+html.dark[data-rom-accent="cobalt"] {
+  --primary: oklch(0.55 0.19 258);
+  --ring: oklch(0.55 0.19 258);
+}
+
+html[data-rom-accent="amber"],
+html.dark[data-rom-accent="amber"] {
+  --primary: oklch(0.64 0.14 70);
+  --ring: oklch(0.64 0.14 70);
+}
+
+html[data-rom-accent="emerald"],
+html.dark[data-rom-accent="emerald"] {
+  --primary: oklch(0.6 0.14 162);
+  --ring: oklch(0.6 0.14 162);
+}
+
+html[data-rom-accent="mono"],
+html.dark[data-rom-accent="mono"] {
+  --primary: oklch(0.6 0 0);
+  --ring: oklch(0.6 0 0);
+}
+
+/* ---- Surface modes --------------------------------------------------- */
+
+html[data-rom-surface="faceted"] .rom-faceted,
+html[data-rom-surface="faceted"] [data-slot="card"],
+html[data-rom-surface="faceted"] [data-slot="popover-content"] {
+  background-image: linear-gradient(172deg, rgb(255 255 255 / 5%), rgb(255 255 255 / 0%) 42%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 7%),
+    0 1px 2px rgb(0 0 0 / 22%);
+}
+
+html[data-rom-surface="glass"] .rom-glass,
+html[data-rom-surface="glass"] [data-slot="popover-content"],
+html[data-rom-surface="glass"] [data-slot="dropdown-menu-content"] {
+  backdrop-filter: blur(16px) saturate(1.15);
+  background-color: color-mix(in oklab, var(--popover) 78%, transparent);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  html[data-rom-surface="glass"] .rom-glass,
+  html[data-rom-surface="glass"] [data-slot="popover-content"],
+  html[data-rom-surface="glass"] [data-slot="dropdown-menu-content"] {
+    backdrop-filter: none;
+    background-color: var(--popover);
+  }
+}
+
+/* ---- Obsidian-Prism Canvas Layering (zero repaint) ------------------- */
+
+html[data-rom-backdrop-active="true"] #root {
+  isolation: isolate;
+}
+
+/* Keep the app layout above z-0 backdrop without overriding fixed overlays
+   like TauriWindowControlsOverlay (top-right Minimize/Maximize/Close). */
+html[data-rom-backdrop-active="true"]
+  #root
+  > :not(.rom-backdrop-layer):not([data-tauri-window-controls]):not(.fixed) {
+  position: relative;
+  z-index: 1;
+}
+
+/* Let the Obsidian-Prism ambient aura and glyph matrix shine cleanly behind
+   the main chat workspace and composer context row without affecting cards/modals. */
+html[data-rom-backdrop-active="true"] main[data-slot="sidebar-inset"],
+html[data-rom-backdrop-active="true"] [data-rom-canvas="true"],
+html[data-rom-backdrop-active="true"] [data-slot="composer-context-strip"] {
+  background-color: transparent !important;
+  backdrop-filter: none !important;
+}
+
+html[data-rom-backdrop-active="true"] [data-slot="sidebar-inner"] {
+  background-color: color-mix(in oklab, var(--sidebar, var(--background)) 88%, transparent);
+}
+
+/* ---- Obsidian-Prism Static Backdrop Layers --------------------------- */
+
+.rom-backdrop-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.rom-backdrop-layer > [data-rom-glyph-layer],
+.rom-backdrop-layer > [data-rom-aura-layer],
+.rom-backdrop-layer > [data-rom-horizon-layer],
+.rom-backdrop-layer > [data-rom-backdrop-image],
+.rom-backdrop-layer > [data-rom-backdrop-dim],
+.rom-backdrop-layer > [data-rom-backdrop-scrim] {
+  position: absolute;
+  inset: 0;
+}
+
+/* 1. Monospace alphanumeric glyph matrix (seamless static SVG tile, masked softly) */
+.rom-backdrop-layer > [data-rom-glyph-layer] {
+  opacity: 0.085;
+  background-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='248'%20height='112'%20viewBox='0%200%20248%20112'%3E%3Cg%20font-family='ui-monospace,SFMono-Regular,Menlo,Consolas,monospace'%20font-size='9.5'%20fill='%23cbd5e1'%20letter-spacing='0.8'%3E%3Ctext%20x='0'%20y='14'%20opacity='0.62'%3E9r4K7mQ2vX8pL1nT5wH3zB6cJ0yF8qR2mL%3C/text%3E%3Ctext%20x='0'%20y='30'%20opacity='0.48'%3EaB3dR8kN2sW9eV4xP6uG1mY7tC5hK9nW4p%3C/text%3E%3Ctext%20x='0'%20y='46'%20opacity='0.78'%3E7qM0fZ4jU8rE2nK9bX5wA3vD6sP1cH8tY0%3C/text%3E%3Ctext%20x='0'%20y='62'%20opacity='0.52'%3EcH6pT2xW7gS4kV9mQ1nR8zL3eY0bN5uJ7w%3C/text%3E%3Ctext%20x='0'%20y='78'%20opacity='0.70'%3E4vN9yG1bC5hJ0dF6wK2tM8uX3rA7pS2eQ9%3C/text%3E%3Ctext%20x='0'%20y='94'%20opacity='0.44'%3EsP8eW3qL7nU2kZ5cV9xR1mB4gT6yD0fA3k%3C/text%3E%3Ctext%20x='0'%20y='110'%20opacity='0.66'%3E2dX5tF9wB3mH7vJ1pK6rN0zQ4sC8gL6xV1%3C/text%3E%3C/g%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 248px 112px;
+  -webkit-mask-image: radial-gradient(
+    ellipse 94% 88% at 54% 58%,
+    rgb(0 0 0 / 95%) 18%,
+    rgb(0 0 0 / 48%) 64%,
+    rgb(0 0 0 / 12%) 100%
+  );
+  mask-image: radial-gradient(
+    ellipse 94% 88% at 54% 58%,
+    rgb(0 0 0 / 95%) 18%,
+    rgb(0 0 0 / 48%) 64%,
+    rgb(0 0 0 / 12%) 100%
+  );
+}
+
+html:not(.dark) .rom-backdrop-layer > [data-rom-glyph-layer] {
+  opacity: 0.05;
+  filter: invert(1);
+}
+
+/* 2. Deep sapphire-cyan / cobalt atmospheric bottom horizon bloom */
+.rom-backdrop-layer > [data-rom-aura-layer="subtle"] {
+  background:
+    radial-gradient(60% 48% at 28% 96%, oklch(0.56 0.14 228 / 22%), transparent 70%),
+    radial-gradient(56% 46% at 74% 98%, oklch(0.47 0.17 264 / 20%), transparent 72%),
+    radial-gradient(44% 28% at 50% 82%, oklch(0.6 0.11 218 / 11%), transparent 68%);
+}
+
+.rom-backdrop-layer > [data-rom-aura-layer="balanced"] {
+  background:
+    radial-gradient(66% 54% at 28% 96%, oklch(0.56 0.15 228 / 36%), transparent 70%),
+    radial-gradient(62% 52% at 76% 98%, oklch(0.46 0.18 264 / 32%), transparent 72%),
+    radial-gradient(48% 34% at 50% 84%, oklch(0.62 0.12 216 / 20%), transparent 68%),
+    radial-gradient(40% 24% at 50% 100%, oklch(0.68 0.12 230 / 18%), transparent 72%);
+}
+
+html:not(.dark) .rom-backdrop-layer > [data-rom-aura-layer="subtle"] {
+  background:
+    radial-gradient(60% 48% at 28% 96%, oklch(0.76 0.11 232 / 14%), transparent 70%),
+    radial-gradient(56% 46% at 74% 98%, oklch(0.74 0.12 276 / 12%), transparent 72%);
+}
+
+html:not(.dark) .rom-backdrop-layer > [data-rom-aura-layer="balanced"] {
+  background:
+    radial-gradient(66% 54% at 28% 96%, oklch(0.76 0.12 232 / 22%), transparent 70%),
+    radial-gradient(62% 52% at 76% 98%, oklch(0.74 0.13 276 / 18%), transparent 72%);
+}
+
+/* 3. Frosted horizon snow-ridge wave + pinpoint static starfield dots */
+.rom-backdrop-layer > [data-rom-horizon-layer] {
+  background-image:
+    url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='720'%20height='22'%20viewBox='0%200%20720%2022'%3E%3Cdefs%3E%3ClinearGradient%20id='h'%20x1='0'%20x2='1'%20y1='0'%20y2='0'%3E%3Cstop%20offset='0%25'%20stop-color='%23e2e8f0'%20stop-opacity='0'/%3E%3Cstop%20offset='14%25'%20stop-color='%23f8fafc'%20stop-opacity='0.88'/%3E%3Cstop%20offset='50%25'%20stop-color='%23ffffff'%20stop-opacity='0.96'/%3E%3Cstop%20offset='86%25'%20stop-color='%23f8fafc'%20stop-opacity='0.88'/%3E%3Cstop%20offset='100%25'%20stop-color='%23e2e8f0'%20stop-opacity='0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath%20d='M0%2015%20Q%2070%2011%20140%2013%20T%20280%2011%20T%20430%2013%20T%20580%2011%20T%20720%2015%20L%20720%2018%20Q%20580%2014%20430%2016%20T%20140%2016%20L%200%2018%20Z'%20fill='url(%23h)'/%3E%3C/svg%3E"),
+    radial-gradient(2px 2px at 26% 62%, rgb(255 255 255 / 85%), transparent 100%),
+    radial-gradient(1.5px 1.5px at 31% 69%, rgb(226 232 240 / 70%), transparent 100%),
+    radial-gradient(2px 2px at 39% 65%, rgb(255 255 255 / 78%), transparent 100%),
+    radial-gradient(1.5px 1.5px at 45% 71%, rgb(226 232 240 / 65%), transparent 100%),
+    radial-gradient(2px 2px at 54% 64%, rgb(255 255 255 / 82%), transparent 100%),
+    radial-gradient(1.5px 1.5px at 61% 69%, rgb(226 232 240 / 72%), transparent 100%),
+    radial-gradient(2px 2px at 68% 66%, rgb(255 255 255 / 76%), transparent 100%),
+    radial-gradient(1.5px 1.5px at 74% 72%, rgb(226 232 240 / 62%), transparent 100%),
+    radial-gradient(1.5px 1.5px at 49% 60%, rgb(186 230 253 / 65%), transparent 100%),
+    radial-gradient(1.5px 1.5px at 64% 61%, rgb(224 231 255 / 60%), transparent 100%);
+  background-repeat: no-repeat;
+  background-size:
+    min(78vw, 720px) 22px,
+    100% 100%,
+    100% 100%,
+    100% 100%,
+    100% 100%,
+    100% 100%,
+    100% 100%,
+    100% 100%,
+    100% 100%,
+    100% 100%,
+    100% 100%;
+  background-position:
+    56% 74%,
+    0 0,
+    0 0,
+    0 0,
+    0 0,
+    0 0,
+    0 0,
+    0 0,
+    0 0,
+    0 0,
+    0 0;
+  opacity: 0.78;
+}
+
+html:not(.dark) .rom-backdrop-layer > [data-rom-horizon-layer] {
+  opacity: 0.35;
+  filter: invert(1) hue-rotate(180deg);
+}
+
+/* 4. Custom baked static backdrop image + dim + scrim */
+.rom-backdrop-layer > [data-rom-backdrop-image] {
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+.rom-backdrop-layer > [data-rom-backdrop-dim] {
+  background-color: oklch(0 0 0);
+}
+
+.rom-backdrop-layer > [data-rom-backdrop-scrim] {
+  background-color: oklch(0.03 0.01 285);
+}
+
+.rom-backdrop-content {
+  background-color: color-mix(
+    in oklab,
+    var(--background) calc(var(--rom-backdrop-content-scrim, 0) * 100%),
+    transparent
+  );
+}
+
+/* ---- Chat Input Prismatic Spectral Hover / Focus Effect -------------- */
+/* Zero continuous repaint: dormant (opacity: 0) at rest; smooth 220ms
+   spectral refraction hairline along both top and bottom borders on
+   :hover or :focus-within of the chat composer. */
+
+[data-chat-composer-main-surface="true"] {
+  transition: box-shadow 220ms ease-out;
+}
+
+[data-chat-composer-main-surface="true"]:hover,
+[data-chat-composer-main-surface="true"]:focus-within {
+  box-shadow:
+    0 0 24px -8px oklch(0.68 0.18 242 / 34%),
+    0 0 14px -6px oklch(0.8 0.16 78 / 22%);
+}
+
+[data-chat-composer-main-surface="true"] > [data-rom-composer-prism] {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  height: 1.5px;
+  z-index: 30;
+  pointer-events: none;
+  border-radius: 999px;
+  opacity: 0;
+  transition: opacity 220ms ease-out;
+}
+
+[data-chat-composer-main-surface="true"] > [data-rom-composer-prism="top"] {
+  top: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    transparent 4%,
+    oklch(0.83 0.17 78 / 95%) 16%,
+    oklch(0.7 0.21 350 / 88%) 28%,
+    oklch(0.66 0.22 288 / 95%) 42%,
+    oklch(0.76 0.16 225 / 100%) 56%,
+    oklch(0.68 0.22 292 / 95%) 70%,
+    oklch(0.83 0.17 78 / 95%) 84%,
+    transparent 96%,
+    transparent 100%
+  );
+  box-shadow: 0 0 8px 0 oklch(0.74 0.18 250 / 45%);
+}
+
+[data-chat-composer-main-surface="true"] > [data-rom-composer-prism="bottom"] {
+  bottom: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    transparent 4%,
+    oklch(0.83 0.17 78 / 95%) 16%,
+    oklch(0.76 0.16 225 / 100%) 32%,
+    oklch(0.67 0.22 288 / 95%) 50%,
+    oklch(0.7 0.21 350 / 90%) 68%,
+    oklch(0.83 0.17 78 / 95%) 84%,
+    transparent 96%,
+    transparent 100%
+  );
+  box-shadow: 0 0 8px 0 oklch(0.76 0.17 228 / 45%);
+}
+
+[data-chat-composer-main-surface="true"]:hover > [data-rom-composer-prism],
+[data-chat-composer-main-surface="true"]:focus-within > [data-rom-composer-prism] {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-chat-composer-main-surface="true"],
+  [data-chat-composer-main-surface="true"] > [data-rom-composer-prism] {
+    transition: none;
+  }
+}

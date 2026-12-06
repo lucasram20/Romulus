@@ -312,7 +312,7 @@ async fn milestone1_statev2_upgrades_losslessly_and_serves_single_origin_astro()
     )
     .await;
     let first_frames = recv_next_frames(&mut ws).await;
-    let snapshot = first_frames
+    let stream_item = first_frames
         .iter()
         .find_map(|frame| match frame {
             FromServerEncoded::Chunk { request_id, values } if request_id == &stream_id => {
@@ -322,8 +322,13 @@ async fn milestone1_statev2_upgrades_losslessly_and_serves_single_origin_astro()
         })
         .expect("initial shell snapshot chunk");
     assert_eq!(
-        snapshot.get("type").and_then(Value::as_str),
+        stream_item.get("kind").and_then(Value::as_str),
         Some("snapshot")
+    );
+    let snapshot = stream_item.get("snapshot").expect("nested snapshot object");
+    assert_eq!(
+        snapshot.get("schemaVersion").and_then(Value::as_u64),
+        Some(2)
     );
 
     let projects = snapshot
@@ -332,7 +337,7 @@ async fn milestone1_statev2_upgrades_losslessly_and_serves_single_origin_astro()
         .expect("snapshot projects array");
     assert!(
         projects.iter().any(|p| {
-            p.get("projectId").and_then(Value::as_str) == Some("proj-m1-legacy")
+            p.get("id").and_then(Value::as_str) == Some("proj-m1-legacy")
                 && p.get("title").and_then(Value::as_str) == Some("Legacy M1 Repo")
         }),
         "expected legacy project in snapshot: {projects:?}"
@@ -344,7 +349,7 @@ async fn milestone1_statev2_upgrades_losslessly_and_serves_single_origin_astro()
         .expect("snapshot threads array");
     assert!(
         threads.iter().any(|t| {
-            t.get("threadId").and_then(Value::as_str) == Some("thr-m1-legacy")
+            t.get("id").and_then(Value::as_str) == Some("thr-m1-legacy")
                 && t.get("title").and_then(Value::as_str) == Some("Historical Milestone 1 Thread")
         }),
         "expected legacy thread in snapshot: {threads:?}"

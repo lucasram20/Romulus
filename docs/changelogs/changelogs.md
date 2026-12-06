@@ -2,26 +2,27 @@
 
 All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/t3code`) are documented in this file.
 
-## Romulus `v0.2.3` — Windows Electron → Tauri Upgrade Fix & Desktop Launch/Connection Reliability
+## Romulus `v0.2.3` — Full `0.1.15` Frontend Parity on Tauri v2 + Pure Rust, Obsidian-Prism Theme Studio, Frameless Window Chrome & Wire Alignment
 
-### Published Release: [`v0.2.3`](https://github.com/lucasram20/Romulus/releases/tag/v0.2.3)
+> Replaces `v0.2.1`, `v0.2.2`, and the earlier `v0.2.3` pre-fix build as the unified Tauri v2 + pure Rust desktop release (`apps/mobile` remains on its unchanged React Native / Expo + Kotlin / Swift stack).
 
-- **GitHub Actions CI Runs:** `dev-nightly` [#47630038613](https://github.com/lucasram20/Romulus/actions/runs/47630038613) · `main` [#47631097015](https://github.com/lucasram20/Romulus/actions/runs/47631097015) (**7/7 green** across Linux, macOS, Windows, Web Astro, Typecheck, Mobile Contracts, and Privacy Audit with `0` violations across 3,779 files).
-- **GitHub Actions Release Run:** [#47631097287](https://github.com/lucasram20/Romulus/actions/runs/47631097287) (**7/7 green**, `SHA256SUMS` verified across all 10 published artifacts):
-  - **Windows (x64):** `Romulus-Setup-0.2.3-x64.exe` (**5.71 MB**, branded NSIS), `rom-0.2.3-win32-x64.zip` (**5.70 MB**)
-  - **macOS (arm64):** `Romulus-0.2.3-arm64.dmg` (**7.48 MB**, branded DMG), `Romulus-0.2.3-arm64.zip` (**7.39 MB**), `rom-0.2.3-darwin-arm64.tar.gz` (**5.24 MB**)
-  - **Linux (x64):** `Romulus-0.2.3-amd64.deb` (**9.71 MB**), `Romulus-0.2.3-x86_64.AppImage` (**84.12 MB**), `rom-0.2.3-linux-x64.tar.gz` (**6.07 MB**)
-  - **Android (arm64):** `Romulus-0.2.3-android-arm64.apk` (**103.05 MB**)
-  - **iOS (arm64 unsigned IPA):** `Romulus-0.2.3-ios-unsigned.ipa` (**44.64 MB**)
+- **Restored Full `0.1.15` React 19 Frontend on Tauri v2 (`apps/web`, `apps/desktop-tauri`):**
+  - Replaced the minimal desktop UI bundle with the full `0.1.15` React 19 desktop frontend (`apps/web`, with `@clerk/electron` removed and bridged to Tauri v2 via `tauriDesktopBridge.ts` + `tauriWindowChrome.tsx`), keeping Tauri v2 + pure Rust (`crates/*`) with zero Electron and zero bundled Node.js runtime.
+  - Restored the `0.1.15` frameless Windows/macOS titlebar experience: disabled Win32 window decorations + classic `File | Edit | View | Window | Help` menu bar on Windows/Linux (keeping native macOS menus + `"titleBarStyle": "Overlay"` + `"hiddenTitle": true`), excluded `StateFlags::DECORATIONS` from `tauri-plugin-window-state`, granted Tauri v2 window-drag/caption capabilities, and rendered exact 40×138px Windows 11 Minimize/Maximize/Close caption controls with `.tauri-wco` layout inset parity.
+  - Updated Tauri CSP for WebAssembly (`'wasm-unsafe-eval'`), web workers (`worker-src 'self' blob:`), and Tauri IPC (`ipc: http://ipc.localhost https://ipc.localhost`).
+  - Fixed Windows NSIS `hooks.nsh` double-prompt on Tauri-to-Tauri upgrades while keeping unconditional legacy Electron (`0.1.x`) cleanup and `~/.rom/userdata/statev2.sqlite` preservation.
+- **Obsidian-Prism Backdrop, Prismatic Composer Hover, 13 Pixel Pets, Dynamic 1M Context Vial & `/usage` Monitoring Vials (`apps/web`, `crates/*`, `packages/*`):**
+  - Layered the clean-room **Obsidian-Prism** theme (deep obsidian canvas, static sapphire-cyan atmospheric horizon bloom, seamless monospace alphanumeric glyph matrix, faceted surfaces, static pre-baked local backdrop image support, plus one-click flat `Romulus Default` in Settings → Appearance → Romulus Theme Studio) and a zero-repaint **prismatic spectral top/bottom hover & focus refraction border** on the chat composer.
+  - Mounted all **13 original MIT composer-perched pixel pets** (`RomPetStage`, `Off / Calm / Lively` in Settings → Appearance), the **Dynamic 1M Context Window Vial** pill + popover (`ContextVialPill` / `ContextVialPopover` wired to live token usage, `TTFT`/`TPS` timing, cache hit rate, and multi-provider quotas), and the **Prism Monitoring Vials** + per-instance Context Window Overrides inside `/usage`.
+- **Full `crates/rom-server` ↔ `packages/contracts` Wire Alignment:**
+  - Aligned `ServerConfig`, `ServerLifecycleStreamEvent`, `ServerConfigStreamEvent`, `OrchestrationV2ShellHttpSnapshot` / `OrchestrationV2ShellStreamItem`, `OrchestrationV2ThreadDetailSnapshot` / `OrchestrationV2ThreadBoundedSnapshot` / `OrchestrationV2ThreadStreamItem`, `AuthAccessStreamEvent`, `HostResourcesSnapshot`, `ResourceTelemetrySnapshot`, `SourceControlDiscoveryResult`, `ProjectCloneListEvent`, `DeviceServiceState`, `VcsStatusStreamEvent`, `ProviderRuntimeModeLimitsResult`, `WorkflowCounts`, `WorkflowRunsSnapshot`, and `ScheduledTaskListResult` 100% with Effect Schema wire codecs (21/21 verified + live headless Chromium E2E verified).
+  - Fixed React `#185` (`getSnapshot` caching) in `apps/web-astro/src/components/QuitHoldOverlay.tsx` and switched desktop CI + release workflows to build `@t3tools/web` for Tauri bundling while keeping `@t3tools/web-astro` checks green.
 
-- **Fixed Silent Desktop Launch Crash & Hidden Window (`apps/desktop-tauri`):**
-  - Removed the unused `tauri-plugin-updater` plugin registration from `apps/desktop-tauri/src-tauri/src/lib.rs` and `Cargo.toml` (Romulus uses its own GitHub Releases + SHA-256 updater in `src/updater.rs`; initializing the unused plugin without a `plugins.updater.pubkey` caused immediate exit with code 1 before any window opened).
-  - Set the main window `"visible": true` in `tauri.conf.json`, excluded `StateFlags::VISIBLE` from `tauri-plugin-window-state` so restored geometry can never leave Romulus invisible, registered `tauri-plugin-single-instance` first (per Tauri v2 requirements), eagerly warmed up the embedded `rom-server` on startup, called `revealWindow()` from `RomulusApp`, and added startup error/panic logging to `<state_dir>/desktop-startup.log`.
-- **Fixed Windows NSIS Electron `0.1.x` → Tauri v2 In-Place Replacement (`apps/desktop-tauri/src-tauri/nsis/hooks.nsh`):**
-  - Fixed registry detection to match Electron's versioned `DisplayName` (`"Romulus 0.1.15"` / `"Romulus "` prefix) and Milestone 1 GUID (`9cb37c8b-a11a-5d10-b604-9f273f5a3a04`), reading `InstallLocation` from `Software\<GUID>` (where `electron-builder` actually writes it) as well as `Uninstall\<GUID>` and `DisplayIcon`.
-  - Cleaned **all** obsolete Electron runtime sidecars (`dxcompiler.dll`, `dxil.dll`, `vk_swiftshader_icd.json`, `uninstallerIcon.ico`, `resources\resource-monitor\*`, `resources\app.asar*`, `Uninstall Romulus.exe`, etc.), removed **both** stale Electron registry keys (`Uninstall\9cb37c8b-a11a-5d10-b604-9f273f5a3a04` and `Software\9cb37c8b-a11a-5d10-b604-9f273f5a3a04`) so Apps & Features and legacy installers no longer see ghost `0.1.15` state, avoided duplicate prompts on Tauri-to-Tauri upgrades, and refreshed existing Desktop shortcuts — while unconditionally preserving `~/.rom/userdata/statev2.sqlite`.
-- **Fixed Desktop WebView ↔ Embedded `rom-server` Connection & SPA Routing (`apps/web-astro`, `crates/rom-server`):**
-  - Awaited deduplicated `bridge.warmup()` in `workspaceConnection.start(bridge)` before resolving desktop bootstraps, passed the local `bootstrapToken` to both `RomRpcClient` (minting single-use `/api/auth/websocket-ticket` `?wsTicket=...` tokens) and `hydrateWorkspaceFromServer`, sent `x-t3-orchestration-protocol: 2` on HTTP API fetches, added `x-rom-client` to `CORS_ALLOWED_HEADERS` in `crates/rom-server/src/http/mod.rs`, surfaced thread status/metadata fields in `/api/orchestration/shell`, memoized the TanStack Router instance, and switched shell/Command Palette links to SPA `<Link>` / `navigateRomApp` so `/usage` and `/settings` never 404 inside Tauri.
+---
+
+### Previous Release History (Superseded by `v0.2.3`)
+
+- **`v0.2.3` (initial launch-fix build, replaced):** Fixed silent desktop launch crash (`tauri-plugin-updater` removal, `visible: true`, `StateFlags::VISIBLE` exclusion, single-instance registration order, startup logging) and Windows NSIS Electron `0.1.x` in-place replacement cleanup.
 
 ## Romulus `v0.2.2` — Desktop Clean-Room Prism Theme Studio, 13 Provider Pixel Pets, Dynamic 1M Context Vial & `/usage` Monitoring Vials
 

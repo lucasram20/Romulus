@@ -16,16 +16,17 @@ use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 use crate::error::{ServerError, ServerResult};
 use crate::state::ServerState;
 use crate::ws::git_terminal::{
-    git_status_to_json, normalize_terminal_event, normalize_terminal_snapshot,
-    open_or_attach_terminal, parse_terminal_id,
+    normalize_terminal_event, normalize_terminal_snapshot, open_or_attach_terminal,
+    parse_terminal_id,
 };
 use crate::ws::orchestration::{
-    build_shell_snapshot, build_thread_projection, live_event_to_json, opt_bool, opt_str, opt_u64,
-    req_str, resolve_workspace_root, search_single_thread_items, stored_event_to_json,
+    build_shell_snapshot, build_thread_projection_with_sequence, live_event_to_json,
+    live_event_to_shell_stream_item, opt_bool, opt_str, opt_u64, req_str, resolve_workspace_root,
+    search_single_thread_items, stored_event_to_json,
 };
 use crate::ws::providers_runtime::{
-    device_list, list_all_scheduled_tasks, pairing_link_summary_to_json, scheduled_task_to_json,
-    server_get_config, server_get_host_resources, session_summary_to_json,
+    list_all_scheduled_tasks, pairing_link_summary_to_json, scheduled_task_to_json,
+    server_get_config, server_get_resource_telemetry_snapshot, session_summary_to_json,
 };
 
 /// Default unacknowledged chunk window per stream before applying backpressure.
@@ -117,41 +118,23 @@ pub(crate) async fn run_stream(
     match method {
         WsRpcMethod::OrchestrationSubscribeShell => {
             let mut subscriber = services.orchestrator.subscribe();
-            if let Some(after) = opt_u64(&payload, &["afterSequence", "cursor"]) {
-                let used_incremental = match services.orchestrator.stream().plan_shell_resume(after)
-                {
-                    Ok(rom_orchestrator::ShellResumePlan::Changes(window)) => {
-                        for change in window.changes {
-                            let chunk = json!({
-                                "type": "shell.change",
-                                "threadId": change.thread_id,
-                                "sequence": change.sequence,
-                                "throughSequence": window.through_sequence,
-                                "kind": change.kind.as_str(),
-                            });
-                            if !emitter.send_chunk(chunk).await {
-                                return Ok(());
-                            }
-                        }
-                        true
-                    }
-                    _ => false,
-                };
-                if !used_incremental {
-                    let replayed = services.storage.read(|conn| {
-                        events::replay(conn, &EventQuery::after(after as i64).with_limit(200))
-                    })?;
-                    for event in replayed {
-                        if !emitter.send_chunk(stored_event_to_json(&event)).await {
-                            return Ok(());
-                        }
-                    }
-                }
-            } else {
-                let snapshot = build_shell_snapshot(services, false)?;
-                if !emitter.send_chunk(snapshot).await {
-                    return Ok(());
-                }
+            let snapshot = build_shell_snapshot(services, false)?;
+            if !emitter
+                .send_chunk(json!({
+                    "kind": "snapshot",
+                    "snapshot": snapshot,
+                }))
+                .await
+            {
+                return Ok(());
+            }
+            if !emitter
+                .send_chunk(json!({
+                    "kind": "synchronized",
+                }))
+                .await
+            {
+                return Ok(());
             }
 
             let mut cancel = emitter.cancel_handle();
@@ -163,7 +146,9 @@ pub(crate) async fn run_stream(
                         let Some(event) = next else {
                             break;
                         };
-                        if !emitter.send_chunk(live_event_to_json(&event)).await {
+                        if let Some(item) = live_event_to_shell_stream_item(services, &event)
+                            && !emitter.send_chunk(item).await
+                        {
                             break;
                         }
                     }
@@ -185,16 +170,34 @@ pub(crate) async fn run_stream(
                     )
                 })?;
                 for event in replayed {
-                    if !emitter.send_chunk(stored_event_to_json(&event)).await {
+                    if !emitter
+                        .send_chunk(json!({
+                            "kind": "event",
+                            "sequence": event.sequence.max(0),
+                            "event": stored_event_to_json(&event),
+                        }))
+                        .await
+                    {
                         return Ok(());
                     }
                 }
-            } else {
-                let mut projection = build_thread_projection(services, &thread_id)?;
-                if let Some(obj) = projection.as_object_mut() {
-                    obj.insert("type".to_owned(), Value::String("snapshot".to_owned()));
+                if !emitter.send_chunk(json!({ "kind": "synchronized" })).await {
+                    return Ok(());
                 }
-                if !emitter.send_chunk(projection).await {
+            } else {
+                let (seq, projection) =
+                    build_thread_projection_with_sequence(services, &thread_id)?;
+                if !emitter
+                    .send_chunk(json!({
+                        "kind": "snapshot",
+                        "snapshotSequence": seq,
+                        "projection": projection,
+                    }))
+                    .await
+                {
+                    return Ok(());
+                }
+                if !emitter.send_chunk(json!({ "kind": "synchronized" })).await {
                     return Ok(());
                 }
             }
@@ -211,7 +214,14 @@ pub(crate) async fn run_stream(
                         if event.thread_id != thread_id {
                             continue;
                         }
-                        if !emitter.send_chunk(live_event_to_json(&event)).await {
+                        if !emitter
+                            .send_chunk(json!({
+                                "kind": "event",
+                                "sequence": event.sequence.max(0),
+                                "event": live_event_to_json(&event),
+                            }))
+                            .await
+                        {
                             break;
                         }
                     }
@@ -293,26 +303,16 @@ pub(crate) async fn run_stream(
                 .iter()
                 .map(pairing_link_summary_to_json)
                 .collect();
-            let guest_shares: Vec<Value> = services
-                .guest_shares
-                .iter()
-                .map(|entry| {
-                    let s = entry.value();
-                    json!({
-                        "shareId": s.share_id,
-                        "threadId": s.thread_id,
-                        "generation": s.generation,
-                        "hostname": s.hostname,
-                        "status": s.status.as_str(),
-                    })
-                })
-                .collect();
             if emitter
                 .send_chunk(json!({
+                    "version": 1,
+                    "revision": 1,
                     "type": "snapshot",
-                    "sessions": sessions,
-                    "pairingLinks": pairing_links,
-                    "guestShares": guest_shares,
+                    "payload": {
+                        "pairingLinks": pairing_links,
+                        "clientSessions": sessions,
+                        "connectDevices": [],
+                    },
                 }))
                 .await
             {
@@ -325,6 +325,7 @@ pub(crate) async fn run_stream(
             let config = server_get_config(services).await?;
             if emitter
                 .send_chunk(json!({
+                    "version": 1,
                     "type": "snapshot",
                     "config": config,
                 }))
@@ -336,12 +337,49 @@ pub(crate) async fn run_stream(
         }
 
         WsRpcMethod::SubscribeServerLifecycle => {
+            let environment = crate::http::endpoints::build_environment_descriptor(services);
+            let cwd = std::env::current_dir()
+                .map(|p| p.to_string_lossy().into_owned())
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or_else(|_| {
+                    let fallback = services.config.state_dir.to_string_lossy().into_owned();
+                    if fallback.trim().is_empty() {
+                        ".".to_owned()
+                    } else {
+                        fallback
+                    }
+                });
+            let project_name = std::path::Path::new(&cwd)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or("Romulus")
+                .to_owned();
+            if !emitter
+                .send_chunk(json!({
+                    "version": 1,
+                    "sequence": 1,
+                    "type": "welcome",
+                    "payload": {
+                        "environment": &environment,
+                        "cwd": cwd,
+                        "projectName": project_name,
+                        "bootstrapStatus": "complete",
+                    },
+                }))
+                .await
+            {
+                return Ok(());
+            }
             if emitter
                 .send_chunk(json!({
+                    "version": 1,
+                    "sequence": 2,
                     "type": "ready",
-                    "environmentId": services.identity.environment_id(),
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "startedAt": iso8601(services.started_at),
+                    "payload": {
+                        "at": iso8601(services.started_at),
+                        "environment": &environment,
+                    },
                 }))
                 .await
             {
@@ -351,7 +389,7 @@ pub(crate) async fn run_stream(
         }
 
         WsRpcMethod::SubscribeResourceTelemetry => {
-            let initial = server_get_host_resources(services);
+            let initial = server_get_resource_telemetry_snapshot(services);
             if !emitter.send_chunk(initial).await {
                 return Ok(());
             }
@@ -363,7 +401,7 @@ pub(crate) async fn run_stream(
                     biased;
                     () = wait_for_cancel(&mut cancel) => break,
                     _ = interval.tick() => {
-                        let sample = server_get_host_resources(services);
+                        let sample = server_get_resource_telemetry_snapshot(services);
                         if !emitter.send_chunk(sample).await {
                             break;
                         }
@@ -378,13 +416,64 @@ pub(crate) async fn run_stream(
             let git = GitClient::new();
             let chunk = if git.is_repository(&cwd).await {
                 let status = git.status(&cwd).await.map_err(VcsError::from)?;
-                git_status_to_json(&cwd, &status)
+                let has_upstream = status.upstream.is_some();
+                let ref_name = status
+                    .branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned);
+                let is_default_ref = matches!(ref_name.as_deref(), Some("main" | "master"));
+                let files: Vec<Value> = status
+                    .changed_files()
+                    .into_iter()
+                    .filter(|path| !path.is_empty())
+                    .map(|path| {
+                        json!({
+                            "path": path,
+                            "insertions": 0,
+                            "deletions": 0,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "_tag": "snapshot",
+                    "local": {
+                        "isRepo": true,
+                        "hasPrimaryRemote": has_upstream,
+                        "isDefaultRef": is_default_ref,
+                        "refName": ref_name,
+                        "hasWorkingTreeChanges": status.is_dirty,
+                        "workingTree": {
+                            "rootPath": cwd.to_string_lossy(),
+                            "files": files,
+                            "insertions": 0,
+                            "deletions": 0,
+                        },
+                    },
+                    "remote": {
+                        "hasUpstream": has_upstream,
+                        "aheadCount": status.ahead,
+                        "behindCount": status.behind,
+                        "pr": Value::Null,
+                    },
+                })
             } else {
                 json!({
-                    "cwd": cwd.to_string_lossy(),
-                    "isGitRepository": false,
-                    "branch": Value::Null,
-                    "isDirty": false,
+                    "_tag": "snapshot",
+                    "local": {
+                        "isRepo": false,
+                        "hasPrimaryRemote": false,
+                        "isDefaultRef": false,
+                        "refName": Value::Null,
+                        "hasWorkingTreeChanges": false,
+                        "workingTree": {
+                            "files": [],
+                            "insertions": 0,
+                            "deletions": 0,
+                        },
+                    },
+                    "remote": Value::Null,
                 })
             };
             if emitter.send_chunk(chunk).await {
@@ -421,7 +510,17 @@ pub(crate) async fn run_stream(
         }
 
         WsRpcMethod::SubscribeDeviceState => {
-            let state_chunk = device_list(services, &payload).await;
+            let state_chunk = json!({
+                "hostStatus": "idle",
+                "hostStatuses": {},
+                "hosts": [],
+                "devices": [],
+                "sessions": [],
+                "onboardingCompleted": false,
+                "agentAccessEnabled": false,
+                "hubBasePath": "",
+                "revision": 1,
+            });
             if emitter.send_chunk(state_chunk).await {
                 emitter.wait_cancelled().await;
             }
@@ -435,7 +534,6 @@ pub(crate) async fn run_stream(
                 None => list_all_scheduled_tasks(services)?,
             };
             let chunk = json!({
-                "type": "snapshot",
                 "tasks": tasks.iter().map(scheduled_task_to_json).collect::<Vec<_>>(),
             });
             if emitter.send_chunk(chunk).await {
@@ -445,22 +543,12 @@ pub(crate) async fn run_stream(
         }
 
         WsRpcMethod::WorkflowsSubscribe => {
-            let definitions = services.workflows.list_definitions();
-            let bounded = services.workflows.list_runs_bounded(
-                opt_str(&payload, &["workflowId"]),
-                rom_runtime::workflows::DEFAULT_LISTED_RUNS_LIMIT,
-            );
-            let mut snapshot = json!({
-                "type": "snapshot",
-                "definitions": definitions,
-                "runs": bounded.runs,
+            let chunk = json!({
+                "workflows": [],
+                "runs": [],
+                "questions": [],
             });
-            if let Some(unlisted) = bounded.unlisted
-                && let Some(obj) = snapshot.as_object_mut()
-            {
-                obj.insert("unlisted".to_owned(), serde_json::to_value(unlisted)?);
-            }
-            if emitter.send_chunk(snapshot).await {
+            if emitter.send_chunk(chunk).await {
                 emitter.wait_cancelled().await;
             }
             Ok(())
@@ -478,9 +566,9 @@ pub(crate) async fn run_stream(
                 .count();
             if emitter
                 .send_chunk(json!({
+                    "needsYou": pending,
+                    "active": running + pending,
                     "total": runs.len(),
-                    "running": running,
-                    "pending": pending,
                 }))
                 .await
             {
@@ -644,6 +732,13 @@ pub(crate) async fn run_stream(
             Ok(())
         }
 
+        WsRpcMethod::SubscribeProjectClones => {
+            if emitter.send_chunk(json!([])).await {
+                emitter.wait_cancelled().await;
+            }
+            Ok(())
+        }
+
         WsRpcMethod::OrchestrationSubscribeCommandOutput
         | WsRpcMethod::OrchestrationSubscribePromptSuggestion
         | WsRpcMethod::PeerLinksSubscribeThread
@@ -655,7 +750,6 @@ pub(crate) async fn run_stream(
         | WsRpcMethod::SubscribeDiscoveredLocalServers
         | WsRpcMethod::SubscribeHtmlPreviewTheme
         | WsRpcMethod::SubscribePreviewEvents
-        | WsRpcMethod::SubscribeProjectClones
         | WsRpcMethod::SubscribeWorktreeSetup => {
             if emitter
                 .send_chunk(json!({

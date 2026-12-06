@@ -466,7 +466,10 @@ fn parse_dpop_reason(detail: &str) -> WireDpopFailureReason {
 // -----------------------------------------------------------------------------
 
 pub(crate) fn server_auth_descriptor(state: &ServerState) -> Value {
-    let config = &state.services().config;
+    server_auth_descriptor_from_config(&state.services().config)
+}
+
+pub(crate) fn server_auth_descriptor_from_config(config: &crate::config::ServerConfig) -> Value {
     let policy = match config.mode {
         ServerMode::Desktop => "desktop-managed-local",
         ServerMode::Web => "loopback-browser",
@@ -505,7 +508,7 @@ fn is_legacy_scope(scope: AuthEnvironmentScope) -> bool {
     )
 }
 
-fn wire_scope_lists(scopes: &ScopeSet) -> (Vec<&'static str>, Vec<&'static str>) {
+pub(crate) fn wire_scope_lists(scopes: &ScopeSet) -> (Vec<&'static str>, Vec<&'static str>) {
     let legacy = scopes
         .iter()
         .copied()

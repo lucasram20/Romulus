@@ -12,10 +12,6 @@ const HOLD_HINT_LINGER_MS = 1200;
 
 export type QuitHintMode = "hold" | "double-click";
 
-interface QuitHintState {
-  visible: QuitHintMode | null;
-}
-
 let visibleMode: QuitHintMode | null = null;
 let pressedMode: QuitHintMode = "hold";
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
@@ -56,22 +52,22 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-const readSnapshot = (): QuitHintState => ({ visible: visibleMode });
+const readSnapshot = (): QuitHintMode | null => visibleMode;
 
 function isMacPlatform(platform: string): boolean {
   return /Mac|iPhone|iPad/i.test(platform);
 }
 
 export function QuitHoldOverlay() {
-  const state = useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
+  const visible = useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
   const { t } = useI18n();
-  if (state.visible === null) return null;
+  if (visible === null) return null;
 
   const mac =
     typeof navigator === "undefined" ? false : isMacPlatform(navigator.platform ?? navigator.userAgent);
   const shortcut = mac ? "Cmd+Q" : "Ctrl+Q";
   const message =
-    state.visible === "hold"
+    visible === "hold"
       ? `Hold ${shortcut} or press twice to quit`
       : `Press ${shortcut} again to quit`;
 

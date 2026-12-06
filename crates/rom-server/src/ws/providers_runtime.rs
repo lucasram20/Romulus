@@ -10,6 +10,9 @@ use rom_orchestrator::state as usage_keys;
 use rom_orchestrator::{TurnTiming, TurnTokenUsage};
 use rom_protocol::AuthMcpClientAccess;
 use rom_protocol::scopes::AuthEnvironmentScope;
+use rom_providers::adapter::{
+    ProviderDescriptor, ProviderDriverKind, RuntimeMode as ProviderRuntimeMode,
+};
 use rom_providers::manifest::ModelManifest;
 use rom_runtime::assets::SignAssetOptions;
 use rom_runtime::auth::{
@@ -33,7 +36,9 @@ use uuid::Uuid;
 
 use crate::error::{ServerError, ServerResult};
 use crate::state::{ServerServices, ServerState};
-use crate::ws::orchestration::{opt_bool, opt_str, opt_typed, opt_u64, parse_json_str, req_str};
+use crate::ws::orchestration::{
+    opt_bool, opt_str, opt_typed, opt_u64, parse_json_str, req_str, sanitize_provider_slug,
+};
 
 const SETTINGS_FILE_NAME: &str = "settings.json";
 const KEYBINDINGS_FILE_NAME: &str = "keybindings.json";
@@ -174,30 +179,204 @@ pub(crate) fn redact_settings_secrets(value: &Value) -> Value {
 
 // ---------------------------------------------------------------- Server & Config
 
+fn wire_provider_driver_kind(kind: ProviderDriverKind) -> &'static str {
+    match kind {
+        ProviderDriverKind::Claude => "claudeAgent",
+        other => other.as_str(),
+    }
+}
+
+fn wire_provider_runtime_mode(mode: ProviderRuntimeMode) -> &'static str {
+    match mode {
+        ProviderRuntimeMode::ApprovalRequired => "approval-required",
+        ProviderRuntimeMode::AutoAcceptEdits => "auto-accept-edits",
+        ProviderRuntimeMode::Auto => "auto",
+        ProviderRuntimeMode::FullAccess => "full-access",
+    }
+}
+
+pub(crate) fn provider_descriptor_to_server_provider(
+    desc: &ProviderDescriptor,
+    checked_at: &str,
+) -> Value {
+    let driver = wire_provider_driver_kind(desc.driver_kind);
+    let instance_id = sanitize_provider_slug(&desc.provider_instance_id, driver);
+    let display_name = if desc.display_name.trim().is_empty() {
+        driver
+    } else {
+        desc.display_name.trim()
+    };
+    let version = desc
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let supported_modes: Vec<&'static str> = if desc.runtime_modes.is_empty() {
+        vec![
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access",
+        ]
+    } else {
+        desc.runtime_modes
+            .iter()
+            .copied()
+            .map(wire_provider_runtime_mode)
+            .collect()
+    };
+    let models: Vec<Value> = desc
+        .models
+        .iter()
+        .filter(|model| !model.id.trim().is_empty())
+        .enumerate()
+        .map(|(index, model)| {
+            let name = model
+                .label
+                .as_deref()
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+                .unwrap_or(model.id.trim());
+            let mut limits = Map::new();
+            if let Some(ctx) = model.context_window.filter(|&v| v > 0) {
+                limits.insert("contextWindowTokens".to_owned(), json!(ctx));
+            }
+            if let Some(max_in) = model.max_input_tokens.filter(|&v| v > 0) {
+                limits.insert("maxInputTokens".to_owned(), json!(max_in));
+            }
+            if let Some(max_out) = model.max_output_tokens.filter(|&v| v > 0) {
+                limits.insert("maxOutputTokens".to_owned(), json!(max_out));
+            }
+            if let Some(shared) = model.shared_output_budget {
+                limits.insert("sharedOutputBudget".to_owned(), Value::Bool(shared));
+            }
+            let mut row = json!({
+                "slug": model.id.trim(),
+                "name": name,
+                "isCustom": false,
+                "isDefault": index == 0,
+                "capabilities": Value::Null,
+            });
+            if !limits.is_empty()
+                && let Some(obj) = row.as_object_mut()
+            {
+                obj.insert("limits".to_owned(), Value::Object(limits));
+            }
+            row
+        })
+        .collect();
+
+    let status = if desc.available { "ready" } else { "warning" };
+    let auth_status = if desc.available {
+        "authenticated"
+    } else {
+        "unknown"
+    };
+
+    let mut provider = json!({
+        "instanceId": instance_id,
+        "driver": driver,
+        "displayName": display_name,
+        "reportsContextWindow": true,
+        "supportedRuntimeModes": supported_modes,
+        "supportsConversationRollback": false,
+        "supportsTextGeneration": true,
+        "enabled": true,
+        "installed": desc.available,
+        "version": version,
+        "status": status,
+        "auth": {
+            "status": auth_status,
+        },
+        "checkedAt": checked_at,
+        "availability": "available",
+        "models": models,
+        "slashCommands": [],
+        "skills": [],
+    });
+    if let Some(reason) = desc
+        .constraints
+        .first()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        && let Some(obj) = provider.as_object_mut()
+    {
+        obj.insert("message".to_owned(), Value::String(reason.to_owned()));
+    }
+    provider
+}
+
+fn filter_resolved_keybindings(entries: Vec<Value>) -> Vec<Value> {
+    entries
+        .into_iter()
+        .filter(|entry| {
+            entry
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|cmd| !cmd.trim().is_empty())
+                && entry.get("shortcut").is_some_and(Value::is_object)
+        })
+        .collect()
+}
+
 pub(crate) async fn server_get_config(services: &ServerServices) -> ServerResult<Value> {
-    let providers = services.providers.probe_all_with_models().await;
+    let checked_at = iso8601(Utc::now());
+    let raw_providers = services.providers.probe_all_with_models().await;
+    let providers: Vec<Value> = raw_providers
+        .iter()
+        .map(|desc| provider_descriptor_to_server_provider(desc, &checked_at))
+        .collect();
     let settings = redact_settings_secrets(&read_settings(services)?);
-    let keybindings = read_keybindings(services)?;
+    let keybindings = filter_resolved_keybindings(read_keybindings(services)?);
     let speech_caps = SpeechPlatformCapabilities::detect();
     let speech_models = services.speech_models.list_models().unwrap_or_default();
     let cwd = std::env::current_dir()
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| services.config.state_dir.to_string_lossy().into_owned());
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|_| {
+            let fallback = services.config.state_dir.to_string_lossy().into_owned();
+            if fallback.trim().is_empty() {
+                ".".to_owned()
+            } else {
+                fallback
+            }
+        });
+    let keybindings_path = services
+        .config
+        .state_dir
+        .join(KEYBINDINGS_FILE_NAME)
+        .to_string_lossy()
+        .into_owned();
+    let logs_dir = services
+        .config
+        .state_dir
+        .join("logs")
+        .to_string_lossy()
+        .into_owned();
 
     Ok(json!({
+        "environment": crate::http::endpoints::build_environment_descriptor(services),
+        "auth": crate::http::auth::server_auth_descriptor_from_config(&services.config),
+        "cwd": cwd,
+        "keybindingsConfigPath": keybindings_path,
+        "keybindings": keybindings,
+        "issues": [],
+        "providers": providers,
+        "availableEditors": [],
+        "observability": {
+            "logsDirectoryPath": logs_dir,
+            "localTracingEnabled": true,
+            "otlpTracesEnabled": false,
+            "otlpMetricsEnabled": false,
+            "otlpLogsEnabled": false,
+        },
+        "settings": settings,
+        "serverTime": checked_at,
         "environmentId": services.identity.environment_id(),
         "version": env!("CARGO_PKG_VERSION"),
-        "cwd": cwd,
         "stateDir": services.config.state_dir.to_string_lossy(),
         "startedAt": iso8601(services.started_at),
-        "platform": {
-            "os": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-            "machine": "server",
-        },
-        "providers": providers,
-        "settings": settings,
-        "keybindings": keybindings,
         "speech": {
             "capabilities": speech_caps,
             "models": speech_models,
@@ -267,7 +446,14 @@ pub(crate) fn server_probe(services: &ServerServices) -> Value {
 }
 
 pub(crate) async fn server_refresh_providers(services: &ServerServices) -> ServerResult<Value> {
-    let providers = services.providers.probe_all_with_models().await;
+    let checked_at = iso8601(Utc::now());
+    let providers: Vec<Value> = services
+        .providers
+        .probe_all_with_models()
+        .await
+        .iter()
+        .map(|desc| provider_descriptor_to_server_provider(desc, &checked_at))
+        .collect();
     Ok(json!({ "providers": providers }))
 }
 
@@ -325,20 +511,9 @@ pub(crate) async fn server_list_text_generator_models(
 }
 
 pub(crate) async fn server_get_provider_runtime_mode_limits(
-    services: &ServerServices,
+    _services: &ServerServices,
 ) -> ServerResult<Value> {
-    let descriptors = services.providers.probe_all().await;
-    let limits: Vec<Value> = descriptors
-        .into_iter()
-        .map(|desc| {
-            json!({
-                "providerInstanceId": desc.provider_instance_id,
-                "driverKind": desc.driver_kind.as_str(),
-                "runtimeModes": desc.runtime_modes,
-            })
-        })
-        .collect();
-    Ok(json!({ "limits": limits }))
+    Ok(json!({ "limits": [] }))
 }
 
 /// Computes the canonical shared endpoint identity for an HTTP usage-quota source.
@@ -751,7 +926,92 @@ fn usage_provider_key(turn: &projections::Turn, registered: &[(String, String)])
 pub(crate) fn server_get_host_resources(services: &ServerServices) -> Value {
     let snapshot = services.monitor.lock().sample_host();
     services.resource_history.lock().record(snapshot.clone());
-    serde_json::to_value(&snapshot).unwrap_or_else(|_| json!({}))
+    let cpu_count = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let cpu_util = (f64::from(snapshot.cpu_usage_percent) / 100.0).clamp(0.0, 1.0);
+    let available_mem = snapshot
+        .total_memory_bytes
+        .saturating_sub(snapshot.used_memory_bytes);
+    json!({
+        "sampledAt": snapshot.sampled_at.timestamp_millis().max(0),
+        "cpuUtilization": cpu_util,
+        "cpuCount": cpu_count,
+        "availableMemoryBytes": available_mem,
+        "totalMemoryBytes": snapshot.total_memory_bytes,
+        "usedMemoryBytes": snapshot.used_memory_bytes,
+        "processCount": snapshot.process_count,
+    })
+}
+
+pub(crate) fn server_get_resource_telemetry_snapshot(services: &ServerServices) -> Value {
+    let now = iso8601(Utc::now());
+    let host = services.monitor.lock().sample_host();
+    services.resource_history.lock().record(host.clone());
+    let zero_group = json!({
+        "processCount": 0,
+        "currentCpuPercent": 0.0,
+        "cpuTimeMs": 0,
+        "currentRssBytes": 0,
+        "peakRssBytes": 0,
+        "ioReadBytes": 0,
+        "ioWriteBytes": 0,
+        "ioReadBytesPerSecond": 0.0,
+        "ioWriteBytesPerSecond": 0.0,
+        "processStarts": 0,
+        "processExits": 0,
+    });
+    let power_source = match std::env::consts::OS {
+        "windows" => "node-windows",
+        "linux" => "node-linux",
+        "macos" => "node-macos-native",
+        _ => "unknown",
+    };
+    json!({
+        "readAt": &now,
+        "sampleIntervalMs": 5000,
+        "processes": [],
+        "groups": {
+            "backend": &zero_group,
+            "electron": &zero_group,
+            "monitor": &zero_group,
+            "allT3": &zero_group,
+        },
+        "power": {
+            "source": power_source,
+            "idle": "false",
+            "idleSeconds": Value::Null,
+            "locked": "false",
+            "suspended": false,
+            "onBattery": "unknown",
+            "lowPowerMode": "unknown",
+            "thermalState": "nominal",
+            "stale": false,
+            "updatedAt": &now,
+        },
+        "speedLimitPercent": { "_tag": "None" },
+        "attribution": {
+            "readAt": &now,
+            "entries": [],
+        },
+        "health": {
+            "native": {
+                "status": "healthy",
+                "lastSampleAt": { "_tag": "Some", "value": &now },
+                "lastError": { "_tag": "None" },
+            },
+            "desktop": {
+                "status": "unavailable",
+                "lastSampleAt": { "_tag": "None" },
+                "lastError": { "_tag": "None" },
+            },
+            "sidecarVersion": { "_tag": "Some", "value": env!("CARGO_PKG_VERSION") },
+            "sidecarPid": { "_tag": "Some", "value": std::process::id().max(1) },
+            "restartCount": 0,
+            "collectionDurationMicros": 0,
+            "scannedProcessCount": host.process_count,
+            "retainedProcessCount": 0,
+            "inaccessibleProcessCount": 0,
+        },
+    })
 }
 
 pub(crate) fn server_get_process_diagnostics(services: &ServerServices, payload: &Value) -> Value {
@@ -1834,36 +2094,83 @@ pub(crate) fn peer_links_pair_client(
     }))
 }
 
+fn normalize_wire_session_method(raw: &str) -> &'static str {
+    match raw {
+        "browser-session-cookie" => "browser-session-cookie",
+        "dpop-access-token" => "dpop-access-token",
+        _ => "bearer-access-token",
+    }
+}
+
 pub(crate) fn session_summary_to_json(summary: &SessionSummary) -> Value {
+    let (legacy_scopes, permissions) = crate::http::auth::wire_scope_lists(&summary.scopes);
+    let mut client = json!({
+        "deviceType": "desktop",
+    });
+    if let Some(label) = summary
+        .client_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && let Some(obj) = client.as_object_mut()
+    {
+        obj.insert("label".to_owned(), Value::String(label.to_owned()));
+    }
+    let subject = if summary.subject.trim().is_empty() {
+        "local"
+    } else {
+        summary.subject.trim()
+    };
     json!({
         "sessionId": summary.public_id,
-        "subject": summary.subject,
+        "subject": subject,
         "audience": summary.audience.as_str(),
-        "scopes": summary.scopes.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
-        "method": summary.method,
+        "scopes": legacy_scopes,
+        "permissions": permissions,
+        "method": normalize_wire_session_method(&summary.method),
+        "client": client,
         "clientLabel": summary.client_label,
         "issuedAt": iso8601(summary.issued_at),
         "expiresAt": iso8601(summary.expires_at),
         "lastConnectedAt": summary.last_connected_at.map(iso8601),
+        "connected": true,
+        "current": false,
         "proofKeyBound": summary.proof_key_thumbprint.is_some(),
         "renewable": summary.renewable,
     })
 }
 
 pub(crate) fn pairing_link_summary_to_json(summary: &PairingLinkSummary) -> Value {
-    json!({
+    let (legacy_scopes, permissions) = crate::http::auth::wire_scope_lists(&summary.scopes);
+    let subject = if summary.subject.trim().is_empty() {
+        "local"
+    } else {
+        summary.subject.trim()
+    };
+    let mut out = json!({
+        "id": summary.link_id,
         "linkId": summary.link_id,
         "method": summary.method,
-        "subject": summary.subject,
-        "scopes": summary.scopes.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
-        "label": summary.label,
+        "subject": subject,
+        "scopes": legacy_scopes,
+        "permissions": permissions,
         "createdAt": iso8601(summary.created_at),
         "expiresAt": iso8601(summary.expires_at),
         "consumedAt": summary.consumed_at.map(iso8601),
         "revokedAt": summary.revoked_at.map(iso8601),
         "requiresConnectApproval": summary.requires_connect_approval,
         "proofKeyBound": summary.proof_key_bound,
-    })
+    });
+    if let Some(label) = summary
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert("label".to_owned(), Value::String(label.to_owned()));
+    }
+    out
 }
 
 // ---------------------------------------------------------------- MCP Apps & Tools

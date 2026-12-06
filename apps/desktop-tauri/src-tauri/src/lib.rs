@@ -188,12 +188,11 @@ pub fn run() -> DesktopResult<()> {
         }));
     }
 
-    // Exclude `VISIBLE` from persisted window state so a previously hidden or crashed window can
-    // never leave Romulus invisible on subsequent launches.
+    // Exclude `VISIBLE` and `DECORATIONS` from persisted window state so a previously hidden or
+    // decorated window can never leave Romulus invisible or restore a native Win32 frame.
     let window_state_flags = tauri_plugin_window_state::StateFlags::SIZE
         | tauri_plugin_window_state::StateFlags::POSITION
         | tauri_plugin_window_state::StateFlags::MAXIMIZED
-        | tauri_plugin_window_state::StateFlags::DECORATIONS
         | tauri_plugin_window_state::StateFlags::FULLSCREEN;
 
     builder = builder
@@ -213,6 +212,10 @@ pub fn run() -> DesktopResult<()> {
             let server_manager = server::ensure_managed_server(app.handle(), &desktop_state);
             let _ = lifecycle::ensure_managed_lifecycle(app.handle());
             let _ = preview::ensure_preview_manager(app.handle());
+            menus::install_menu_event_listener(app.handle());
+            // Match Electron 0.1.15: install the native application menu bar on macOS only so
+            // Windows and Linux render the integrated borderless titlebar without a classic menu bar.
+            #[cfg(target_os = "macos")]
             if let Ok(menu) = menus::build_app_menu(app.handle()) {
                 let _ = app.set_menu(menu);
             }
@@ -224,6 +227,11 @@ pub fn run() -> DesktopResult<()> {
                 });
             }
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = window.set_decorations(false);
+                    let _ = window.set_shadow(true);
+                }
                 if window.is_minimized().unwrap_or(false) {
                     let _ = window.unminimize();
                 }

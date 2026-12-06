@@ -37,6 +37,13 @@
       // knip run beside it in check:changed must not report.
       "ignore": [".knip-test-*/**"],
     },
+    "apps/web": {
+      "entry": [
+        "src/epubPreviewMain.tsx!",
+        "scripts/warm-dep-cache.ts",
+        "test/fixtures/usage-limits-hub/hub.mjs",
+      ],
+    },
     "apps/mobile": {
       // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
       "entry": [

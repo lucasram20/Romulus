@@ -82,58 +82,475 @@ pub(crate) fn parse_json_str(raw: &str, fallback: Value) -> Value {
     serde_json::from_str(raw).unwrap_or(fallback)
 }
 
+pub(crate) fn ensure_iso_utc(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return iso8601(Utc::now());
+    }
+    if chrono::DateTime::parse_from_rfc3339(trimmed).is_ok() {
+        return trimmed.to_owned();
+    }
+    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S") {
+        return iso8601(naive.and_utc());
+    }
+    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f") {
+        return iso8601(naive.and_utc());
+    }
+    iso8601(Utc::now())
+}
+
+pub(crate) fn opt_iso_utc(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ensure_iso_utc)
+}
+
+/// Normalizes a provider driver or instance slug to match `^[a-zA-Z][a-zA-Z0-9_-]*$`
+/// (and maps canonical `claude` -> `claudeAgent`, `replay:default` -> `replay`).
+pub(crate) fn sanitize_provider_slug(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("claude") {
+        return "claudeAgent".to_owned();
+    }
+    if trimmed.eq_ignore_ascii_case("replay:default") || trimmed.eq_ignore_ascii_case("replay") {
+        return "replay".to_owned();
+    }
+    let mut cleaned = String::with_capacity(trimmed.len().min(64));
+    for ch in trimmed.chars() {
+        if cleaned.len() >= 64 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            cleaned.push(ch);
+        } else if ch == ':' || ch == '.' || ch == '/' || ch == ' ' {
+            cleaned.push('_');
+        }
+    }
+    if cleaned.is_empty() {
+        return fallback.to_owned();
+    }
+    if !cleaned
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphabetic)
+    {
+        let mut prefixed = format!("p_{cleaned}");
+        prefixed.truncate(64);
+        return prefixed;
+    }
+    cleaned
+}
+
+fn sanitize_model_selection(raw: Option<&Value>, fallback_instance: &str) -> Option<Value> {
+    let obj = raw.and_then(Value::as_object)?;
+    let model = obj
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    let instance_raw = obj
+        .get("instanceId")
+        .or_else(|| obj.get("provider"))
+        .and_then(Value::as_str)
+        .unwrap_or(fallback_instance);
+    let instance_id = sanitize_provider_slug(instance_raw, fallback_instance);
+    let mut out = Map::new();
+    out.insert("instanceId".to_owned(), Value::String(instance_id));
+    out.insert("model".to_owned(), Value::String(model.to_owned()));
+    if let Some(options) = obj.get("options")
+        && (options.is_array() || options.is_object())
+    {
+        out.insert("options".to_owned(), options.clone());
+    }
+    Some(Value::Object(out))
+}
+
+fn normalize_runtime_mode(raw: &str) -> &'static str {
+    match raw.trim() {
+        "approval-required" => "approval-required",
+        "auto-accept-edits" => "auto-accept-edits",
+        "auto" => "auto",
+        "full-access" => "full-access",
+        _ => "auto-accept-edits",
+    }
+}
+
+fn normalize_interaction_mode(raw: &str) -> &'static str {
+    match raw.trim() {
+        "plan" => "plan",
+        _ => "default",
+    }
+}
+
+fn normalize_run_status(raw: &str) -> &'static str {
+    match raw.trim() {
+        "preparing" => "preparing",
+        "queued" => "queued",
+        "starting" => "starting",
+        "running" | "active" | "busy" => "running",
+        "waiting" => "waiting",
+        "completed" => "completed",
+        "interrupted" => "interrupted",
+        "failed" | "error" => "failed",
+        "cancelled" => "cancelled",
+        "rolled_back" => "rolled_back",
+        _ => "completed",
+    }
+}
+
+fn normalize_shell_status(raw: &str) -> &'static str {
+    match raw.trim() {
+        "idle" => "idle",
+        other => normalize_run_status(other),
+    }
+}
+
+fn filter_valid_project_scripts(raw: &str) -> Value {
+    let parsed = parse_json_str(raw, json!([]));
+    let Some(items) = parsed.as_array() else {
+        return json!([]);
+    };
+    let valid: Vec<Value> = items
+        .iter()
+        .filter(|entry| {
+            let Some(obj) = entry.as_object() else {
+                return false;
+            };
+            let has_str = |k: &str| {
+                obj.get(k)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+            };
+            let valid_icon = obj.get("icon").and_then(Value::as_str).is_some_and(|i| {
+                matches!(
+                    i,
+                    "play" | "test" | "lint" | "configure" | "build" | "debug"
+                )
+            });
+            has_str("id")
+                && has_str("name")
+                && has_str("command")
+                && valid_icon
+                && obj
+                    .get("runOnWorktreeCreate")
+                    .and_then(Value::as_bool)
+                    .is_some()
+        })
+        .cloned()
+        .collect();
+    Value::Array(valid)
+}
+
+fn filter_valid_tracked_folders(raw: &str) -> Value {
+    let parsed = parse_json_str(raw, json!([]));
+    let Some(items) = parsed.as_array() else {
+        return json!([]);
+    };
+    let valid: Vec<Value> = items
+        .iter()
+        .filter(|entry| {
+            let Some(obj) = entry.as_object() else {
+                return false;
+            };
+            obj.get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+                && obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+        })
+        .cloned()
+        .collect();
+    Value::Array(valid)
+}
+
 pub(crate) fn project_to_json(project: &Project) -> Value {
+    let title = if project.title.trim().is_empty() {
+        "Project"
+    } else {
+        project.title.trim()
+    };
+    let workspace_root = if project.workspace_root.trim().is_empty() {
+        "/"
+    } else {
+        project.workspace_root.trim()
+    };
+    let default_model = project
+        .default_model_selection_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|val| sanitize_model_selection(Some(&val), "codex"))
+        .unwrap_or(Value::Null);
+    let default_env_mode = project
+        .default_thread_env_mode
+        .as_deref()
+        .and_then(|mode| match mode.trim() {
+            "local" => Some(Value::String("local".to_owned())),
+            "worktree" => Some(Value::String("worktree".to_owned())),
+            _ => None,
+        })
+        .unwrap_or(Value::Null);
+    let favicon_path = project
+        .favicon_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(|path| Value::String(path.to_owned()))
+        .unwrap_or(Value::Null);
+    let project_icon = project
+        .project_icon_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .filter(|val| val.get("kind").and_then(Value::as_str).is_some())
+        .unwrap_or(Value::Null);
+
     json!({
         "id": project.project_id,
         "projectId": project.project_id,
-        "title": project.title,
-        "workspaceRoot": project.workspace_root,
-        "scripts": parse_json_str(&project.scripts_json, json!([])),
-        "createdAt": project.created_at,
-        "updatedAt": project.updated_at,
-        "deletedAt": project.deleted_at,
-        "defaultModelSelection": project
-            .default_model_selection_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<Value>(raw).ok()),
-        "defaultThreadEnvMode": project.default_thread_env_mode,
-        "faviconPath": project.favicon_path,
+        "title": title,
+        "workspaceRoot": workspace_root,
+        "scripts": filter_valid_project_scripts(&project.scripts_json),
+        "createdAt": ensure_iso_utc(&project.created_at),
+        "updatedAt": ensure_iso_utc(&project.updated_at),
+        "deletedAt": opt_iso_utc(project.deleted_at.as_deref()),
+        "defaultModelSelection": default_model,
+        "defaultThreadEnvMode": default_env_mode,
+        "faviconPath": favicon_path,
         "autoPull": project.auto_pull,
-        "projectIcon": project
-            .project_icon_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<Value>(raw).ok()),
-        "pinnedAt": project.pinned_at,
-        "archivedAt": project.archived_at,
+        "projectIcon": project_icon,
+        "pinnedAt": opt_iso_utc(project.pinned_at.as_deref()),
+        "archivedAt": opt_iso_utc(project.archived_at.as_deref()),
         "hasCustomTitle": project.has_custom_title,
-        "trackedFolders": parse_json_str(&project.tracked_folders_json, json!([])),
+        "trackedFolders": filter_valid_tracked_folders(&project.tracked_folders_json),
     })
 }
 
 pub(crate) fn v2_thread_to_json(thread: &V2Thread) -> Value {
+    v2_thread_shell_to_json(thread, &[], &[], None)
+}
+
+fn v2_thread_shell_to_json(
+    thread: &V2Thread,
+    turns: &[Turn],
+    messages: &[ThreadMessage],
+    explicit_item_count: Option<i64>,
+) -> Value {
     let extra = parse_json_str(&thread.payload_json, json!({}));
     let member = |key: &str| extra.get(key).cloned().unwrap_or(Value::Null);
-    json!({
+
+    let instance_id = sanitize_provider_slug(
+        thread
+            .provider_instance_id
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or(&thread.default_provider),
+        "replay",
+    );
+    let model_selection = sanitize_model_selection(extra.get("modelSelection"), &instance_id)
+        .unwrap_or_else(|| {
+            let model_name = extra
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .unwrap_or("default");
+            json!({
+                "instanceId": &instance_id,
+                "model": model_name,
+            })
+        });
+
+    let created_by = match extra.get("createdBy").and_then(Value::as_str) {
+        Some("agent") => "agent",
+        Some("system") => "system",
+        _ => "user",
+    };
+    let creation_source = match extra.get("creationSource").and_then(Value::as_str) {
+        Some("mobile") => "mobile",
+        Some("mcp") => "mcp",
+        Some("provider") => "provider",
+        Some("server") => "server",
+        _ => "web",
+    };
+
+    let parent_thread_id = extra
+        .get("lineage")
+        .and_then(|l| l.get("parentThreadId"))
+        .or_else(|| extra.get("parentThreadId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+    let relationship = extra
+        .get("lineage")
+        .and_then(|l| l.get("relationshipToParent"))
+        .and_then(Value::as_str)
+        .and_then(|r| match r {
+            "fork" => Some("fork"),
+            "subagent" => Some("subagent"),
+            _ => None,
+        });
+    let root_thread_id = extra
+        .get("lineage")
+        .and_then(|l| l.get("rootThreadId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or(&thread.thread_id)
+        .to_owned();
+    let mut lineage = json!({
+        "parentThreadId": &parent_thread_id,
+        "relationshipToParent": relationship,
+        "rootThreadId": root_thread_id,
+    });
+    if let Some(side_chat) = extra
+        .get("lineage")
+        .and_then(|l| l.get("sideChat"))
+        .and_then(Value::as_bool)
+        && let Some(obj) = lineage.as_object_mut()
+    {
+        obj.insert("sideChat".to_owned(), Value::Bool(side_chat));
+    }
+    if let Some(workflow_step) = extra
+        .get("lineage")
+        .and_then(|l| l.get("workflowStep"))
+        .and_then(Value::as_bool)
+        && let Some(obj) = lineage.as_object_mut()
+    {
+        obj.insert("workflowStep".to_owned(), Value::Bool(workflow_step));
+    }
+
+    let latest_turn = turns.last();
+    let active_turn = turns.iter().rev().find(|turn| {
+        matches!(
+            turn.status.as_str(),
+            "preparing" | "queued" | "starting" | "running" | "waiting"
+        )
+    });
+    let latest_run_id = latest_turn
+        .map(|turn| Value::String(turn.run_id.clone()))
+        .unwrap_or(Value::Null);
+    let active_run_id = active_turn
+        .map(|turn| Value::String(turn.run_id.clone()))
+        .unwrap_or(Value::Null);
+
+    let derived_status = if let Some(turn) = active_turn.or(latest_turn) {
+        normalize_shell_status(&turn.status)
+    } else if let Some(raw_status) = extra.get("status").and_then(Value::as_str) {
+        normalize_shell_status(raw_status)
+    } else {
+        "idle"
+    };
+
+    let latest_visible_message = messages.last().map(|msg| {
+        let role = match msg.role.as_str() {
+            "assistant" => "assistant",
+            "system" => "system",
+            _ => "user",
+        };
+        json!({
+            "id": msg.message_id,
+            "role": role,
+            "text": msg.text,
+            "updatedAt": ensure_iso_utc(&msg.updated_at),
+        })
+    });
+    let latest_user_message_at = messages
+        .iter()
+        .rev()
+        .find(|msg| msg.role == "user")
+        .map(|msg| ensure_iso_utc(&msg.created_at))
+        .or_else(|| opt_iso_utc(extra.get("latestUserMessageAt").and_then(Value::as_str)));
+
+    let item_count = explicit_item_count
+        .unwrap_or_else(|| {
+            extra
+                .get("itemCount")
+                .and_then(Value::as_i64)
+                .unwrap_or(messages.len() as i64)
+        })
+        .max(0) as u64;
+
+    let branch = extra
+        .get("branch")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| Value::String(v.to_owned()))
+        .unwrap_or(Value::Null);
+    let worktree_path = extra
+        .get("worktreePath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| Value::String(v.to_owned()))
+        .unwrap_or(Value::Null);
+    let active_provider_thread_id = thread
+        .active_provider_thread_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| Value::String(v.to_owned()))
+        .unwrap_or(Value::Null);
+
+    let settled_override = match extra.get("settledOverride").and_then(Value::as_str) {
+        Some("settled") => Value::String("settled".to_owned()),
+        Some("active") => Value::String("active".to_owned()),
+        _ => Value::Null,
+    };
+    let settled_at = opt_iso_utc(extra.get("settledAt").and_then(Value::as_str));
+    let pinned_at = opt_iso_utc(extra.get("pinnedAt").and_then(Value::as_str));
+    let snoozed_until = opt_iso_utc(extra.get("snoozedUntil").and_then(Value::as_str));
+    let snoozed_at = opt_iso_utc(extra.get("snoozedAt").and_then(Value::as_str));
+    let last_visited_at = opt_iso_utc(extra.get("lastVisitedAt").and_then(Value::as_str));
+    let title = if thread.title.trim().is_empty() {
+        "New thread"
+    } else {
+        thread.title.trim()
+    };
+
+    let mut out = json!({
+        "createdBy": created_by,
+        "creationSource": creation_source,
         "id": thread.thread_id,
         "threadId": thread.thread_id,
         "projectId": thread.project_id,
-        "title": thread.title,
+        "title": title,
         "defaultProvider": thread.default_provider,
         "provider": thread.default_provider,
-        "providerInstanceId": thread.provider_instance_id,
-        "runtimeMode": thread.runtime_mode,
-        "interactionMode": thread.interaction_mode,
-        "activeProviderThreadId": thread.active_provider_thread_id,
-        "createdAt": thread.created_at,
-        "updatedAt": thread.updated_at,
-        "archivedAt": thread.archived_at,
-        "deletedAt": thread.deleted_at,
-        "branch": member("branch"),
-        "worktreePath": member("worktreePath"),
-        "pinnedAt": member("pinnedAt"),
-        "settledAt": member("settledAt"),
-        "snoozedUntil": member("snoozedUntil"),
-        "parentThreadId": member("parentThreadId"),
+        "providerInstanceId": instance_id,
+        "modelSelection": model_selection,
+        "runtimeMode": normalize_runtime_mode(&thread.runtime_mode),
+        "interactionMode": normalize_interaction_mode(&thread.interaction_mode),
+        "branch": branch,
+        "worktreePath": worktree_path,
+        "lineage": lineage,
+        "forkedFrom": Value::Null,
+        "activeProviderThreadId": active_provider_thread_id,
+        "latestRunId": latest_run_id,
+        "activeRunId": active_run_id,
+        "status": derived_status,
+        "pendingRuntimeRequest": Value::Null,
+        "latestVisibleMessage": latest_visible_message,
+        "latestUserMessageAt": latest_user_message_at,
+        "hasActionableProposedPlan": extra
+            .get("hasActionableProposedPlan")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        "itemCount": item_count,
+        "visibleItemCount": item_count,
+        "createdAt": ensure_iso_utc(&thread.created_at),
+        "updatedAt": ensure_iso_utc(&thread.updated_at),
+        "archivedAt": opt_iso_utc(thread.archived_at.as_deref()),
+        "settledOverride": settled_override,
+        "settledAt": settled_at,
+        "pinnedAt": pinned_at,
+        "snoozedUntil": snoozed_until,
+        "snoozedAt": snoozed_at,
+        "lastVisitedAt": last_visited_at,
+        "deletedAt": opt_iso_utc(thread.deleted_at.as_deref()),
+        "parentThreadId": parent_thread_id,
         "forkRunIds": thread
             .fork_run_ids_json
             .as_deref()
@@ -153,7 +570,23 @@ pub(crate) fn v2_thread_to_json(thread: &V2Thread) -> Value {
             .cloned()
             .unwrap_or_else(|| json!([])),
         "payload": extra,
-    })
+    });
+
+    if let Some(obj) = out.as_object_mut() {
+        if let Some(turn) = latest_turn {
+            obj.insert(
+                "latestRunRequestedAt".to_owned(),
+                Value::String(ensure_iso_utc(&turn.requested_at)),
+            );
+            if let Some(completed) = opt_iso_utc(turn.completed_at.as_deref()) {
+                obj.insert("latestRunCompletedAt".to_owned(), Value::String(completed));
+            }
+        }
+        if let Some(tags) = extra.get("tags").filter(|v| v.is_array()) {
+            obj.insert("tags".to_owned(), tags.clone());
+        }
+    }
+    out
 }
 
 /// Output tokens per second recorded under `timing_key` and `usage_key`, or `null`.
@@ -249,17 +682,58 @@ fn with_delegated_subagents(
 
 pub(crate) fn turn_to_json(turn: &Turn) -> Value {
     let payload = parse_json_str(&turn.payload_json, json!({}));
+    let instance_id = sanitize_provider_slug(
+        turn.provider_instance_id
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or(&turn.provider),
+        "replay",
+    );
+    let model_selection = sanitize_model_selection(payload.get("modelSelection"), &instance_id)
+        .unwrap_or_else(|| {
+            let model_name = payload
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .unwrap_or("default");
+            json!({
+                "instanceId": &instance_id,
+                "model": model_name,
+            })
+        });
+    let user_message_id = payload
+        .get("userMessageId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| format!("msg:{}", turn.run_id), str::to_owned);
+    let requested_at = ensure_iso_utc(&turn.requested_at);
+    let started_at = opt_iso_utc(payload.get("startedAt").and_then(Value::as_str))
+        .or_else(|| Some(requested_at.clone()));
+
     json!({
         "id": turn.run_id,
         "runId": turn.run_id,
         "threadId": turn.thread_id,
-        "ordinal": turn.ordinal,
+        "ordinal": turn.ordinal.max(1),
         "provider": turn.provider,
-        "providerInstanceId": turn.provider_instance_id,
-        "providerThreadId": turn.provider_thread_id,
-        "status": turn.status,
-        "requestedAt": turn.requested_at,
-        "completedAt": turn.completed_at,
+        "providerInstanceId": instance_id,
+        "modelSelection": model_selection,
+        "providerThreadId": turn
+            .provider_thread_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty()),
+        "userMessageId": user_message_id,
+        "rootNodeId": payload.get("rootNodeId").and_then(Value::as_str).filter(|v| !v.trim().is_empty()),
+        "activeAttemptId": payload.get("activeAttemptId").and_then(Value::as_str).filter(|v| !v.trim().is_empty()),
+        "status": normalize_run_status(&turn.status),
+        "requestedAt": requested_at,
+        "startedAt": started_at,
+        "completedAt": opt_iso_utc(turn.completed_at.as_deref()),
+        "checkpointId": payload.get("checkpointId").and_then(Value::as_str).filter(|v| !v.trim().is_empty()),
+        "contextHandoffId": payload.get("contextHandoffId").and_then(Value::as_str).filter(|v| !v.trim().is_empty()),
         "timing": payload.get(state_keys::TURN_TIMING_KEY).cloned().unwrap_or(Value::Null),
         "tokenUsage": payload
             .get(state_keys::TURN_TOKEN_USAGE_KEY)
@@ -284,16 +758,115 @@ pub(crate) fn turn_item_to_json(item: &TurnItem) -> Value {
         "providerThreadId": item.provider_thread_id,
         "providerTurnId": item.provider_turn_id,
         "parentItemId": item.parent_item_id,
-        "ordinal": item.ordinal,
+        "ordinal": item.ordinal.max(0),
         "type": item.item_type,
         "status": item.status,
-        "updatedAt": item.updated_at,
+        "updatedAt": ensure_iso_utc(&item.updated_at),
         "inlineWorkOutput": item.inline_work_output,
         "payload": parse_json_str(&item.payload_json, json!({})),
     })
 }
 
+fn contract_turn_item_from_row(item: &TurnItem) -> Option<Value> {
+    let payload = parse_json_str(&item.payload_json, Value::Null);
+    let obj = payload.as_object()?;
+    let kind = obj.get("type").and_then(Value::as_str)?;
+    if kind.trim().is_empty() {
+        return None;
+    }
+    let has_contract_shape = obj.get("id").and_then(Value::as_str).is_some()
+        && obj.get("threadId").and_then(Value::as_str).is_some()
+        && obj.get("updatedAt").and_then(Value::as_str).is_some();
+    if !has_contract_shape {
+        return None;
+    }
+    Some(payload)
+}
+
+fn synthetic_turn_item_from_message(message: &ThreadMessage, ordinal: usize) -> Value {
+    let updated_at = ensure_iso_utc(&message.updated_at);
+    let created_at = ensure_iso_utc(&message.created_at);
+    let run_id = message
+        .turn_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let status = if message.is_streaming {
+        "running"
+    } else {
+        "completed"
+    };
+    let item_id = format!("item:{}", message.message_id);
+    if message.role == "user" {
+        json!({
+            "id": item_id,
+            "threadId": message.thread_id,
+            "runId": run_id,
+            "nodeId": Value::Null,
+            "providerThreadId": Value::Null,
+            "providerTurnId": Value::Null,
+            "nativeItemRef": Value::Null,
+            "parentItemId": Value::Null,
+            "ordinal": ordinal,
+            "status": status,
+            "title": Value::Null,
+            "startedAt": created_at,
+            "completedAt": if message.is_streaming { Value::Null } else { Value::String(updated_at.clone()) },
+            "updatedAt": updated_at,
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": message.message_id,
+            "inputIntent": "turn_start",
+            "text": message.text,
+            "attachments": [],
+        })
+    } else {
+        json!({
+            "id": item_id,
+            "threadId": message.thread_id,
+            "runId": run_id,
+            "nodeId": Value::Null,
+            "providerThreadId": Value::Null,
+            "providerTurnId": Value::Null,
+            "nativeItemRef": Value::Null,
+            "parentItemId": Value::Null,
+            "ordinal": ordinal,
+            "status": status,
+            "title": Value::Null,
+            "startedAt": created_at,
+            "completedAt": if message.is_streaming { Value::Null } else { Value::String(updated_at.clone()) },
+            "updatedAt": updated_at,
+            "type": "assistant_message",
+            "messageId": message.message_id,
+            "text": message.text,
+            "attachments": [],
+            "streaming": message.is_streaming,
+        })
+    }
+}
+
 pub(crate) fn checkpoint_to_json(checkpoint: &Checkpoint) -> Value {
+    let payload = parse_json_str(&checkpoint.payload_json, json!({}));
+    let ref_name = payload
+        .get("ref")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map_or_else(
+            || format!("refs/romulus/checkpoints/{}", checkpoint.checkpoint_id),
+            str::to_owned,
+        );
+    let status = match checkpoint.status.as_str() {
+        "ready" | "missing" | "error" | "stale" => checkpoint.status.as_str(),
+        _ => "ready",
+    };
+    let files = payload
+        .get("files")
+        .filter(|v| v.is_array())
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+
     json!({
         "id": checkpoint.checkpoint_id,
         "checkpointId": checkpoint.checkpoint_id,
@@ -302,11 +875,13 @@ pub(crate) fn checkpoint_to_json(checkpoint: &Checkpoint) -> Value {
         "runId": checkpoint.run_id,
         "nodeId": checkpoint.node_id,
         "parentCheckpointId": checkpoint.parent_checkpoint_id,
-        "ordinalWithinScope": checkpoint.ordinal_within_scope,
-        "appRunOrdinal": checkpoint.app_run_ordinal,
-        "status": checkpoint.status,
-        "capturedAt": checkpoint.captured_at,
-        "payload": parse_json_str(&checkpoint.payload_json, json!({})),
+        "ordinalWithinScope": checkpoint.ordinal_within_scope.max(0),
+        "appRunOrdinal": checkpoint.app_run_ordinal.filter(|v| *v > 0),
+        "ref": ref_name,
+        "status": status,
+        "files": files,
+        "capturedAt": ensure_iso_utc(&checkpoint.captured_at),
+        "payload": payload,
     })
 }
 
@@ -358,48 +933,132 @@ pub(crate) fn list_all_v2_threads(services: &ServerServices) -> ServerResult<Vec
     Ok(threads)
 }
 
+pub(crate) fn live_event_to_shell_stream_item(
+    services: &ServerServices,
+    event: &LiveEvent,
+) -> Option<Value> {
+    let seq = event.sequence.max(0);
+    if !event.thread_id.trim().is_empty() {
+        let loaded = services.storage.read(|conn| {
+            let Some(thread) = projections::get_v2_thread(conn, &event.thread_id)? else {
+                return Ok(None);
+            };
+            if thread.deleted_at.is_some() {
+                return Ok(Some((None, thread.archived_at.is_some())));
+            }
+            let turns = projections::list_turns(conn, &thread.thread_id)?;
+            let messages = projections::list_messages(conn, &thread.thread_id)?;
+            let item_count = projections::turn_item_count(conn, &thread.thread_id)?;
+            let delegated = delegated_subagents(services, conn, Some(&thread.thread_id))?;
+            let shell = with_delegated_subagents(
+                v2_thread_shell_to_json(&thread, &turns, &messages, Some(item_count)),
+                delegated.get(&thread.thread_id).map(Vec::as_slice),
+            );
+            Ok(Some((Some(shell), thread.archived_at.is_some())))
+        });
+        if let Ok(Some((Some(shell), is_archived))) = loaded {
+            return Some(json!({
+                "kind": "thread.updated",
+                "sequence": seq,
+                "location": if is_archived { "archive" } else { "active" },
+                "thread": shell,
+            }));
+        }
+        if let Ok(Some((None, is_archived))) = loaded {
+            return Some(json!({
+                "kind": "thread.removed",
+                "sequence": seq,
+                "location": if is_archived { "archive" } else { "active" },
+                "threadId": event.thread_id,
+            }));
+        }
+    }
+    if let Some(project_id) = event.payload.get("projectId").and_then(Value::as_str)
+        && let Ok(Some(project)) = services
+            .storage
+            .read(|conn| projections::get_project(conn, project_id))
+    {
+        if project.deleted_at.is_some() {
+            return Some(json!({
+                "kind": "project.removed",
+                "sequence": seq,
+                "projectId": project.project_id,
+            }));
+        }
+        return Some(json!({
+            "kind": "project.updated",
+            "sequence": seq,
+            "project": project_to_json(&project),
+        }));
+    }
+    None
+}
+
 pub(crate) fn build_shell_snapshot(
     services: &ServerServices,
-    archived: bool,
+    archived_only: bool,
 ) -> ServerResult<Value> {
-    let (sequence, projects, threads) = services.storage.read(|conn| {
-        let sequence = events::latest_sequence(conn)?;
-        let delegated = delegated_subagents(services, conn, None)?;
-        let all_projects = projections::list_projects(conn)?;
-        let mut selected_projects = Vec::new();
-        let mut selected_threads = Vec::new();
-        for project in all_projects {
-            if project.deleted_at.is_some() {
-                continue;
-            }
-            let project_is_archived = project.archived_at.is_some();
-            if archived == project_is_archived {
-                selected_projects.push(project_to_json(&project));
-            }
-            let project_threads = projections::list_v2_threads(conn, &project.project_id)?;
-            for thread in project_threads {
-                if thread.deleted_at.is_some() {
+    let (sequence, active_projects, archived_projects, active_threads, archived_threads) =
+        services.storage.read(|conn| {
+            let sequence = events::latest_sequence(conn)?.max(0);
+            let delegated = delegated_subagents(services, conn, None)?;
+            let all_projects = projections::list_projects(conn)?;
+            let mut active_projects = Vec::new();
+            let mut archived_projects = Vec::new();
+            let mut active_threads = Vec::new();
+            let mut archived_threads = Vec::new();
+            for project in all_projects {
+                if project.deleted_at.is_some() {
                     continue;
                 }
-                let thread_is_archived = thread.archived_at.is_some();
-                if archived == thread_is_archived {
-                    selected_threads.push(with_delegated_subagents(
-                        v2_thread_to_json(&thread),
+                if project.archived_at.is_some() {
+                    archived_projects.push(project_to_json(&project));
+                } else {
+                    active_projects.push(project_to_json(&project));
+                }
+                let project_threads = projections::list_v2_threads(conn, &project.project_id)?;
+                for thread in project_threads {
+                    if thread.deleted_at.is_some() {
+                        continue;
+                    }
+                    let turns = projections::list_turns(conn, &thread.thread_id)?;
+                    let messages = projections::list_messages(conn, &thread.thread_id)?;
+                    let item_count = projections::turn_item_count(conn, &thread.thread_id)?;
+                    let shell = with_delegated_subagents(
+                        v2_thread_shell_to_json(&thread, &turns, &messages, Some(item_count)),
                         delegated.get(&thread.thread_id).map(Vec::as_slice),
-                    ));
+                    );
+                    if thread.archived_at.is_some() {
+                        archived_threads.push(shell);
+                    } else {
+                        active_threads.push(shell);
+                    }
                 }
             }
-        }
-        Ok((sequence, selected_projects, selected_threads))
-    })?;
+            Ok((
+                sequence,
+                active_projects,
+                archived_projects,
+                active_threads,
+                archived_threads,
+            ))
+        })?;
+
+    if archived_only {
+        return Ok(json!({
+            "schemaVersion": 2,
+            "snapshotSequence": sequence,
+            "projects": archived_projects,
+            "threads": archived_threads,
+        }));
+    }
 
     Ok(json!({
-        "type": "snapshot",
+        "schemaVersion": 2,
         "snapshotSequence": sequence,
-        "sequence": sequence,
-        "projects": projects,
-        "threads": threads,
-        "updatedAt": iso8601(Utc::now()),
+        "projects": active_projects,
+        "threads": active_threads,
+        "archivedThreads": archived_threads,
     }))
 }
 
@@ -407,8 +1066,15 @@ pub(crate) fn build_thread_projection(
     services: &ServerServices,
     thread_id: &str,
 ) -> ServerResult<Value> {
+    build_thread_projection_with_sequence(services, thread_id).map(|(_, projection)| projection)
+}
+
+pub(crate) fn build_thread_projection_with_sequence(
+    services: &ServerServices,
+    thread_id: &str,
+) -> ServerResult<(i64, Value)> {
     let data = services.storage.read(|conn| {
-        let sequence = events::latest_sequence(conn)?;
+        let sequence = events::latest_sequence(conn)?.max(0);
         let thread = projections::get_v2_thread(conn, thread_id)?;
         let Some(thread) = thread else {
             return Ok(None);
@@ -450,38 +1116,104 @@ pub(crate) fn build_thread_projection(
 
     let messages_json: Vec<Value> = messages.iter().map(message_to_json).collect();
     let thread_json = with_delegated_subagents(
-        v2_thread_to_json(&thread),
+        v2_thread_shell_to_json(&thread, &turns, &messages, Some(item_count)),
         delegated.get(thread_id).map(Vec::as_slice),
     );
 
-    Ok(json!({
-        "snapshotSequence": sequence,
-        "sequence": sequence,
-        "threadId": thread.thread_id,
-        "projectId": thread.project_id,
-        "project": project.as_ref().map(project_to_json),
-        "thread": thread_json,
-        "runs": turns.iter().map(turn_to_json).collect::<Vec<_>>(),
-        "turns": turns.iter().map(turn_to_json).collect::<Vec<_>>(),
-        "turnItems": turn_items.iter().map(turn_item_to_json).collect::<Vec<_>>(),
-        "checkpoints": checkpoints.iter().map(checkpoint_to_json).collect::<Vec<_>>(),
-        "messages": messages_json,
-        "itemCount": item_count,
-        "updatedAt": thread.updated_at,
-    }))
+    let mut contract_items: Vec<Value> = turn_items
+        .iter()
+        .filter_map(contract_turn_item_from_row)
+        .collect();
+    if contract_items.is_empty() && !messages.is_empty() {
+        contract_items = messages
+            .iter()
+            .enumerate()
+            .map(|(idx, msg)| synthetic_turn_item_from_message(msg, idx))
+            .collect();
+    }
+    let visible_turn_items: Vec<Value> = contract_items
+        .iter()
+        .enumerate()
+        .map(|(position, item)| {
+            let source_item_id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("item-0")
+                .to_owned();
+            json!({
+                "position": position,
+                "visibility": "local",
+                "sourceThreadId": thread.thread_id,
+                "sourceItemId": source_item_id,
+                "item": item,
+            })
+        })
+        .collect();
+
+    let runs_json: Vec<Value> = turns.iter().map(turn_to_json).collect();
+    let checkpoints_json: Vec<Value> = checkpoints.iter().map(checkpoint_to_json).collect();
+
+    Ok((
+        sequence,
+        json!({
+            "snapshotSequence": sequence,
+            "sequence": sequence,
+            "threadId": thread.thread_id,
+            "projectId": thread.project_id,
+            "project": project.as_ref().map(project_to_json),
+            "thread": thread_json,
+            "runs": runs_json,
+            "attempts": [],
+            "nodes": [],
+            "subagents": [],
+            "providerSessions": [],
+            "providerThreads": [],
+            "providerTurns": [],
+            "runtimeRequests": [],
+            "messages": messages_json,
+            "plans": [],
+            "turnItems": contract_items,
+            "checkpointScopes": [],
+            "checkpoints": checkpoints_json,
+            "contextHandoffs": [],
+            "contextTransfers": [],
+            "visibleTurnItems": visible_turn_items,
+            "itemCount": item_count.max(0),
+            "updatedAt": ensure_iso_utc(&thread.updated_at),
+        }),
+    ))
 }
 
 fn message_to_json(message: &ThreadMessage) -> Value {
+    let role = match message.role.as_str() {
+        "assistant" => "assistant",
+        "system" => "system",
+        _ => "user",
+    };
+    let created_by = match role {
+        "assistant" => "agent",
+        "system" => "system",
+        _ => "user",
+    };
     json!({
+        "createdBy": created_by,
+        "creationSource": "web",
         "id": message.message_id,
         "messageId": message.message_id,
         "threadId": message.thread_id,
-        "turnId": message.turn_id,
-        "role": message.role,
+        "runId": message
+            .turn_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty()),
+        "nodeId": Value::Null,
+        "role": role,
         "text": message.text,
+        "attachments": [],
+        "streaming": message.is_streaming,
         "isStreaming": message.is_streaming,
-        "createdAt": message.created_at,
-        "updatedAt": message.updated_at,
+        "createdAt": ensure_iso_utc(&message.created_at),
+        "updatedAt": ensure_iso_utc(&message.updated_at),
     })
 }
 

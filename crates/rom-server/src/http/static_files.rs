@@ -72,12 +72,12 @@ pub(crate) async fn fallback_handler(
     let bytes = tokio::fs::read(&file_path).await?;
     let mime = static_mime_type(&file_path);
     let is_html = mime.starts_with("text/html");
-    let is_astro_immutable = !is_html
+    let is_immutable_bundle_asset = !is_html
         && file_path
             .strip_prefix(&canonical_root)
             .ok()
             .and_then(|rel| rel.components().next())
-            .is_some_and(|first| first.as_os_str() == "_astro");
+            .is_some_and(|first| matches!(first.as_os_str().to_str(), Some("_astro" | "assets")));
 
     let mut response_headers = HeaderMap::new();
     if let Ok(ct) = HeaderValue::from_str(&mime) {
@@ -86,7 +86,7 @@ pub(crate) async fn fallback_handler(
     response_headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     response_headers.insert(
         CACHE_CONTROL,
-        HeaderValue::from_static(if is_astro_immutable {
+        HeaderValue::from_static(if is_immutable_bundle_asset {
             "public, max-age=31536000, immutable"
         } else {
             "no-cache"

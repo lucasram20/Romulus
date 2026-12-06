@@ -961,8 +961,8 @@ fn dispatch_unary_boxed<'a>(
             "upToDate": true,
         }))),
         WsRpcMethod::ServerDiscoverSourceControl => ready_rpc(Ok(json!({
-            "providers": ["github", "gitlab", "forgejo", "bitbucket", "azure-devops"],
-            "connected": [],
+            "versionControlSystems": [],
+            "sourceControlProviders": [],
         }))),
         WsRpcMethod::ServerPrepareTriage => ready_rpc(Ok(json!({
             "ok": true,

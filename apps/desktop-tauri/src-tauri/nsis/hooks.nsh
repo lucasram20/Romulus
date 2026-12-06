@@ -226,13 +226,12 @@ Var RomulusHasTauriInstall
       ${EndIf}
 
       ; Prompt interactively when migrating a legacy Electron or unregistered install (Tauri-to-Tauri
-      ; upgrades already have Tauri's built-in PageReinstall, avoiding duplicate prompts).
+      ; upgrades already have Tauri's built-in PageReinstall, avoiding duplicate prompts while
+      ; POSTINSTALL still unconditionally removes any leftover Electron sidecars and registry keys).
       ${IfNot} ${Silent}
       ${AndIf} $PassiveMode != "1"
       ${AndIf} $UpdateMode != "1"
         ${If} $RomulusHasTauriInstall != "1"
-        ${OrIf} $RomulusLegacyUninstKey != ""
-        ${OrIf} $RomulusLegacyElectronDir != ""
           ${If} $RomulusExistingVersion == "${VERSION}"
             StrCpy $0 "${PRODUCTNAME} $RomulusExistingVersion is already installed in:$\r$\n$INSTDIR$\r$\n$\r$\nReinstall or update it with ${PRODUCTNAME} ${VERSION}? Your existing data and settings will be preserved."
           ${ElseIf} $RomulusExistingVersion != ""

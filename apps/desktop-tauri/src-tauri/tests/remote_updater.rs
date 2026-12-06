@@ -756,6 +756,11 @@ fn packaging_upgrade_hooks_preserve_userdata_and_forbid_pattern_kills() -> TestR
     let tauri_conf = std::fs::read_to_string(manifest_dir.join("tauri.conf.json"))?;
     assert!(tauri_conf.contains("\"visible\": true"));
     assert!(!tauri_conf.contains("\"visible\": false"));
+    assert!(tauri_conf.contains("\"frontendDist\": \"../../web/dist\""));
+    assert!(tauri_conf.contains("\"titleBarStyle\": \"Overlay\""));
+    assert!(tauri_conf.contains("\"hiddenTitle\": true"));
+    assert!(tauri_conf.contains("http://ipc.localhost"));
+    assert!(tauri_conf.contains("'wasm-unsafe-eval'"));
     assert!(tauri_conf.contains("\"installerIcon\": \"./icons/icon.ico\""));
     assert!(tauri_conf.contains("\"sidebarImage\": \"./nsis/sidebar.bmp\""));
     assert!(tauri_conf.contains("\"headerImage\": \"./nsis/header.bmp\""));
@@ -773,6 +778,9 @@ fn packaging_upgrade_hooks_preserve_userdata_and_forbid_pattern_kills() -> TestR
         "single-instance plugin must be registered before other plugins"
     );
     assert!(!lib_rs.contains("StateFlags::VISIBLE"));
+    assert!(!lib_rs.contains("StateFlags::DECORATIONS"));
+    assert!(lib_rs.contains("#[cfg(target_os = \"macos\")]"));
+    assert!(lib_rs.contains("window.set_decorations(false)"));
     assert!(manifest_dir.join("nsis").join("sidebar.bmp").is_file());
     assert!(manifest_dir.join("nsis").join("header.bmp").is_file());
     assert!(

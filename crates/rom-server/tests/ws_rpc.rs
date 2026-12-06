@@ -353,7 +353,7 @@ async fn ws_orchestration_project_thread_and_stream_roundtrip() {
             frame,
             FromServerEncoded::Chunk { request_id, values }
                 if request_id == &stream_id
-                    && values.first().and_then(|v| v.get("type")).and_then(Value::as_str)
+                    && values.first().and_then(|v| v.get("kind")).and_then(Value::as_str)
                         == Some("snapshot")
         )
     });

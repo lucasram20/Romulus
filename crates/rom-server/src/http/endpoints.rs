@@ -200,8 +200,7 @@ pub fn endpoints_router() -> Router<ServerState> {
 // Metadata (`/.well-known/t3/environment`)
 // -----------------------------------------------------------------------------
 
-async fn metadata_descriptor_handler(State(state): State<ServerState>) -> Json<Value> {
-    let services = state.services();
+pub(crate) fn build_environment_descriptor(services: &crate::state::ServerServices) -> Value {
     let platform_os = match std::env::consts::OS {
         "macos" => "darwin",
         "linux" => "linux",
@@ -213,14 +212,19 @@ async fn metadata_descriptor_handler(State(state): State<ServerState>) -> Json<V
         "x86_64" => "x64",
         _ => "other",
     };
+    let machine_kind = match services.config.mode {
+        rom_runtime::auth::ServerMode::Desktop => "desktop",
+        _ => "server",
+    };
     let speech_caps = SpeechPlatformCapabilities::detect();
 
-    Json(json!({
+    json!({
         "environmentId": services.identity.environment_id(),
         "label": "Romulus",
         "platform": {
             "os": platform_os,
             "arch": platform_arch,
+            "machine": machine_kind,
         },
         "serverVersion": env!("CARGO_PKG_VERSION"),
         "orchestrationProtocolVersion": ORCHESTRATION_PROTOCOL_VERSION,
@@ -234,7 +238,25 @@ async fn metadata_descriptor_handler(State(state): State<ServerState>) -> Json<V
             "fileAttachments": {
                 "maxUploadBytes": services.config.max_attachment_bytes,
             },
+            "pullRequests": true,
+            "issues": true,
+            "vcsBranchStatus": true,
+            "inlineMessageContext": true,
+            "threadSettlement": true,
+            "threadAutoSettlement": true,
+            "storageCleanup": true,
+            "databaseStorage": true,
+            "threadSnooze": true,
+            "threadForceStop": true,
             "hostPressure": true,
+            "environmentThemes": true,
+            "threadPinning": true,
+            "threadVisitedTracking": true,
+            "threadStop": true,
+            "projectOrganization": true,
+            "ignoredFileListing": true,
+            "environmentIcon": true,
+            "desktopAppUpdate": true,
             "peerLinks": true,
             "mcpModeLimitHeader": true,
             "linkFence": true,
@@ -244,11 +266,16 @@ async fn metadata_descriptor_handler(State(state): State<ServerState>) -> Json<V
             "mcpApprovalCodes": true,
             "peerLinkPairingCodes": true,
             "oneTimeSchedules": true,
+            "freshContext": true,
             "scheduledTaskThreadModes": true,
             "voiceTranscription": speech_caps.platform_supported,
             "cloudVoiceTranscription": false,
         },
-    }))
+    })
+}
+
+async fn metadata_descriptor_handler(State(state): State<ServerState>) -> Json<Value> {
+    Json(build_environment_descriptor(state.services()))
 }
 
 // -----------------------------------------------------------------------------
@@ -282,15 +309,7 @@ async fn orchestration_shell_snapshot_handler(
         &[AuthEnvironmentScope::OrchestrationRead],
     )?;
 
-    let (latest_seq, projects, threads) = state.services().storage.read(|conn| {
-        let latest_seq = events::latest_sequence(conn)?;
-        let projects = projections::list_active_projects(conn)?;
-        let mut threads = Vec::new();
-        for project in &projects {
-            threads.extend(projections::list_v2_threads(conn, &project.project_id)?);
-        }
-        Ok((latest_seq, projects, threads))
-    })?;
+    let latest_seq = state.services().storage.read(events::latest_sequence)?;
 
     if let Some(raw_resume) = query.resume_from.as_deref()
         && let Ok(resume_seq) = raw_resume.trim().parse::<i64>()
@@ -299,19 +318,11 @@ async fn orchestration_shell_snapshot_handler(
     {
         return Ok(Json(json!({
             "resumable": true,
-            "snapshotSequence": latest_seq,
         })));
     }
 
-    let project_values: Vec<Value> = projects.iter().map(project_to_json).collect();
-    let thread_values: Vec<Value> = threads.iter().map(v2_thread_to_json).collect();
-
-    Ok(Json(json!({
-        "snapshotSequence": latest_seq,
-        "projects": project_values,
-        "threads": thread_values,
-        "updatedAt": iso8601(Utc::now()),
-    })))
+    let snapshot = crate::ws::orchestration::build_shell_snapshot(state.services(), false)?;
+    Ok(Json(snapshot))
 }
 
 async fn orchestration_thread_snapshot_handler(
@@ -329,13 +340,17 @@ async fn orchestration_thread_snapshot_handler(
         &[AuthEnvironmentScope::OrchestrationRead],
     )?;
 
-    let (thread, turns, items, checkpoints, latest_seq) = load_thread_detail(&state, &thread_id)?;
+    let (latest_seq, projection) = crate::ws::orchestration::build_thread_projection_with_sequence(
+        state.services(),
+        &thread_id,
+    )
+    .map_err(|error| match error {
+        crate::error::ServerError::NotFound(_) => HttpError::not_found_thread(),
+        other => HttpError::from(other),
+    })?;
     Ok(Json(json!({
         "snapshotSequence": latest_seq,
-        "thread": thread,
-        "turns": turns,
-        "items": items,
-        "checkpoints": checkpoints,
+        "projection": projection,
     })))
 }
 
@@ -354,30 +369,47 @@ async fn orchestration_thread_bounded_snapshot_handler(
         &[AuthEnvironmentScope::OrchestrationRead],
     )?;
 
-    let (thread, turns, all_items, checkpoints, latest_seq) =
-        load_thread_detail(&state, &thread_id)?;
-    let total_count = all_items.len();
-    let (bounded_items, history_cursor) = if total_count > BOUNDED_SNAPSHOT_MAX_ITEMS {
-        let start = total_count - BOUNDED_SNAPSHOT_MAX_ITEMS;
-        let slice = all_items.get(start..).unwrap_or_default().to_vec();
-        let cursor = slice
+    let (latest_seq, mut projection) =
+        crate::ws::orchestration::build_thread_projection_with_sequence(
+            state.services(),
+            &thread_id,
+        )
+        .map_err(|error| match error {
+            crate::error::ServerError::NotFound(_) => HttpError::not_found_thread(),
+            other => HttpError::from(other),
+        })?;
+
+    let latest_local_turn_ordinal = projection
+        .get("runs")
+        .and_then(Value::as_array)
+        .and_then(|runs| runs.last())
+        .and_then(|run| run.get("ordinal"))
+        .and_then(Value::as_u64);
+
+    let mut history_cursor: Option<String> = None;
+    let mut has_more_history = false;
+    if let Some(items) = projection
+        .get_mut("visibleTurnItems")
+        .and_then(Value::as_array_mut)
+        && items.len() > BOUNDED_SNAPSHOT_MAX_ITEMS
+    {
+        let start = items.len() - BOUNDED_SNAPSHOT_MAX_ITEMS;
+        let drained: Vec<Value> = items.drain(start..).collect();
+        history_cursor = drained
             .first()
-            .and_then(|item| item.get("ordinal"))
-            .and_then(Value::as_i64)
-            .map(|ordinal| ordinal.to_string());
-        (slice, cursor)
-    } else {
-        (all_items, None)
-    };
+            .and_then(|entry| entry.get("position"))
+            .and_then(Value::as_u64)
+            .map(|pos| pos.to_string());
+        *items = drained;
+        has_more_history = true;
+    }
 
     Ok(Json(json!({
         "snapshotSequence": latest_seq,
-        "thread": thread,
-        "turns": turns,
-        "items": bounded_items,
-        "checkpoints": checkpoints,
-        "totalItemCount": total_count,
+        "projection": projection,
         "historyCursor": history_cursor,
+        "hasMoreHistory": has_more_history,
+        "latestLocalTurnOrdinal": latest_local_turn_ordinal,
     })))
 }
 
@@ -424,15 +456,27 @@ async fn orchestration_thread_history_page_handler(
         )
     })?;
 
-    let (_thread, _turns, all_items, _checkpoints, _latest_seq) =
-        load_thread_detail(&state, &thread_id)?;
+    let (latest_seq, projection) = crate::ws::orchestration::build_thread_projection_with_sequence(
+        state.services(),
+        &thread_id,
+    )
+    .map_err(|error| match error {
+        crate::error::ServerError::NotFound(_) => HttpError::not_found_thread(),
+        other => HttpError::from(other),
+    })?;
+    let all_items = projection
+        .get("visibleTurnItems")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
 
     let earlier: Vec<Value> = all_items
         .into_iter()
-        .filter(|item| {
-            item.get("ordinal")
+        .filter(|entry| {
+            entry
+                .get("position")
                 .and_then(Value::as_i64)
-                .is_some_and(|ordinal| ordinal < cursor)
+                .is_some_and(|position| position < cursor)
         })
         .collect();
     let has_more = earlier.len() > HISTORY_PAGE_SIZE;
@@ -446,20 +490,25 @@ async fn orchestration_thread_history_page_handler(
     };
     let next_cursor = if has_more {
         page.first()
-            .and_then(|item| item.get("ordinal"))
+            .and_then(|entry| entry.get("position"))
             .and_then(Value::as_i64)
-            .map(|ordinal| ordinal.to_string())
+            .map(|position| position.to_string())
     } else {
         None
     };
 
-    Ok(Json(json!({
-        "threadId": thread_id,
+    let mut body = json!({
+        "snapshotSequence": latest_seq,
         "items": page,
         "nextCursor": next_cursor,
-        "hasMore": has_more,
-        "detached": query.detach.is_some(),
-    })))
+        "hasMoreHistory": has_more,
+    });
+    if query.detach.is_some()
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert("detached".to_owned(), Value::Bool(true));
+    }
+    Ok(Json(body))
 }
 
 async fn orchestration_thread_transcript_handler(
@@ -477,34 +526,36 @@ async fn orchestration_thread_transcript_handler(
         &[AuthEnvironmentScope::OrchestrationRead],
     )?;
 
-    let (thread, turns, items, _checkpoints, latest_seq) = load_thread_detail(&state, &thread_id)?;
-    let messages = state
-        .services()
-        .storage
-        .read(|conn| projections::list_messages(conn, &thread_id))?;
-    let message_values: Vec<Value> = messages
-        .into_iter()
-        .map(|msg| {
-            json!({
-                "id": msg.message_id,
-                "threadId": msg.thread_id,
-                "turnId": msg.turn_id,
-                "role": msg.role,
-                "text": msg.text,
-                "createdAt": msg.created_at,
-                "updatedAt": msg.updated_at,
-            })
-        })
-        .collect();
+    let (_latest_seq, projection) =
+        crate::ws::orchestration::build_thread_projection_with_sequence(
+            state.services(),
+            &thread_id,
+        )
+        .map_err(|error| match error {
+            crate::error::ServerError::NotFound(_) => HttpError::not_found_thread(),
+            other => HttpError::from(other),
+        })?;
+    let title = projection
+        .get("thread")
+        .and_then(|thread| thread.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let updated_at = projection
+        .get("updatedAt")
+        .and_then(Value::as_str)
+        .map_or_else(|| iso8601(Utc::now()), str::to_owned);
+    let items = projection
+        .get("visibleTurnItems")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
 
     Ok(Json(json!({
-        "snapshotSequence": latest_seq,
         "threadId": thread_id,
-        "thread": thread,
-        "turns": turns,
+        "title": title,
+        "updatedAt": updated_at,
         "items": items,
-        "messages": message_values,
-        "exportedAt": iso8601(Utc::now()),
     })))
 }
 
@@ -664,37 +715,7 @@ fn turn_item_to_json(item: &projections::TurnItem) -> Value {
 // -----------------------------------------------------------------------------
 
 fn project_to_json(project: &projections::Project) -> Value {
-    let scripts: Value = serde_json::from_str(&project.scripts_json).unwrap_or_else(|_| json!([]));
-    let tracked_folders: Value =
-        serde_json::from_str(&project.tracked_folders_json).unwrap_or_else(|_| json!([]));
-    let default_model: Value = project
-        .default_model_selection_json
-        .as_deref()
-        .and_then(|raw| serde_json::from_str(raw).ok())
-        .unwrap_or(Value::Null);
-    let project_icon: Value = project
-        .project_icon_json
-        .as_deref()
-        .and_then(|raw| serde_json::from_str(raw).ok())
-        .unwrap_or(Value::Null);
-
-    json!({
-        "id": project.project_id,
-        "title": project.title,
-        "workspaceRoot": project.workspace_root,
-        "faviconPath": project.favicon_path,
-        "projectIcon": project_icon,
-        "defaultModelSelection": default_model,
-        "defaultThreadEnvMode": project.default_thread_env_mode,
-        "autoPull": project.auto_pull,
-        "scripts": scripts,
-        "trackedFolders": tracked_folders,
-        "pinnedAt": project.pinned_at,
-        "archivedAt": project.archived_at,
-        "createdAt": project.created_at,
-        "updatedAt": project.updated_at,
-        "deletedAt": project.deleted_at,
-    })
+    crate::ws::orchestration::project_to_json(project)
 }
 
 async fn projects_snapshot_handler(
