@@ -10,7 +10,7 @@ interface Props {
 
 const {
   title,
-  description = "Romulus — a privacy-first, zero-telemetry control plane for coding agents.",
+  description = "Romulus: a privacy-first, zero-telemetry control plane for coding agents.",
   themeBoot = true,
 } = Astro.props;
 ---
@@ -36,7 +36,8 @@ const {
             const stored = localStorage.getItem("rom-theme");
             const dark =
               stored === "dark" ||
-              (stored === null && window.matchMedia("(prefers-color-scheme: dark)").matches);
+              ((stored === null || stored === "system") &&
+                window.matchMedia("(prefers-color-scheme: dark)").matches);
             const root = document.documentElement;
             root.classList.toggle("dark", dark);
             root.style.colorScheme = dark ? "dark" : "light";

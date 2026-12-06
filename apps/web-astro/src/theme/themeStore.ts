@@ -2,13 +2,9 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 
 import type { DesktopBridge, DesktopTheme } from "@t3tools/contracts";
 
-/**
- * Theme controller: `light` / `dark` / `system`, mirrored onto
- * `document.documentElement` (class + dataset + color-scheme), persisted in
- * `localStorage`, and reported to the desktop shell through
- * `window.desktopBridge.setTheme`. Pure state flips; nothing repaints on a
- * timer, so no continuous GPU work.
- */
+/** Theme controller: `light` / `dark` / `system`, mirrored onto the document
+ * element, persisted in `localStorage`, and reported to the desktop shell.
+ * Pure state flips; nothing repaints on a timer. */
 
 export type ThemeChoice = DesktopTheme;
 
@@ -38,16 +34,16 @@ export function readStoredTheme(storage: { getItem(key: string): string | null }
 }
 
 /** Resolves `system` against the media query; light is the default. */
-export function resolveTheme(
-  choice: ThemeChoice,
-  systemPrefersDark: boolean,
-): "light" | "dark" {
+export function resolveTheme(choice: ThemeChoice, systemPrefersDark: boolean): "light" | "dark" {
   if (choice === "system") return systemPrefersDark ? "dark" : "light";
   return choice;
 }
 
 export interface ThemeControllerOptions {
-  readonly storage?: { getItem(key: string): string | null; setItem(key: string, value: string): void };
+  readonly storage?: {
+    getItem(key: string): string | null;
+    setItem(key: string, value: string): void;
+  };
   readonly bridge?: DesktopBridge | null;
   /** Test seam: the document element the scheme applies to. */
   readonly documentElement?: {
@@ -89,10 +85,9 @@ function defaultSystemChangeSubscription(listener: () => void): () => void {
 export function createThemeController(options: ThemeControllerOptions = {}): ThemeStore {
   const storage = options.storage ?? defaultStorage();
   const element = options.documentElement ?? defaultDocumentElement();
-  const readsSystem = options.systemPrefersDark ?? systemMediaPrefersDark();
 
   const apply = (choice: ThemeChoice): "light" | "dark" => {
-    const resolved = resolveTheme(choice, readsSystem);
+    const resolved = resolveTheme(choice, readsSystemNow());
     element?.classList.toggle("dark", resolved === "dark");
     if (element) {
       element.dataset.theme = resolved;
@@ -116,11 +111,13 @@ export function createThemeController(options: ThemeControllerOptions = {}): The
   const initialResolved = apply(initialChoice);
   store.setState({ choice: initialChoice, resolved: initialResolved });
 
-  options.onSystemChange?.(() => {
-    const choice = store.getState().choice;
-    if (choice === "system") {
-      store.setState({ resolved: resolveTheme("system", readsSystemNow()) });
-    }
+  const subscribeSystemChange = options.onSystemChange ?? defaultSystemChangeSubscription;
+  subscribeSystemChange(() => {
+    if (store.getState().choice !== "system") return;
+    // Re-resolve against the live media query and re-apply to the document,
+    // so an OS light/dark switch repaints without a store consumer.
+    const resolved = apply("system");
+    store.setState({ resolved });
   });
 
   function readsSystemNow(): boolean {
