@@ -1,7 +1,4 @@
-import {
-  resolveRomPetId,
-  type RomPetId,
-} from "~/components/pets/romPetCatalog";
+import { resolveRomPetId, type RomPetId } from "~/components/pets/romPetCatalog";
 import type { RomProviderContextOverrides } from "~/state/romLocalSettings";
 
 /**
@@ -29,6 +26,7 @@ export interface RomQuotaWindowInput {
   readonly id: string;
   readonly kind: "session" | "weekly" | "monthly" | "other";
   readonly label: string;
+  readonly modelIds?: ReadonlyArray<string>;
   readonly usedPercent: number;
   readonly resetsAt?: string | null;
 }
@@ -300,7 +298,9 @@ export function resolveContextWindow(input: RomContextWindowInput): RomContextWi
   const reportedRaw = positiveInt(input.reportedMaxTokens ?? null);
   const reportedValid = reportedRaw !== null && reportedRaw >= usedTokens ? reportedRaw : null;
   const reportedStale =
-    selection === "1m" && reportedValid !== null && reportedValid < ROM_CONTEXT_WINDOW_SELECTIONS["1m"];
+    selection === "1m" &&
+    reportedValid !== null &&
+    reportedValid < ROM_CONTEXT_WINDOW_SELECTIONS["1m"];
 
   const catalog = lookupContextCatalog(input.provider, input.model);
   const overrideRaw =
@@ -352,23 +352,21 @@ export function resolveContextWindow(input: RomContextWindowInput): RomContextWi
   };
 }
 
-export const ROM_QUOTA_WINDOW_LABELS: Readonly<
-  Record<RomQuotaWindowInput["kind"], string>
-> = Object.freeze({
-  session: "5h",
-  weekly: "Weekly",
-  monthly: "Monthly",
-  other: "Window",
-});
+export const ROM_QUOTA_WINDOW_LABELS: Readonly<Record<RomQuotaWindowInput["kind"], string>> =
+  Object.freeze({
+    session: "5h",
+    weekly: "Weekly",
+    monthly: "Monthly",
+    other: "Window",
+  });
 
-export const ROM_MONITORING_WINDOW_LABELS: Readonly<
-  Record<RomQuotaWindowInput["kind"], string>
-> = Object.freeze({
-  session: "5-Hour",
-  weekly: "Weekly",
-  monthly: "Monthly",
-  other: "Window",
-});
+export const ROM_MONITORING_WINDOW_LABELS: Readonly<Record<RomQuotaWindowInput["kind"], string>> =
+  Object.freeze({
+    session: "5-Hour",
+    weekly: "Weekly",
+    monthly: "Monthly",
+    other: "Window",
+  });
 
 export function quotaWindowFor(
   windows: ReadonlyArray<RomQuotaWindowInput>,
@@ -449,12 +447,14 @@ export interface RomTokenSegment {
   readonly share: number;
 }
 
-export const ROM_TOKEN_SEGMENT_LABELS: Readonly<Record<RomTokenSegmentKey, string>> = Object.freeze({
-  cached: "cached",
-  fresh: "fresh",
-  output: "output",
-  replyReserve: "reply reserve",
-});
+export const ROM_TOKEN_SEGMENT_LABELS: Readonly<Record<RomTokenSegmentKey, string>> = Object.freeze(
+  {
+    cached: "cached",
+    fresh: "fresh",
+    output: "output",
+    replyReserve: "reply reserve",
+  },
+);
 
 export interface RomTokenSplit {
   readonly cachedTokens: number;
@@ -472,9 +472,10 @@ export function tokenSegments(split: RomTokenSplit): ReadonlyArray<RomTokenSegme
     split.replyReserveTokens,
   ];
   const total = denominators.reduce((sum, value) => sum + Math.max(0, value), 0);
-  const denominator = split.windowTokens !== null && split.windowTokens > 0
-    ? Math.max(split.windowTokens, total)
-    : Math.max(total, 1);
+  const denominator =
+    split.windowTokens !== null && split.windowTokens > 0
+      ? Math.max(split.windowTokens, total)
+      : Math.max(total, 1);
   const values: ReadonlyArray<readonly [RomTokenSegmentKey, number]> = [
     ["cached", split.cachedTokens],
     ["fresh", split.freshInputTokens],
@@ -517,17 +518,14 @@ export function describeComposerVialPill(
       ? null
       : `${ROM_QUOTA_WINDOW_LABELS[quota.kind]} ${formatQuotaPercent(quotaRemainingPercent(quota))} left`;
   const cacheHitShare = input.cacheHitShare ?? null;
-  const cacheText =
-    cacheHitShare === null ? null : `Cache ${formatSharePercent(cacheHitShare, 1)}`;
+  const cacheText = cacheHitShare === null ? null : `Cache ${formatSharePercent(cacheHitShare, 1)}`;
   const usedTokens = Math.max(0, Math.round(input.usedTokens));
   const contextPercent =
     input.windowTokens === null || input.windowTokens <= 0
       ? null
       : Math.round(clamp01(usedTokens / input.windowTokens) * 100);
   const contextText =
-    contextPercent === null
-      ? `${formatTokenExact(usedTokens)} tok`
-      : `${contextPercent}%`;
+    contextPercent === null ? `${formatTokenExact(usedTokens)} tok` : `${contextPercent}%`;
   const title =
     contextPercent === null
       ? `Context: ${formatTokenExact(usedTokens)} tokens used, ${ROM_CONTEXT_WINDOW_UNREPORTED}`
@@ -582,10 +580,111 @@ function quotaRowValue(
   return reset === null ? `${used} used` : `${used} used · ${reset}`;
 }
 
+function windowMatchesModel(
+  window: RomQuotaWindowInput,
+  normalizedModel: string,
+): "exact" | "family" | null {
+  if (normalizedModel.length === 0) return null;
+  if (window.modelIds && window.modelIds.length > 0) {
+    for (const candidate of window.modelIds) {
+      const normalizedCandidate = normalizeRomModelKey(candidate);
+      if (
+        normalizedCandidate === normalizedModel ||
+        normalizedModel.startsWith(normalizedCandidate) ||
+        normalizedCandidate.startsWith(normalizedModel)
+      ) {
+        return "exact";
+      }
+    }
+  }
+  const haystack = `${window.id} ${window.label}`.toLowerCase();
+  const isGeminiModel =
+    normalizedModel.includes("gemini") || normalizedModel.includes("orchestrator");
+  const isClaudeModel =
+    normalizedModel.includes("claude") ||
+    normalizedModel.includes("opus") ||
+    normalizedModel.includes("sonnet") ||
+    normalizedModel.includes("haiku");
+  const isGptModel =
+    normalizedModel.includes("gpt") ||
+    normalizedModel.startsWith("o1") ||
+    normalizedModel.startsWith("o3") ||
+    normalizedModel.startsWith("o4");
+
+  if (isGeminiModel && haystack.includes("gemini")) {
+    return "family";
+  }
+  if (isClaudeModel) {
+    if (normalizedModel.includes("sonnet") && haystack.includes("sonnet")) return "exact";
+    if (normalizedModel.includes("opus") && haystack.includes("opus")) return "exact";
+    if (
+      haystack.includes("claude") ||
+      haystack.includes("3p") ||
+      haystack.includes("third-party")
+    ) {
+      return "family";
+    }
+  }
+  if (isGptModel && (haystack.includes("gpt") || haystack.includes("3p"))) {
+    return "family";
+  }
+  return null;
+}
+
+/**
+ * Picks the quota windows that govern `activeModel` when a provider exposes multiple pools
+ * of the same kind (for example, Antigravity's separate Gemini and Claude/GPT pools).
+ */
+export function selectQuotaWindowsForModel(
+  windows: ReadonlyArray<RomQuotaWindowInput>,
+  activeModel: string | null | undefined,
+): ReadonlyArray<RomQuotaWindowInput> {
+  if (windows.length <= 1 || !activeModel || activeModel.trim().length === 0) {
+    return windows;
+  }
+  const normalizedModel = normalizeRomModelKey(activeModel);
+  const exact: Array<RomQuotaWindowInput> = [];
+  const family: Array<RomQuotaWindowInput> = [];
+  for (const window of windows) {
+    const match = windowMatchesModel(window, normalizedModel);
+    if (match === "exact") {
+      exact.push(window);
+    } else if (match === "family") {
+      family.push(window);
+    }
+  }
+  const matched = exact.length > 0 ? exact : family;
+  if (matched.length === 0) {
+    return windows;
+  }
+  const coveredKinds = new Set(matched.map((window) => window.kind));
+  const fallbackOthers = windows.filter(
+    (window) =>
+      !coveredKinds.has(window.kind) &&
+      (!window.modelIds || window.modelIds.length === 0) &&
+      !window.id.toLowerCase().includes("3p") &&
+      !window.id.toLowerCase().includes("gemini"),
+  );
+  return [...matched, ...fallbackOthers];
+}
+
+function compactQuotaPoolLabel(window: RomQuotaWindowInput): string {
+  const shortKind = ROM_QUOTA_WINDOW_LABELS[window.kind];
+  const raw = window.label.trim();
+  const base = raw
+    .split("·")[0]
+    ?.trim()
+    .replace(/\s+models$/iu, "")
+    .replace(/claude\s+and\s+gpt/iu, "Claude/GPT");
+  if (!base || base.toLowerCase() === shortKind.toLowerCase()) {
+    return shortKind;
+  }
+  return `${base} · ${shortKind}`;
+}
+
 export function describeVialPopover(input: RomVialPopoverInput): RomVialPopoverModel {
   const { context } = input;
-  const contextPercent =
-    context.windowTokens === null ? null : Math.round(context.usedShare * 100);
+  const contextPercent = context.windowTokens === null ? null : Math.round(context.usedShare * 100);
   const tokensPerSecond =
     typeof input.tokensPerSecond === "number" && input.tokensPerSecond > 0
       ? input.tokensPerSecond
@@ -594,9 +693,10 @@ export function describeVialPopover(input: RomVialPopoverInput): RomVialPopoverM
     typeof input.timeToFirstTokenMs === "number" && input.timeToFirstTokenMs > 0
       ? input.timeToFirstTokenMs
       : null;
-  const session = quotaWindowFor(input.windows, "session");
-  const weekly = quotaWindowFor(input.windows, "weekly");
-  const monthly = quotaWindowFor(input.windows, "monthly");
+  const scopedWindows = selectQuotaWindowsForModel(input.windows, input.activeModel);
+  const session = quotaWindowFor(scopedWindows, "session");
+  const weekly = quotaWindowFor(scopedWindows, "weekly");
+  const monthly = quotaWindowFor(scopedWindows, "monthly");
   const rows: Array<RomVialPopoverRow> = [
     { key: "model", label: "Active Model", value: input.activeModel },
     { key: "session", label: "5h Quota", value: quotaRowValue(session, input.now) },
@@ -643,8 +743,7 @@ export function describeVialPopover(input: RomVialPopoverInput): RomVialPopoverM
       windowTokens: context.windowTokens,
     }),
     rows,
-    throughputText:
-      tokensPerSecond === null ? "n/a" : `${trimDecimal(tokensPerSecond, 1)} tok/s`,
+    throughputText: tokensPerSecond === null ? "n/a" : `${trimDecimal(tokensPerSecond, 1)} tok/s`,
     tokensPerSecondText: tokensPerSecond === null ? "n/a" : trimDecimal(tokensPerSecond, 1),
     timeToFirstTokenText: ttft === null ? "n/a" : `${formatTokenExact(ttft)} ms`,
   };
@@ -675,7 +774,7 @@ export function providerHealthTone(health: RomProviderHealth): string {
 }
 
 export interface RomProviderQuotaTabBar {
-  readonly key: RomQuotaWindowInput["kind"];
+  readonly key: string;
   readonly label: string;
   readonly usedPercent: number;
   readonly remainingPercent: number;
@@ -707,24 +806,58 @@ export interface RomProviderQuotaTabInput {
   readonly now?: string | null;
 }
 
-const QUOTA_BAR_ORDER: ReadonlyArray<RomQuotaWindowInput["kind"]> = ["session", "weekly", "monthly"];
+const QUOTA_BAR_ORDER: ReadonlyArray<RomQuotaWindowInput["kind"]> = [
+  "session",
+  "weekly",
+  "monthly",
+];
 
 export function describeProviderQuotaTab(input: RomProviderQuotaTabInput): RomProviderQuotaTab {
   const windows = input.windows ?? [];
   const health = input.health ?? "unknown";
   const bars: Array<RomProviderQuotaTabBar> = [];
-  for (const kind of QUOTA_BAR_ORDER) {
-    const window = quotaWindowFor(windows, kind);
-    if (window === null) continue;
-    const remainingPercent = quotaRemainingPercent(window);
-    bars.push({
-      key: kind,
-      label: ROM_QUOTA_WINDOW_LABELS[kind],
-      usedPercent: Math.min(100, Math.max(0, window.usedPercent)),
-      remainingPercent,
-      resetText: describeReset(window.resetsAt ?? null, input.now ?? null),
-      warning: remainingPercent <= ROM_QUOTA_WARNING_PERCENT,
-    });
+
+  const countsByKind = new Map<RomQuotaWindowInput["kind"], number>();
+  for (const window of windows) {
+    countsByKind.set(window.kind, (countsByKind.get(window.kind) ?? 0) + 1);
+  }
+  const hasMultiPool = Array.from(countsByKind.values()).some((count) => count > 1);
+
+  if (hasMultiPool) {
+    const preferred = selectQuotaWindowsForModel(windows, input.activeModel);
+    const preferredIds = new Set(preferred.map((window) => window.id));
+    const orderedWindows = [
+      ...preferred,
+      ...windows.filter((window) => !preferredIds.has(window.id)),
+    ];
+    for (const kind of QUOTA_BAR_ORDER) {
+      for (const window of orderedWindows) {
+        if (window.kind !== kind) continue;
+        const remainingPercent = quotaRemainingPercent(window);
+        bars.push({
+          key: window.id,
+          label: compactQuotaPoolLabel(window),
+          usedPercent: Math.min(100, Math.max(0, window.usedPercent)),
+          remainingPercent,
+          resetText: describeReset(window.resetsAt ?? null, input.now ?? null),
+          warning: remainingPercent <= ROM_QUOTA_WARNING_PERCENT,
+        });
+      }
+    }
+  } else {
+    for (const kind of QUOTA_BAR_ORDER) {
+      const window = quotaWindowFor(windows, kind);
+      if (window === null) continue;
+      const remainingPercent = quotaRemainingPercent(window);
+      bars.push({
+        key: kind,
+        label: ROM_QUOTA_WINDOW_LABELS[kind],
+        usedPercent: Math.min(100, Math.max(0, window.usedPercent)),
+        remainingPercent,
+        resetText: describeReset(window.resetsAt ?? null, input.now ?? null),
+        warning: remainingPercent <= ROM_QUOTA_WARNING_PERCENT,
+      });
+    }
   }
   const subagentCount = input.subagentCount ?? 0;
   return {
@@ -835,28 +968,29 @@ export function resolveProviderUsageCard(
     });
   }
   const totals = input.localTotals ?? null;
-  const localRows: Array<RomVialPopoverRow> = totals === null
-    ? []
-    : [
-        {
-          key: "localTokens",
-          label: "Local tokens",
-          value: formatTokenExact(totals.tokensProcessed),
-        },
-        {
-          key: "localCache",
-          label: "Cache hit rate",
-          value: formatSharePercent(totals.cacheHitShare, 1),
-        },
-        {
-          key: "localThroughput",
-          label: "Throughput",
-          value:
-            totals.tokensPerSecond === null || totals.tokensPerSecond <= 0
-              ? "Not reported"
-              : `${trimDecimal(totals.tokensPerSecond, 1)} tok/s`,
-        },
-      ];
+  const localRows: Array<RomVialPopoverRow> =
+    totals === null
+      ? []
+      : [
+          {
+            key: "localTokens",
+            label: "Local tokens",
+            value: formatTokenExact(totals.tokensProcessed),
+          },
+          {
+            key: "localCache",
+            label: "Cache hit rate",
+            value: formatSharePercent(totals.cacheHitShare, 1),
+          },
+          {
+            key: "localThroughput",
+            label: "Throughput",
+            value:
+              totals.tokensPerSecond === null || totals.tokensPerSecond <= 0
+                ? "Not reported"
+                : `${trimDecimal(totals.tokensPerSecond, 1)} tok/s`,
+          },
+        ];
   const subagentCount = input.subagentCount ?? 0;
   return {
     instanceId: input.instanceId,

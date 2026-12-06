@@ -283,8 +283,8 @@ pub(crate) fn terminal_close(services: &ServerServices, payload: &Value) -> Serv
 
 pub(crate) fn working_tree_files_json(status: &GitStatus) -> Vec<Value> {
     status
-        .changed_files()
-        .into_iter()
+        .files
+        .iter()
         .filter(|path| !path.trim().is_empty())
         .map(|path| {
             json!({

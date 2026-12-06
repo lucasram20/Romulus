@@ -474,17 +474,17 @@ pub(crate) fn parse_antigravity_usage_json(stdout: &str, checked_at: &str) -> Op
                 continue;
             };
 
-            let (kind, window_label, duration_mins, rank) =
-                match raw_window.to_ascii_lowercase().as_str() {
-                    "5h" | "5-hour" | "five_hour" | "session" => {
-                        ("session", "5-hour", Some(300u64), 0u8)
-                    }
-                    "weekly" | "7d" | "seven_day" | "week" => {
-                        ("weekly", "Weekly", Some(10_080u64), 1u8)
-                    }
-                    "monthly" | "30d" | "month" => ("monthly", "Monthly", Some(43_200u64), 2u8),
-                    other => ("other", other, None, 3u8),
-                };
+            let normalized_window = raw_window.to_ascii_lowercase();
+            let (kind, window_label, duration_mins, rank) = match normalized_window.as_str() {
+                "5h" | "5-hour" | "five_hour" | "session" => {
+                    ("session", "5-hour", Some(300u64), 0u8)
+                }
+                "weekly" | "7d" | "seven_day" | "week" => {
+                    ("weekly", "Weekly", Some(10_080u64), 1u8)
+                }
+                "monthly" | "30d" | "month" => ("monthly", "Monthly", Some(43_200u64), 2u8),
+                other => ("other", other, None, 3u8),
+            };
 
             let window_id = format!("{group_id}-{raw_window}");
             let label = format!("{group_label} · {window_label}");

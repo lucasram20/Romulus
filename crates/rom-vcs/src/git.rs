@@ -1022,6 +1022,7 @@ pub struct GitStatus {
     pub staged: u32,
     pub unstaged: u32,
     pub untracked: u32,
+    pub files: Vec<String>,
     pub head_sha: Option<String>,
     pub is_dirty: bool,
     pub is_detached: bool,
@@ -1062,6 +1063,15 @@ impl GitStatus {
                     if unstaged || kind == "u" {
                         status.unstaged += 1;
                     }
+                    let path = match kind {
+                        "1" => rest.splitn(8, ' ').nth(7),
+                        "2" => rest.splitn(9, ' ').nth(8),
+                        "u" => rest.splitn(10, ' ').nth(9),
+                        _ => None,
+                    };
+                    if let Some(path) = path.filter(|p| !p.trim().is_empty()) {
+                        status.files.push(path.to_owned());
+                    }
                     // A rename record carries the original path as its own field.
                     if kind == "2" {
                         index += 1;
@@ -1070,6 +1080,9 @@ impl GitStatus {
                 "?" => {
                     seen_entry = true;
                     status.untracked += 1;
+                    if !rest.trim().is_empty() {
+                        status.files.push(rest.to_owned());
+                    }
                 }
                 "!" => {}
                 _ => {}

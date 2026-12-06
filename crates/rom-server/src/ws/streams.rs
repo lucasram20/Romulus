@@ -186,12 +186,13 @@ pub(crate) async fn run_stream(
                         if event.thread_id != thread_id {
                             continue;
                         }
+                        let event_seq = i64::try_from(event.sequence).unwrap_or(i64::MAX);
                         if let Ok((next_seq, next_projection)) =
                             build_thread_projection_with_sequence(services, &thread_id)
                             && !emitter
                                 .send_chunk(json!({
                                     "kind": "snapshot",
-                                    "snapshotSequence": next_seq.max(event.sequence),
+                                    "snapshotSequence": next_seq.max(event_seq),
                                     "projection": next_projection,
                                 }))
                                 .await
@@ -629,8 +630,8 @@ pub(crate) async fn run_stream(
                     if let Some(sha) = outcome.sha.filter(|s| !s.trim().is_empty()) {
                         obj.insert("commitSha".to_owned(), Value::String(sha));
                     }
-                    if let Some(summary) = outcome.summary.filter(|s| !s.trim().is_empty()) {
-                        obj.insert("subject".to_owned(), Value::String(summary));
+                    if !outcome.summary.trim().is_empty() {
+                        obj.insert("subject".to_owned(), Value::String(outcome.summary));
                     }
                     commit_result = Value::Object(obj);
                 } else {

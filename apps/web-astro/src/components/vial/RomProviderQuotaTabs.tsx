@@ -15,6 +15,7 @@ import {
 export interface RomProviderQuotaTabsProps {
   readonly tabs: ReadonlyArray<RomProviderQuotaTab>;
   readonly activeInstanceId?: string | null;
+  readonly defaultActiveInstanceId?: string | null;
   readonly onSelect?: (instanceId: string) => void;
   readonly className?: string;
 }
@@ -34,11 +35,12 @@ export function resolveActiveQuotaTab(
 export function RomProviderQuotaTabs({
   tabs,
   activeInstanceId = null,
+  defaultActiveInstanceId = null,
   onSelect,
   className,
 }: RomProviderQuotaTabsProps) {
-  const [internal, setInternal] = useState<string | null>(null);
-  const requested = activeInstanceId ?? internal;
+  const [internal, setInternal] = useState<string | null>(defaultActiveInstanceId);
+  const requested = activeInstanceId ?? internal ?? defaultActiveInstanceId;
   const active = resolveActiveQuotaTab(tabs, requested);
   if (active === null) return null;
 

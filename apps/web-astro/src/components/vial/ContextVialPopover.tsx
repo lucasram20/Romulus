@@ -1,4 +1,12 @@
-import { useEffect, useRef } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
 
 import type { RomPetScheme } from "~/components/pets/RomPetSprite";
 import { ContextVialGlass } from "~/components/vial/ContextVialGlass";
@@ -20,9 +28,9 @@ import {
 } from "~/state/romLocalSettings";
 
 /**
- * Composer vial popover. Anchored above the pill by its parent (`bottom-full`),
- * dismissed with Escape, an outside pointer press, or its close button. Every
- * listener is a plain DOM subscription removed on close: no timers, no frames.
+ * Composer vial popover. When `anchorRef` is provided in a browser viewport,
+ * portals into `document.body` and clamps coordinates inside the visible window
+ * so the dialog never clips off the top edge on centered New Thread screens.
  */
 
 const SEGMENT_FILL: Readonly<Record<RomTokenSegmentKey, string>> = {
@@ -32,6 +40,10 @@ const SEGMENT_FILL: Readonly<Record<RomTokenSegmentKey, string>> = {
   replyReserve: "bg-border",
 };
 
+const VIEWPORT_TOP_MARGIN_PX = 48;
+const VIEWPORT_EDGE_MARGIN_PX = 12;
+const ANCHOR_GAP_PX = 8;
+
 export function isVialPopoverDismissKey(key: string): boolean {
   return key === "Escape";
 }
@@ -40,6 +52,8 @@ export interface ContextVialPopoverProps {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly input: RomVialPopoverInput;
+  readonly anchorRef?: RefObject<HTMLElement | null>;
+  readonly activeProviderInstanceId?: string | null;
   readonly providerTabs?: ReadonlyArray<RomProviderQuotaTab>;
   /** Explicit visual wins; otherwise the stored `rom.vialVisual` preference applies. */
   readonly vialVisual?: RomVialVisual | null;
@@ -53,6 +67,8 @@ export function ContextVialPopover({
   open,
   onClose,
   input,
+  anchorRef,
+  activeProviderInstanceId = null,
   providerTabs = [],
   vialVisual = null,
   vialVisualStore,
@@ -64,6 +80,71 @@ export function ContextVialPopover({
   const store = vialVisualStore ?? romLocalSettingsStore();
   const settings = useRomLocalSettings(store);
   const activeVisual = vialVisual ?? settings.vialVisual;
+  const usePortal = anchorRef !== undefined && typeof document !== "undefined";
+  const [fixedStyle, setFixedStyle] = useState<CSSProperties | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open || !usePortal || !anchorRef) return;
+
+    const updatePosition = () => {
+      const anchor = anchorRef.current;
+      const panel = panelRef.current;
+      if (!anchor || !panel) return;
+      const anchorRect = anchor.getBoundingClientRect();
+      const viewportW = window.innerWidth;
+      const viewportH = window.innerHeight;
+      const maxHeight = Math.max(240, viewportH - VIEWPORT_TOP_MARGIN_PX - VIEWPORT_EDGE_MARGIN_PX);
+      const panelWidth = Math.min(
+        panel.offsetWidth || 400,
+        viewportW - VIEWPORT_EDGE_MARGIN_PX * 2,
+      );
+      const panelHeight = Math.min(panel.scrollHeight || 360, maxHeight);
+
+      const preferredLeft = anchorRect.right - panelWidth;
+      const left = Math.max(
+        VIEWPORT_EDGE_MARGIN_PX,
+        Math.min(preferredLeft, viewportW - panelWidth - VIEWPORT_EDGE_MARGIN_PX),
+      );
+
+      const spaceAbove = anchorRect.top - VIEWPORT_TOP_MARGIN_PX - ANCHOR_GAP_PX;
+      const spaceBelow = viewportH - anchorRect.bottom - VIEWPORT_EDGE_MARGIN_PX - ANCHOR_GAP_PX;
+      let top: number;
+      if (spaceAbove >= panelHeight || spaceAbove >= spaceBelow) {
+        top = Math.max(VIEWPORT_TOP_MARGIN_PX, anchorRect.top - panelHeight - ANCHOR_GAP_PX);
+      } else {
+        top = Math.min(
+          anchorRect.bottom + ANCHOR_GAP_PX,
+          viewportH - panelHeight - VIEWPORT_EDGE_MARGIN_PX,
+        );
+      }
+      top = Math.max(
+        VIEWPORT_TOP_MARGIN_PX,
+        Math.min(top, viewportH - panelHeight - VIEWPORT_EDGE_MARGIN_PX),
+      );
+
+      setFixedStyle({
+        position: "fixed",
+        left: `${Math.round(left)}px`,
+        top: `${Math.round(top)}px`,
+        maxHeight: `${Math.round(maxHeight)}px`,
+        maxWidth: `${Math.round(viewportW - VIEWPORT_EDGE_MARGIN_PX * 2)}px`,
+      });
+    };
+
+    updatePosition();
+    let observer: ResizeObserver | null = null;
+    if (panelRef.current && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(updatePosition);
+      observer.observe(panelRef.current);
+    }
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [open, usePortal, anchorRef]);
 
   useEffect(() => {
     if (!open) return;
@@ -71,8 +152,12 @@ export function ContextVialPopover({
       if (isVialPopoverDismissKey(event.key)) onClose();
     };
     const onPointerDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
       const panel = panelRef.current;
-      if (panel !== null && event.target instanceof Node && panel.contains(event.target)) return;
+      if (panel !== null && panel.contains(target)) return;
+      const anchor = anchorRef?.current ?? null;
+      if (anchor !== null && anchor.contains(target)) return;
       onClose();
     };
     document.addEventListener("keydown", onKeyDown);
@@ -81,7 +166,7 @@ export function ContextVialPopover({
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("mousedown", onPointerDown);
     };
-  }, [open, onClose]);
+  }, [open, onClose, anchorRef]);
 
   if (!open) return null;
 
@@ -92,7 +177,11 @@ export function ContextVialPopover({
     if (onVialVisualChange) onVialVisualChange(visual);
   };
 
-  return (
+  const positioningClass = usePortal
+    ? "fixed z-50 overflow-y-auto overscroll-contain"
+    : "absolute right-0 bottom-full z-40 mb-2";
+
+  const panel = (
     <div
       ref={panelRef}
       role="dialog"
@@ -100,7 +189,12 @@ export function ContextVialPopover({
       aria-modal={false}
       data-rom-vial-popover=""
       data-rom-vial-visual={activeVisual}
-      className={`border-border bg-popover text-popover-foreground absolute right-0 bottom-full z-40 mb-2 flex min-h-[330px] w-[400px] flex-col gap-2 rounded-lg border p-3 shadow-lg ${
+      style={
+        usePortal
+          ? (fixedStyle ?? { position: "fixed", left: "12px", top: "48px", visibility: "hidden" })
+          : undefined
+      }
+      className={`border-border bg-popover text-popover-foreground ${positioningClass} flex min-h-[330px] w-[400px] flex-col gap-2 rounded-lg border p-3 shadow-lg ${
         className ?? ""
       }`}
     >
@@ -147,7 +241,7 @@ export function ContextVialPopover({
       </header>
 
       <div className="flex items-start gap-3">
-        <div className="flex flex-col items-center gap-1">
+        <div className="flex shrink-0 flex-col items-center gap-1">
           {activeVisual === "vial" ? (
             <ContextVialGlass
               windowTokens={context.windowTokens}
@@ -155,6 +249,7 @@ export function ContextVialPopover({
               replyReserveTokens={context.replyReserveTokens}
               ticks={context.ticks}
               scheme={scheme}
+              className="h-48 w-auto"
               label={
                 context.windowTokens === null
                   ? "Context window limit not reported"
@@ -163,11 +258,7 @@ export function ContextVialPopover({
             />
           ) : (
             <div className="flex w-16 flex-col gap-2 pt-4">
-              <RomUsageBar
-                label="Context"
-                usedPercent={context.usedShare * 100}
-                mode="used"
-              />
+              <RomUsageBar label="Context" usedPercent={context.usedShare * 100} mode="used" />
             </div>
           )}
           <span className="text-muted-foreground text-[10px] tabular-nums">
@@ -225,9 +316,14 @@ export function ContextVialPopover({
           <span className="text-muted-foreground mb-1 block text-[10px] font-semibold tracking-wide uppercase">
             Providers
           </span>
-          <RomProviderQuotaTabs tabs={providerTabs} />
+          <RomProviderQuotaTabs
+            tabs={providerTabs}
+            defaultActiveInstanceId={activeProviderInstanceId}
+          />
         </div>
       )}
     </div>
   );
+
+  return usePortal ? createPortal(panel, document.body) : panel;
 }
