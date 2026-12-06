@@ -296,7 +296,7 @@ jobs:
           draft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
           generate_release_notes: true
           body: |
-            Zero-telemetry, privacy-first open-source release builds of **Romulus** (Tauri v2 + pure Rust + Astro/React on Desktop/CLI/Web; React Native / Expo + Kotlin/Swift on Mobile).
+            Zero-telemetry, privacy-first open-source release builds of **Romulus** (Tauri v2 + pure Rust + React 19 on Desktop/CLI/Web; React Native / Expo + Kotlin/Swift on Mobile).
 
             ### Included Artifacts
             - **Windows (x64 — Tauri v2 + Native CLI):** `Romulus-Setup-${{ needs.privacy-audit.outputs.version }}-x64.exe` (NSIS installer), `rom-${{ needs.privacy-audit.outputs.version }}-win32-x64.zip`
