@@ -633,6 +633,7 @@ pub(crate) fn provider_descriptor_to_server_provider_with_manifest(
     provider
 }
 
+#[cfg(test)]
 pub(crate) fn provider_descriptor_to_server_provider(
     desc: &ProviderDescriptor,
     checked_at: &str,
