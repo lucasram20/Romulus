@@ -10,19 +10,26 @@ use rom_orchestrator::{
     CommandEnvelope, CommitOutcome, LiveEvent, OrchestrationActor, OrchestrationCommand,
     SubagentSummary, TurnMetrics, TurnTiming, TurnTokenUsage,
 };
-use rom_providers::adapter::{ProviderEvent, RuntimeMode, SessionStartRequest, TurnRequest};
+use rom_providers::acp::adapter::{AcpAdapterConfig, AcpProviderAdapter};
+use rom_providers::adapter::{
+    ProviderAdapter, ProviderDriverKind, ProviderEvent, RuntimeMode, SessionStartRequest,
+    TurnRequest,
+};
+use rom_providers::drivers::process::OPTION_LAUNCH_ARGS;
 use rom_runtime::auth::iso8601;
 use rom_storage::StorageResult;
-use rom_storage::stores::events::{self, EventQuery, StoredEvent};
+use rom_storage::stores::events::{self, EventQuery};
 use rom_storage::stores::projections::{
     self, Checkpoint, Project, ThreadMessage, Turn, TurnItem, V2Thread,
 };
 use rom_vcs::{
-    CheckpointStore, DiffEngine, DiffOptions, DiffSummary, FileDiff, FileStatus, GitClient,
-    VcsError, canonicalize, load_project_file,
+    CheckpointStore, CreateWorktreeRequest, DiffEngine, DiffOptions, DiffSummary, FileDiff,
+    FileStatus, GitClient, VcsError, WorktreeSubmodules, canonicalize, create_worktree,
+    load_project_file,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -792,20 +799,185 @@ pub(crate) fn turn_item_to_json(item: &TurnItem) -> Value {
     })
 }
 
+fn normalize_turn_item_status(raw: &str) -> &'static str {
+    match raw.trim() {
+        "idle" => "idle",
+        "pending" | "queued" | "preparing" => "pending",
+        "running" | "active" | "busy" | "starting" => "running",
+        "waiting" => "waiting",
+        "completed" => "completed",
+        "failed" | "error" => "failed",
+        "cancelled" => "cancelled",
+        "interrupted" => "interrupted",
+        _ => "completed",
+    }
+}
+
 fn contract_turn_item_from_row(item: &TurnItem) -> Option<Value> {
     let payload = parse_json_str(&item.payload_json, Value::Null);
     let obj = payload.as_object()?;
-    let kind = obj.get("type").and_then(Value::as_str)?;
+    let kind = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(&item.item_type);
     if kind.trim().is_empty() {
         return None;
     }
     let has_contract_shape = obj.get("id").and_then(Value::as_str).is_some()
         && obj.get("threadId").and_then(Value::as_str).is_some()
         && obj.get("updatedAt").and_then(Value::as_str).is_some();
-    if !has_contract_shape {
-        return None;
+    if has_contract_shape {
+        return Some(payload);
     }
-    Some(payload)
+
+    let updated_at = ensure_iso_utc(&item.updated_at);
+    let status = normalize_turn_item_status(&item.status);
+    let streaming = status == "running";
+    let completed_at = if streaming {
+        Value::Null
+    } else {
+        Value::String(updated_at.clone())
+    };
+    let text = obj.get("text").and_then(Value::as_str).unwrap_or("");
+    let ordinal = item.ordinal.max(0) as u64;
+
+    match kind {
+        "user_message" => Some(json!({
+            "id": item.turn_item_id,
+            "threadId": item.thread_id,
+            "runId": item.run_id,
+            "nodeId": item.node_id,
+            "providerThreadId": item.provider_thread_id,
+            "providerTurnId": item.provider_turn_id,
+            "nativeItemRef": Value::Null,
+            "parentItemId": item.parent_item_id,
+            "ordinal": ordinal,
+            "status": status,
+            "title": Value::Null,
+            "startedAt": updated_at,
+            "completedAt": completed_at,
+            "updatedAt": updated_at,
+            "createdBy": "user",
+            "creationSource": "web",
+            "type": "user_message",
+            "messageId": item.turn_item_id,
+            "inputIntent": "turn_start",
+            "text": text,
+            "attachments": [],
+        })),
+        "reasoning" => Some(json!({
+            "id": item.turn_item_id,
+            "threadId": item.thread_id,
+            "runId": item.run_id,
+            "nodeId": item.node_id,
+            "providerThreadId": item.provider_thread_id,
+            "providerTurnId": item.provider_turn_id,
+            "nativeItemRef": Value::Null,
+            "parentItemId": item.parent_item_id,
+            "ordinal": ordinal,
+            "status": status,
+            "title": Value::Null,
+            "startedAt": updated_at,
+            "completedAt": completed_at,
+            "updatedAt": updated_at,
+            "type": "reasoning",
+            "text": text,
+            "streaming": streaming,
+        })),
+        "system_notice" | "error" => Some(json!({
+            "id": item.turn_item_id,
+            "threadId": item.thread_id,
+            "runId": item.run_id,
+            "nodeId": item.node_id,
+            "providerThreadId": item.provider_thread_id,
+            "providerTurnId": item.provider_turn_id,
+            "nativeItemRef": Value::Null,
+            "parentItemId": item.parent_item_id,
+            "ordinal": ordinal,
+            "status": status,
+            "title": Value::Null,
+            "startedAt": updated_at,
+            "completedAt": completed_at,
+            "updatedAt": updated_at,
+            "type": "system_notice",
+            "level": if kind == "error" { "error" } else { "info" },
+            "message": text,
+        })),
+        _ => Some(json!({
+            "id": item.turn_item_id,
+            "threadId": item.thread_id,
+            "runId": item.run_id,
+            "nodeId": item.node_id,
+            "providerThreadId": item.provider_thread_id,
+            "providerTurnId": item.provider_turn_id,
+            "nativeItemRef": Value::Null,
+            "parentItemId": item.parent_item_id,
+            "ordinal": ordinal,
+            "status": status,
+            "title": Value::Null,
+            "startedAt": updated_at,
+            "completedAt": completed_at,
+            "updatedAt": updated_at,
+            "type": "assistant_message",
+            "messageId": item.turn_item_id,
+            "text": text,
+            "attachments": [],
+            "streaming": streaming,
+        })),
+    }
+}
+
+fn synthetic_user_item_from_turn(turn: &Turn, prompt: &str, ordinal: usize) -> Value {
+    let requested_at = ensure_iso_utc(&turn.requested_at);
+    let message_id = format!("msg:{}", turn.run_id);
+    json!({
+        "id": format!("item:user:{}", turn.run_id),
+        "threadId": turn.thread_id,
+        "runId": turn.run_id,
+        "nodeId": Value::Null,
+        "providerThreadId": Value::Null,
+        "providerTurnId": Value::Null,
+        "nativeItemRef": Value::Null,
+        "parentItemId": Value::Null,
+        "ordinal": ordinal,
+        "status": "completed",
+        "title": Value::Null,
+        "startedAt": requested_at,
+        "completedAt": requested_at,
+        "updatedAt": requested_at,
+        "createdBy": "user",
+        "creationSource": "web",
+        "type": "user_message",
+        "messageId": message_id,
+        "inputIntent": "turn_start",
+        "text": prompt,
+        "attachments": [],
+    })
+}
+
+fn synthetic_error_notice_from_turn(turn: &Turn, error: &str, ordinal: usize) -> Value {
+    let updated_at = opt_iso_utc(turn.completed_at.as_deref())
+        .unwrap_or_else(|| ensure_iso_utc(&turn.requested_at));
+    json!({
+        "id": format!("item:err:{}", turn.run_id),
+        "threadId": turn.thread_id,
+        "runId": turn.run_id,
+        "nodeId": Value::Null,
+        "providerThreadId": Value::Null,
+        "providerTurnId": Value::Null,
+        "nativeItemRef": Value::Null,
+        "parentItemId": Value::Null,
+        "ordinal": ordinal,
+        "status": "failed",
+        "title": Value::Null,
+        "startedAt": updated_at,
+        "completedAt": updated_at,
+        "updatedAt": updated_at,
+        "type": "system_notice",
+        "level": "error",
+        "message": error,
+    })
 }
 
 fn synthetic_turn_item_from_message(message: &ThreadMessage, ordinal: usize) -> Value {
@@ -907,36 +1079,6 @@ pub(crate) fn checkpoint_to_json(checkpoint: &Checkpoint) -> Value {
         "files": files,
         "capturedAt": ensure_iso_utc(&checkpoint.captured_at),
         "payload": payload,
-    })
-}
-
-pub(crate) fn stored_event_to_json(event: &StoredEvent) -> Value {
-    json!({
-        "sequence": event.sequence,
-        "eventId": event.event_id,
-        "commandId": event.command_id,
-        "threadId": event.thread_id,
-        "runId": event.run_id,
-        "nodeId": event.node_id,
-        "provider": event.provider,
-        "rawEventId": event.raw_event_id,
-        "eventType": event.event_type,
-        "occurredAt": event.occurred_at,
-        "driver": event.driver,
-        "providerInstanceId": event.provider_instance_id,
-        "payload": parse_json_str(&event.payload_json, json!({})),
-    })
-}
-
-pub(crate) fn live_event_to_json(event: &LiveEvent) -> Value {
-    json!({
-        "type": "event",
-        "sequence": event.sequence,
-        "threadId": event.thread_id,
-        "runId": event.run_id,
-        "itemId": event.item_id,
-        "kind": event.kind.as_str(),
-        "payload": event.payload,
     })
 }
 
@@ -1139,11 +1281,7 @@ pub(crate) fn build_thread_projection_with_sequence(
         )));
     };
 
-    let messages_json: Vec<Value> = messages.iter().map(message_to_json).collect();
-    let thread_json = with_delegated_subagents(
-        v2_thread_shell_to_json(&thread, &turns, &messages, Some(item_count)),
-        delegated.get(thread_id).map(Vec::as_slice),
-    );
+    let mut messages_json: Vec<Value> = messages.iter().map(message_to_json).collect();
 
     let mut contract_items: Vec<Value> = turn_items
         .iter()
@@ -1156,6 +1294,92 @@ pub(crate) fn build_thread_projection_with_sequence(
             .map(|(idx, msg)| synthetic_turn_item_from_message(msg, idx))
             .collect();
     }
+
+    // Ensure every Rust-orchestrated Turn's user prompt (and failure notice, if failed) is
+    // surfaced in both `turnItems` and `messages` when no explicit row was recorded.
+    let mut ordered_items: Vec<Value> = Vec::with_capacity(contract_items.len() + turns.len());
+    let mut consumed_indices = vec![false; contract_items.len()];
+    for turn in &turns {
+        let turn_payload = parse_json_str(&turn.payload_json, json!({}));
+        let has_user_item = contract_items.iter().any(|item| {
+            item.get("runId").and_then(Value::as_str) == Some(turn.run_id.as_str())
+                && item.get("type").and_then(Value::as_str) == Some("user_message")
+        });
+        if !has_user_item
+            && let Some(prompt) = turn_payload
+                .get("prompt")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+        {
+            let ord = ordered_items.len();
+            ordered_items.push(synthetic_user_item_from_turn(turn, prompt, ord));
+            let msg_id = format!("msg:{}", turn.run_id);
+            if !messages_json
+                .iter()
+                .any(|m| m.get("id").and_then(Value::as_str) == Some(msg_id.as_str()))
+            {
+                let requested_at = ensure_iso_utc(&turn.requested_at);
+                messages_json.push(json!({
+                    "createdBy": "user",
+                    "creationSource": "web",
+                    "id": msg_id,
+                    "messageId": format!("msg:{}", turn.run_id),
+                    "threadId": turn.thread_id,
+                    "runId": turn.run_id,
+                    "nodeId": Value::Null,
+                    "role": "user",
+                    "text": prompt,
+                    "attachments": [],
+                    "streaming": false,
+                    "isStreaming": false,
+                    "createdAt": requested_at,
+                    "updatedAt": requested_at,
+                }));
+            }
+        }
+        for (idx, item) in contract_items.iter().enumerate() {
+            if !consumed_indices[idx]
+                && item.get("runId").and_then(Value::as_str) == Some(turn.run_id.as_str())
+            {
+                consumed_indices[idx] = true;
+                ordered_items.push(item.clone());
+            }
+        }
+        if turn.status == "failed"
+            && let Some(err_msg) = turn_payload
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        {
+            let has_notice = ordered_items.iter().any(|item| {
+                item.get("runId").and_then(Value::as_str) == Some(turn.run_id.as_str())
+                    && matches!(
+                        item.get("type").and_then(Value::as_str),
+                        Some("system_notice" | "error")
+                    )
+            });
+            if !has_notice {
+                let ord = ordered_items.len();
+                ordered_items.push(synthetic_error_notice_from_turn(turn, err_msg, ord));
+            }
+        }
+    }
+    for (idx, item) in contract_items.into_iter().enumerate() {
+        if !consumed_indices[idx] {
+            ordered_items.push(item);
+        }
+    }
+    for (ordinal, item) in ordered_items.iter_mut().enumerate() {
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert("ordinal".to_owned(), Value::from(ordinal as u64));
+        }
+    }
+    let contract_items = ordered_items;
+    let effective_item_count = item_count.max(contract_items.len() as i64);
+    let thread_json = with_delegated_subagents(
+        v2_thread_shell_to_json(&thread, &turns, &messages, Some(effective_item_count)),
+        delegated.get(thread_id).map(Vec::as_slice),
+    );
     let visible_turn_items: Vec<Value> = contract_items
         .iter()
         .enumerate()
@@ -1288,28 +1512,38 @@ pub(crate) fn parse_orchestration_command(
             project_id: req_str(command_obj, &["projectId", "id"], "projectId")?.to_owned(),
             pinned: opt_bool(command_obj, &["pinned"]).unwrap_or(true),
         },
-        "thread.create" => OrchestrationCommand::ThreadCreate {
-            thread_id: opt_str(command_obj, &["threadId", "id"])
-                .map_or_else(|| format!("thr-{}", Uuid::new_v4()), str::to_owned),
-            project_id: req_str(command_obj, &["projectId"], "projectId")?.to_owned(),
-            title: opt_str(command_obj, &["title"])
-                .unwrap_or("New thread")
-                .to_owned(),
-            provider: opt_str(command_obj, &["provider", "defaultProvider"])
+        "thread.create" => {
+            let model_sel_instance = command_obj
+                .get("modelSelection")
+                .and_then(|sel| sel.get("instanceId").or_else(|| sel.get("provider")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            let provider = opt_str(command_obj, &["provider", "defaultProvider"])
+                .or(model_sel_instance)
                 .unwrap_or("replay")
-                .to_owned(),
-            provider_instance_id: opt_str(
-                command_obj,
-                &["providerInstanceId", "provider_instance_id"],
-            )
-            .map(str::to_owned),
-            runtime_mode: opt_str(command_obj, &["runtimeMode", "runtime_mode"])
-                .unwrap_or("auto-accept-edits")
-                .to_owned(),
-            interaction_mode: opt_str(command_obj, &["interactionMode", "interaction_mode"])
-                .unwrap_or("default")
-                .to_owned(),
-        },
+                .to_owned();
+            let provider_instance_id =
+                opt_str(command_obj, &["providerInstanceId", "provider_instance_id"])
+                    .or(model_sel_instance)
+                    .map(str::to_owned);
+            OrchestrationCommand::ThreadCreate {
+                thread_id: opt_str(command_obj, &["threadId", "id"])
+                    .map_or_else(|| format!("thr-{}", Uuid::new_v4()), str::to_owned),
+                project_id: req_str(command_obj, &["projectId"], "projectId")?.to_owned(),
+                title: opt_str(command_obj, &["title"])
+                    .unwrap_or("New thread")
+                    .to_owned(),
+                provider,
+                provider_instance_id,
+                runtime_mode: opt_str(command_obj, &["runtimeMode", "runtime_mode"])
+                    .unwrap_or("auto-accept-edits")
+                    .to_owned(),
+                interaction_mode: opt_str(command_obj, &["interactionMode", "interaction_mode"])
+                    .unwrap_or("default")
+                    .to_owned(),
+            }
+        }
         "thread.fork" => OrchestrationCommand::ThreadFork {
             source_thread_id: req_str(
                 command_obj,
@@ -1326,18 +1560,34 @@ pub(crate) fn parse_orchestration_command(
             thread_id: req_str(command_obj, &["threadId"], "threadId")?.to_owned(),
             archived: opt_bool(command_obj, &["archived"]).unwrap_or(true),
         },
+        "thread.unarchive" => OrchestrationCommand::ThreadArchive {
+            thread_id: req_str(command_obj, &["threadId"], "threadId")?.to_owned(),
+            archived: false,
+        },
         "thread.pin" => OrchestrationCommand::ThreadPin {
             thread_id: req_str(command_obj, &["threadId"], "threadId")?.to_owned(),
             pinned: opt_bool(command_obj, &["pinned"]).unwrap_or(true),
+        },
+        "thread.unpin" => OrchestrationCommand::ThreadPin {
+            thread_id: req_str(command_obj, &["threadId"], "threadId")?.to_owned(),
+            pinned: false,
         },
         "thread.settle" => OrchestrationCommand::ThreadSettle {
             thread_id: req_str(command_obj, &["threadId"], "threadId")?.to_owned(),
             settled: opt_bool(command_obj, &["settled"]).unwrap_or(true),
         },
+        "thread.unsettle" => OrchestrationCommand::ThreadSettle {
+            thread_id: req_str(command_obj, &["threadId"], "threadId")?.to_owned(),
+            settled: false,
+        },
         "thread.snooze" => OrchestrationCommand::ThreadSnooze {
             thread_id: req_str(command_obj, &["threadId"], "threadId")?.to_owned(),
             snoozed_until: opt_str(command_obj, &["snoozedUntil", "snoozed_until"])
                 .map(str::to_owned),
+        },
+        "thread.unsnooze" => OrchestrationCommand::ThreadSnooze {
+            thread_id: req_str(command_obj, &["threadId"], "threadId")?.to_owned(),
+            snoozed_until: None,
         },
         "thread.delete" => OrchestrationCommand::ThreadDelete {
             thread_id: req_str(command_obj, &["threadId"], "threadId")?.to_owned(),
@@ -1355,12 +1605,22 @@ pub(crate) fn parse_orchestration_command(
                         .and_then(Value::as_str)
                 })
                 .ok_or_else(|| ServerError::InvalidRequest("missing turn `prompt`".to_owned()))?;
+            let provider = opt_str(command_obj, &["provider"])
+                .or_else(|| {
+                    command_obj
+                        .get("modelSelection")
+                        .and_then(|sel| sel.get("instanceId").or_else(|| sel.get("provider")))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                })
+                .map(str::to_owned);
             OrchestrationCommand::TurnDispatch {
                 thread_id: req_str(command_obj, &["threadId"], "threadId")?.to_owned(),
                 run_id: opt_str(command_obj, &["runId", "turnId"])
                     .map_or_else(|| format!("run-{}", Uuid::new_v4()), str::to_owned),
                 prompt: prompt.to_owned(),
-                provider: opt_str(command_obj, &["provider"]).map(str::to_owned),
+                provider,
             }
         }
         "turn.queue" => OrchestrationCommand::TurnQueue {
@@ -1391,7 +1651,7 @@ pub(crate) fn parse_orchestration_command(
                 .unwrap_or("turn failed")
                 .to_owned(),
         },
-        "turn.interrupt" | "thread.stop" | "thread.turn.interrupt" => {
+        "turn.interrupt" | "run.interrupt" | "thread.stop" | "thread.turn.interrupt" => {
             OrchestrationCommand::TurnInterrupt {
                 thread_id: req_str(command_obj, &["threadId"], "threadId")?.to_owned(),
                 run_id: req_str(command_obj, &["runId", "turnId"], "runId")?.to_owned(),
@@ -1541,34 +1801,341 @@ pub(crate) fn commit_outcome_to_json(outcome: &CommitOutcome) -> Value {
     }
 }
 
+fn persist_thread_patch(
+    services: &ServerServices,
+    thread_id: &str,
+    patch_fn: impl FnOnce(&mut V2Thread, &mut Map<String, Value>),
+) -> ServerResult<i64> {
+    let now = iso8601(Utc::now());
+    services
+        .storage
+        .with_write_tx(|conn| {
+            let Some(mut thread) = projections::get_v2_thread(conn, thread_id)? else {
+                return Ok(None);
+            };
+            let mut extra = parse_json_str(&thread.payload_json, json!({}))
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            patch_fn(&mut thread, &mut extra);
+            thread.payload_json = Value::Object(extra).to_string();
+            thread.updated_at = now;
+            projections::upsert_v2_thread(conn, &thread)?;
+            let seq = events::latest_sequence(conn)?.max(0);
+            Ok(Some(seq))
+        })?
+        .ok_or_else(|| ServerError::NotFound(format!("thread `{thread_id}` not found")))
+}
+
+fn try_handle_v2_thread_command(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Option<Value>> {
+    let command_obj = payload.get("command").unwrap_or(payload);
+    let Some(command_type) = opt_str(command_obj, &["type", "commandType"]) else {
+        return Ok(None);
+    };
+    match command_type {
+        "thread.model-selection.set" => {
+            let thread_id = req_str(command_obj, &["threadId"], "threadId")?;
+            let model_selection = command_obj.get("modelSelection").cloned();
+            let seq = persist_thread_patch(services, thread_id, |thread, extra| {
+                if let Some(sel) = model_selection {
+                    if let Some(instance_id) = sel
+                        .get("instanceId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                    {
+                        thread.provider_instance_id = Some(instance_id.to_owned());
+                        thread.default_provider = instance_id.to_owned();
+                    }
+                    extra.insert("modelSelection".to_owned(), sel);
+                }
+            })?;
+            Ok(Some(json!({ "sequence": seq })))
+        }
+        "thread.runtime-mode.set" => {
+            let thread_id = req_str(command_obj, &["threadId"], "threadId")?;
+            let runtime_mode = req_str(command_obj, &["runtimeMode"], "runtimeMode")?.to_owned();
+            let seq = persist_thread_patch(services, thread_id, |thread, _| {
+                thread.runtime_mode = normalize_runtime_mode(&runtime_mode).to_owned();
+            })?;
+            Ok(Some(json!({ "sequence": seq })))
+        }
+        "thread.interaction-mode.set" => {
+            let thread_id = req_str(command_obj, &["threadId"], "threadId")?;
+            let mode = req_str(command_obj, &["interactionMode"], "interactionMode")?.to_owned();
+            let seq = persist_thread_patch(services, thread_id, |thread, _| {
+                thread.interaction_mode = normalize_interaction_mode(&mode).to_owned();
+            })?;
+            Ok(Some(json!({ "sequence": seq })))
+        }
+        "thread.visit" => {
+            let thread_id = req_str(command_obj, &["threadId"], "threadId")?;
+            let visited_at = opt_str(command_obj, &["visitedAt"])
+                .map(ensure_iso_utc)
+                .unwrap_or_else(|| iso8601(Utc::now()));
+            let seq = persist_thread_patch(services, thread_id, |_, extra| {
+                extra.insert("lastVisitedAt".to_owned(), Value::String(visited_at));
+            })?;
+            Ok(Some(json!({ "sequence": seq })))
+        }
+        "thread.mark-unread" => {
+            let thread_id = req_str(command_obj, &["threadId"], "threadId")?;
+            let seq = persist_thread_patch(services, thread_id, |_, extra| {
+                extra.remove("lastVisitedAt");
+            })?;
+            Ok(Some(json!({ "sequence": seq })))
+        }
+        "thread.metadata.update" => {
+            let thread_id = req_str(command_obj, &["threadId"], "threadId")?;
+            let title = opt_str(command_obj, &["title"]).map(str::to_owned);
+            let branch = command_obj.get("branch").cloned();
+            let worktree_path = command_obj.get("worktreePath").cloned();
+            let seq = persist_thread_patch(services, thread_id, |thread, extra| {
+                if let Some(t) = title {
+                    thread.title = t;
+                }
+                if let Some(b) = branch {
+                    if b.is_null() {
+                        extra.remove("branch");
+                    } else {
+                        extra.insert("branch".to_owned(), b);
+                    }
+                }
+                if let Some(w) = worktree_path {
+                    if w.is_null() {
+                        extra.remove("worktreePath");
+                    } else {
+                        extra.insert("worktreePath".to_owned(), w);
+                    }
+                }
+            })?;
+            Ok(Some(json!({ "sequence": seq })))
+        }
+        "thread.tag.set" => {
+            let thread_id = req_str(command_obj, &["threadId"], "threadId")?;
+            let tag = req_str(command_obj, &["tag"], "tag")?.to_owned();
+            let tagged = opt_bool(command_obj, &["tagged"]).unwrap_or(true);
+            let seq = persist_thread_patch(services, thread_id, |_, extra| {
+                let mut tags: Vec<String> = extra
+                    .get("tags")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if tagged {
+                    if !tags.iter().any(|existing| existing == &tag) {
+                        tags.push(tag);
+                    }
+                } else {
+                    tags.retain(|existing| existing != &tag);
+                }
+                extra.insert("tags".to_owned(), json!(tags));
+            })?;
+            Ok(Some(json!({ "sequence": seq })))
+        }
+        "thread.auto-settle" | "thread.auto-settle.set" => {
+            let thread_id = req_str(command_obj, &["threadId"], "threadId")?;
+            let seq = services.storage.read(|conn| {
+                let _ = projections::get_v2_thread(conn, thread_id)?;
+                events::latest_sequence(conn)
+            })?;
+            Ok(Some(json!({ "sequence": seq.max(0) })))
+        }
+        "thread.stop" if opt_str(command_obj, &["runId", "turnId"]).is_none() => {
+            let thread_id = req_str(command_obj, &["threadId"], "threadId")?;
+            let turns = services
+                .storage
+                .read(|conn| projections::list_turns(conn, thread_id))?;
+            let active_run = turns
+                .iter()
+                .rev()
+                .find(|t| {
+                    matches!(
+                        t.status.as_str(),
+                        "preparing" | "queued" | "starting" | "running" | "waiting"
+                    )
+                })
+                .map(|t| t.run_id.clone());
+            if let Some(run_id) = active_run {
+                let envelope = CommandEnvelope::from_client(
+                    opt_str(command_obj, &["commandId"])
+                        .map_or_else(|| format!("cmd-{}", Uuid::new_v4()), str::to_owned),
+                    OrchestrationActor::User,
+                    Utc::now(),
+                    OrchestrationCommand::TurnInterrupt {
+                        thread_id: thread_id.to_owned(),
+                        run_id,
+                        reason: opt_str(command_obj, &["reason"]).map(str::to_owned),
+                    },
+                );
+                let outcome = services.orchestrator.dispatch(&envelope)?;
+                Ok(Some(commit_outcome_to_json(&outcome)))
+            } else {
+                let seq = services.storage.read(events::latest_sequence)?.max(0);
+                Ok(Some(json!({ "sequence": seq })))
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
 pub(crate) async fn dispatch_command(
     services: &Arc<ServerServices>,
     payload: &Value,
 ) -> ServerResult<Value> {
+    if let Some(handled) = try_handle_v2_thread_command(services, payload)? {
+        return Ok(handled);
+    }
+
+    let command_obj = payload.get("command").unwrap_or(payload);
+    let model_selection = command_obj.get("modelSelection").cloned();
+    let branch_opt = command_obj
+        .get("branch")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let worktree_opt = command_obj
+        .get("worktreePath")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+
     let (command_id, actor, command) = parse_orchestration_command(payload)?;
     let envelope = CommandEnvelope::from_client(command_id, actor, Utc::now(), command.clone());
     let outcome = services.orchestrator.dispatch(&envelope)?;
 
-    if !outcome.is_replay()
-        && let OrchestrationCommand::TurnDispatch {
-            thread_id,
-            run_id,
-            prompt,
-            provider,
-        } = command
-    {
-        maybe_drive_replay_turn(Arc::clone(services), thread_id, run_id, prompt, provider);
+    if !outcome.is_replay() {
+        match command {
+            OrchestrationCommand::ThreadCreate { thread_id, .. } => {
+                if model_selection.is_some() || branch_opt.is_some() || worktree_opt.is_some() {
+                    let _ = persist_thread_patch(services, &thread_id, |_, extra| {
+                        if let Some(sel) = model_selection {
+                            extra.insert("modelSelection".to_owned(), sel);
+                        }
+                        if let Some(branch) = branch_opt {
+                            extra.insert("branch".to_owned(), Value::String(branch));
+                        }
+                        if let Some(wt) = worktree_opt {
+                            extra.insert("worktreePath".to_owned(), Value::String(wt));
+                        }
+                    });
+                }
+            }
+            OrchestrationCommand::TurnDispatch {
+                thread_id,
+                run_id,
+                prompt,
+                provider,
+            } => {
+                let model_override = model_selection
+                    .as_ref()
+                    .and_then(|sel| sel.get("model"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if let Some(sel) = model_selection {
+                    let _ = persist_thread_patch(services, &thread_id, |thread, extra| {
+                        if let Some(inst) = sel
+                            .get("instanceId")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|v| !v.is_empty())
+                        {
+                            thread.provider_instance_id = Some(inst.to_owned());
+                            thread.default_provider = inst.to_owned();
+                        }
+                        extra.insert("modelSelection".to_owned(), sel);
+                    });
+                }
+                spawn_provider_turn(
+                    Arc::clone(services),
+                    thread_id,
+                    run_id,
+                    prompt,
+                    provider,
+                    model_override,
+                );
+            }
+            _ => {}
+        }
     }
 
     Ok(commit_outcome_to_json(&outcome))
 }
 
-fn maybe_drive_replay_turn(
+fn parse_runtime_mode(raw: &str) -> RuntimeMode {
+    match raw.trim() {
+        "approval-required" => RuntimeMode::ApprovalRequired,
+        "auto" => RuntimeMode::Auto,
+        "full-access" => RuntimeMode::FullAccess,
+        _ => RuntimeMode::AutoAcceptEdits,
+    }
+}
+
+fn resolve_dynamic_acp_adapter(
+    services: &ServerServices,
+    instance_id: &str,
+) -> Option<Arc<dyn ProviderAdapter>> {
+    let settings = crate::ws::providers_runtime::read_settings(services).ok()?;
+    let cfg = settings.get("providerInstances")?.get(instance_id)?;
+    let driver = cfg.get("driver").and_then(Value::as_str)?;
+    if !matches!(driver, "acpRegistry" | "acpLocal") {
+        return None;
+    }
+    let inner = cfg.get("config");
+    let explicit = inner
+        .and_then(|c| c.get("binaryPath").or_else(|| c.get("command")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let program = explicit.or_else(|| {
+        let agent_id = inner.and_then(|c| c.get("agentId")).and_then(Value::as_str);
+        if agent_id.is_some_and(|id| id.contains("vibe")) {
+            which::which("vibe-acp")
+                .or_else(|_| which::which("vibe"))
+                .ok()
+        } else {
+            agent_id.and_then(|id| which::which(id).ok())
+        }
+    })?;
+    let display_name = cfg
+        .get("displayName")
+        .and_then(Value::as_str)
+        .unwrap_or(instance_id);
+    let kind = if driver == "acpLocal" {
+        ProviderDriverKind::AcpLocal
+    } else {
+        ProviderDriverKind::AcpRegistry
+    };
+    let adapter_cfg =
+        AcpAdapterConfig::new(instance_id, kind, program).with_display_name(display_name);
+    Some(Arc::new(AcpProviderAdapter::new(adapter_cfg)))
+}
+
+fn antigravity_profile_dir(services: &ServerServices, instance_id: &str) -> PathBuf {
+    let mut hasher = Sha256::new();
+    hasher.update(instance_id.as_bytes());
+    let digest = hex::encode(hasher.finalize());
+    services
+        .config
+        .state_dir
+        .join("providers")
+        .join("antigravity")
+        .join(digest)
+}
+
+fn spawn_provider_turn(
     services: Arc<ServerServices>,
     thread_id: String,
     run_id: String,
     prompt: String,
     provider_override: Option<String>,
+    model_override: Option<String>,
 ) {
     let thread_row = services
         .storage
@@ -1584,17 +2151,63 @@ fn maybe_drive_replay_turn(
         .or_else(|| thread_row.as_ref().map(|t| t.default_provider.clone()))
         .unwrap_or_else(|| "replay:default".to_owned());
 
-    let adapter = resolve_provider_adapter(&services.providers, &provider_id);
+    let adapter = resolve_provider_adapter(&services.providers, &provider_id)
+        .or_else(|| resolve_dynamic_acp_adapter(&services, &provider_id));
     let Some(adapter) = adapter else {
+        if !services.config.in_memory {
+            let mut recorder = TurnRecorder::new(
+                services,
+                thread_id,
+                run_id,
+                ProviderDriverKind::Replay,
+                model_override,
+            );
+            recorder.fail_with(format!(
+                "provider `{provider_id}` is not registered or installed on this environment"
+            ));
+        }
         return;
     };
-    if adapter.driver_kind() != rom_providers::adapter::ProviderDriverKind::Replay {
+    // Keep in-memory unit tests deterministic without spawning real external CLIs.
+    if services.config.in_memory && adapter.driver_kind() != ProviderDriverKind::Replay {
         return;
     }
 
+    let thread_extra = thread_row
+        .as_ref()
+        .map(|row| parse_json_str(&row.payload_json, json!({})))
+        .unwrap_or_else(|| json!({}));
+    let selected_model = model_override.or_else(|| {
+        thread_extra
+            .get("modelSelection")
+            .and_then(|sel| sel.get("model"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty() && *m != "default")
+            .map(str::to_owned)
+    });
+    let runtime_mode = thread_row
+        .as_ref()
+        .map(|row| parse_runtime_mode(&row.runtime_mode))
+        .unwrap_or(RuntimeMode::AutoAcceptEdits);
     let cwd = resolve_thread_cwd(&services, &thread_id)
         .unwrap_or_else(|_| services.config.state_dir.clone());
     let driver_kind = adapter.driver_kind();
+    let canonical_instance_id = sanitize_provider_slug(&provider_id, driver_kind.as_str());
+
+    let mut session_options = BTreeMap::new();
+    let mut session_env = BTreeMap::new();
+    if driver_kind == ProviderDriverKind::Antigravity {
+        let profile_dir = antigravity_profile_dir(&services, &canonical_instance_id);
+        if profile_dir.exists() {
+            session_options.insert(
+                OPTION_LAUNCH_ARGS.to_owned(),
+                format!("--app-data-dir \"{}\"", profile_dir.display()),
+            );
+        }
+        session_env.insert("AGY_ACP_FORCE_FILE_STORAGE".to_owned(), "1".to_owned());
+        session_env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned());
+    }
 
     tokio::spawn(async move {
         let (tx, mut rx) = mpsc::channel::<ProviderEvent>(64);
@@ -1603,21 +2216,27 @@ fn maybe_drive_replay_turn(
             session_id: session_id.clone(),
             thread_id: thread_id.clone(),
             cwd,
-            model: None,
-            runtime_mode: RuntimeMode::AutoAcceptEdits,
-            options: BTreeMap::new(),
-            env: BTreeMap::new(),
+            model: selected_model.clone(),
+            runtime_mode,
+            options: session_options,
+            env: session_env,
             mcp_servers: Vec::new(),
             resume_provider_session_id: None,
         };
-        let Ok(handle) = adapter.start_session(start_req, tx.clone()).await else {
-            return;
+        let handle = match adapter.start_session(start_req, tx.clone()).await {
+            Ok(handle) => handle,
+            Err(error) => {
+                let mut recorder =
+                    TurnRecorder::new(services, thread_id, run_id, driver_kind, selected_model);
+                recorder.fail_with(format!("failed to start provider session: {error}"));
+                return;
+            }
         };
         let turn_req = TurnRequest {
             session_id: session_id.clone(),
             turn_id: run_id.clone(),
             prompt,
-            model: None,
+            model: selected_model,
             options: BTreeMap::new(),
             attachments: Vec::new(),
         };
@@ -1630,9 +2249,7 @@ fn maybe_drive_replay_turn(
             handle.active_model,
         );
         let adapter_for_run = Arc::clone(&adapter);
-        let run_handle = tokio::spawn(async move {
-            let _ = adapter_for_run.run_turn(turn_req, tx).await;
-        });
+        let run_handle = tokio::spawn(async move { adapter_for_run.run_turn(turn_req, tx).await });
 
         let mut finished = false;
         while let Some(event) = rx.recv().await {
@@ -1641,10 +2258,13 @@ fn maybe_drive_replay_turn(
                 break;
             }
         }
+        let run_outcome = run_handle.await;
         if !finished {
-            recorder.abandon();
+            match run_outcome {
+                Ok(Err(error)) => recorder.fail_with(error.to_string()),
+                _ => recorder.abandon(),
+            }
         }
-        let _ = run_handle.await;
         let _ = adapter.close_session(&session_id).await;
     });
 }
@@ -1659,17 +2279,92 @@ pub(crate) async fn launch_thread(
     let title = opt_str(payload, &["title"])
         .unwrap_or("New thread")
         .to_owned();
+    let model_selection = payload.get("modelSelection").cloned();
+    let selected_instance = model_selection
+        .as_ref()
+        .and_then(|sel| sel.get("instanceId").or_else(|| sel.get("provider")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let selected_model = model_selection
+        .as_ref()
+        .and_then(|sel| sel.get("model"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let provider = opt_str(payload, &["provider", "defaultProvider"])
-        .unwrap_or("replay")
-        .to_owned();
-    let provider_instance_id =
-        opt_str(payload, &["providerInstanceId", "provider_instance_id"]).map(str::to_owned);
+        .map(str::to_owned)
+        .or_else(|| selected_instance.clone())
+        .unwrap_or_else(|| "replay".to_owned());
+    let provider_instance_id = opt_str(payload, &["providerInstanceId", "provider_instance_id"])
+        .map(str::to_owned)
+        .or(selected_instance);
     let runtime_mode = opt_str(payload, &["runtimeMode", "runtime_mode"])
         .unwrap_or("auto-accept-edits")
         .to_owned();
     let interaction_mode = opt_str(payload, &["interactionMode", "interaction_mode"])
         .unwrap_or("default")
         .to_owned();
+
+    // Resolve optional workspaceStrategy (root / existing_worktree / worktree)
+    let mut branch_name: Option<String> = None;
+    let mut worktree_path: Option<String> = None;
+    if let Some(strategy) = payload.get("workspaceStrategy").and_then(Value::as_object) {
+        match strategy.get("type").and_then(Value::as_str) {
+            Some("root") => {
+                branch_name = strategy
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
+            Some("existing_worktree") => {
+                worktree_path = strategy
+                    .get("worktreePath")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                branch_name = strategy
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
+            Some("worktree") => {
+                if let Ok(Some(project)) = services
+                    .storage
+                    .read(|conn| projections::get_project(conn, &project_id))
+                {
+                    let repo_root = PathBuf::from(&project.workspace_root);
+                    let managed_dir = services.config.state_dir.join("worktrees");
+                    let _ = std::fs::create_dir_all(&managed_dir);
+                    let req = CreateWorktreeRequest {
+                        repository: repo_root.clone(),
+                        path: None,
+                        worktrees_directory: Some(managed_dir),
+                        anchor: Some(repo_root),
+                        project_id: Some(project_id.clone()),
+                        ref_name: strategy
+                            .get("baseRef")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        new_branch: strategy
+                            .get("branch")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        detach: false,
+                        force: false,
+                        submodules: WorktreeSubmodules::None,
+                    };
+                    let git = GitClient::new();
+                    if let Ok(created) = create_worktree(&git, &req).await {
+                        worktree_path = Some(created.worktree.path.to_string_lossy().into_owned());
+                        branch_name = created.worktree.branch_name().map(str::to_owned);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 
     let create_cmd = OrchestrationCommand::ThreadCreate {
         thread_id: thread_id.clone(),
@@ -1688,8 +2383,31 @@ pub(crate) async fn launch_thread(
     );
     let outcome = services.orchestrator.dispatch(&create_envelope)?;
 
+    if model_selection.is_some() || branch_name.is_some() || worktree_path.is_some() {
+        let _ = persist_thread_patch(services, &thread_id, |_, extra| {
+            if let Some(sel) = model_selection {
+                extra.insert("modelSelection".to_owned(), sel);
+            }
+            if let Some(branch) = branch_name {
+                extra.insert("branch".to_owned(), Value::String(branch));
+            }
+            if let Some(wt) = worktree_path {
+                extra.insert("worktreePath".to_owned(), Value::String(wt));
+            }
+        });
+    }
+
+    let initial_prompt = payload
+        .get("initialMessage")
+        .and_then(|msg| msg.get("text"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .or_else(|| opt_str(payload, &["prompt", "text", "initialPrompt"]));
+
     let mut run_id_out: Option<String> = None;
-    if let Some(prompt) = opt_str(payload, &["prompt", "text", "initialPrompt"]) {
+    let mut final_sequence = outcome.result_sequence();
+    if let Some(prompt) = initial_prompt {
         let run_id = format!("run-{}", Uuid::new_v4());
         let turn_envelope = CommandEnvelope::from_client(
             format!("cmd-{}", Uuid::new_v4()),
@@ -1702,21 +2420,26 @@ pub(crate) async fn launch_thread(
                 provider: Some(provider.clone()),
             },
         );
-        let _ = services.orchestrator.dispatch(&turn_envelope)?;
-        maybe_drive_replay_turn(
+        let turn_outcome = services.orchestrator.dispatch(&turn_envelope)?;
+        final_sequence = turn_outcome.result_sequence();
+        spawn_provider_turn(
             Arc::clone(services),
             thread_id.clone(),
             run_id.clone(),
             prompt.to_owned(),
             Some(provider),
+            selected_model,
         );
         run_id_out = Some(run_id);
     }
 
+    let (proj_seq, projection) = build_thread_projection_with_sequence(services, &thread_id)?;
     Ok(json!({
         "threadId": thread_id,
+        "projection": projection,
+        "resumed": false,
         "runId": run_id_out,
-        "sequence": outcome.result_sequence(),
+        "sequence": final_sequence.max(proj_seq),
     }))
 }
 
@@ -2561,7 +3284,7 @@ pub(crate) fn resolve_contained_path(
 // ---------------------------------------------------------------- Projects & Filesystem
 
 pub(crate) fn projects_mutate(services: &ServerServices, payload: &Value) -> ServerResult<Value> {
-    let action = opt_str(payload, &["action", "type", "op"]).unwrap_or("update");
+    let action = opt_str(payload, &["type", "action", "op"]).unwrap_or("project.update");
     match action {
         "create" | "project.create" => {
             let project_id = opt_str(payload, &["projectId", "id"])
@@ -2572,11 +3295,15 @@ pub(crate) fn projects_mutate(services: &ServerServices, payload: &Value) -> Ser
                 "workspaceRoot",
             )?
             .to_owned();
+            if opt_bool(payload, &["createWorkspaceRootIfMissing"]).unwrap_or(false) {
+                std::fs::create_dir_all(&workspace_root)?;
+            }
             let title = opt_str(payload, &["title", "name"])
                 .map(str::to_owned)
                 .unwrap_or_else(|| folder_display_name(Path::new(&workspace_root)));
             let envelope = CommandEnvelope::from_client(
-                format!("cmd-{}", Uuid::new_v4()),
+                opt_str(payload, &["commandId"])
+                    .map_or_else(|| format!("cmd-{}", Uuid::new_v4()), str::to_owned),
                 OrchestrationActor::User,
                 Utc::now(),
                 OrchestrationCommand::ProjectCreate {
@@ -2585,22 +3312,53 @@ pub(crate) fn projects_mutate(services: &ServerServices, payload: &Value) -> Ser
                     workspace_root,
                 },
             );
-            let outcome = services.orchestrator.dispatch(&envelope)?;
-            let project = services
+            let _ = services.orchestrator.dispatch(&envelope)?;
+            if let Some(mut project) = services
                 .storage
-                .read(|conn| projections::get_project(conn, &project_id))?;
-            Ok(json!({
-                "projectId": project_id,
-                "project": project.as_ref().map(project_to_json),
-                "sequence": outcome.result_sequence(),
-            }))
+                .read(|conn| projections::get_project(conn, &project_id))?
+            {
+                let mut changed = false;
+                if let Some(sel) = payload.get("defaultModelSelection") {
+                    project.default_model_selection_json = if sel.is_null() {
+                        None
+                    } else {
+                        Some(serde_json::to_string(sel)?)
+                    };
+                    changed = true;
+                }
+                if let Some(scripts) = payload.get("scripts") {
+                    project.scripts_json = serde_json::to_string(scripts)?;
+                    changed = true;
+                }
+                if let Some(folders) = payload.get("trackedFolders") {
+                    project.tracked_folders_json = serde_json::to_string(folders)?;
+                    changed = true;
+                }
+                if changed {
+                    project.updated_at = iso8601(Utc::now());
+                    services
+                        .storage
+                        .with_write_tx(|conn| projections::upsert_project(conn, &project))?;
+                }
+                return Ok(project_to_json(&project));
+            }
+            Err(ServerError::NotFound(format!(
+                "project `{project_id}` not found"
+            )))
         }
         "delete" | "project.delete" => {
             let project_id = req_str(payload, &["projectId", "id"], "projectId")?;
-            let deleted = services.storage.with_write_tx(|conn| {
-                projections::soft_delete_project(conn, project_id, &iso8601(Utc::now()))
-            })?;
-            Ok(json!({ "projectId": project_id, "deleted": deleted }))
+            let now = iso8601(Utc::now());
+            services
+                .storage
+                .with_write_tx(|conn| projections::soft_delete_project(conn, project_id, &now))?;
+            let project = services
+                .storage
+                .read(|conn| projections::get_project(conn, project_id))?
+                .ok_or_else(|| {
+                    ServerError::NotFound(format!("project `{project_id}` not found"))
+                })?;
+            Ok(project_to_json(&project))
         }
         "archive" | "project.archive" => {
             let project_id = req_str(payload, &["projectId", "id"], "projectId")?.to_owned();
@@ -2614,12 +3372,14 @@ pub(crate) fn projects_mutate(services: &ServerServices, payload: &Value) -> Ser
                     archived,
                 },
             );
-            let outcome = services.orchestrator.dispatch(&envelope)?;
-            Ok(json!({
-                "projectId": project_id,
-                "archived": archived,
-                "sequence": outcome.result_sequence(),
-            }))
+            let _ = services.orchestrator.dispatch(&envelope)?;
+            let project = services
+                .storage
+                .read(|conn| projections::get_project(conn, &project_id))?
+                .ok_or_else(|| {
+                    ServerError::NotFound(format!("project `{project_id}` not found"))
+                })?;
+            Ok(project_to_json(&project))
         }
         "pin" | "project.pin" => {
             let project_id = req_str(payload, &["projectId", "id"], "projectId")?.to_owned();
@@ -2633,12 +3393,14 @@ pub(crate) fn projects_mutate(services: &ServerServices, payload: &Value) -> Ser
                     pinned,
                 },
             );
-            let outcome = services.orchestrator.dispatch(&envelope)?;
-            Ok(json!({
-                "projectId": project_id,
-                "pinned": pinned,
-                "sequence": outcome.result_sequence(),
-            }))
+            let _ = services.orchestrator.dispatch(&envelope)?;
+            let project = services
+                .storage
+                .read(|conn| projections::get_project(conn, &project_id))?
+                .ok_or_else(|| {
+                    ServerError::NotFound(format!("project `{project_id}` not found"))
+                })?;
+            Ok(project_to_json(&project))
         }
         _ => {
             let project_id = req_str(payload, &["projectId", "id"], "projectId")?.to_owned();
@@ -2648,36 +3410,95 @@ pub(crate) fn projects_mutate(services: &ServerServices, payload: &Value) -> Ser
                 &["defaultThreadEnvMode", "default_thread_env_mode"],
             )
             .map(str::to_owned);
-            let envelope = CommandEnvelope::from_client(
-                format!("cmd-{}", Uuid::new_v4()),
-                OrchestrationActor::User,
-                Utc::now(),
-                OrchestrationCommand::ProjectUpdate {
-                    project_id: project_id.clone(),
-                    title,
-                    default_thread_env_mode,
-                },
-            );
-            let outcome = services.orchestrator.dispatch(&envelope)?;
-            if let Some(scripts) = payload.get("scripts")
-                && let Some(mut project) = services
-                    .storage
-                    .read(|conn| projections::get_project(conn, &project_id))?
-            {
-                project.scripts_json = serde_json::to_string(scripts)?;
-                project.updated_at = iso8601(Utc::now());
-                services
-                    .storage
-                    .with_write_tx(|conn| projections::upsert_project(conn, &project))?;
+            if title.is_some() || default_thread_env_mode.is_some() {
+                let envelope = CommandEnvelope::from_client(
+                    format!("cmd-{}", Uuid::new_v4()),
+                    OrchestrationActor::User,
+                    Utc::now(),
+                    OrchestrationCommand::ProjectUpdate {
+                        project_id: project_id.clone(),
+                        title,
+                        default_thread_env_mode,
+                    },
+                );
+                let _ = services.orchestrator.dispatch(&envelope)?;
             }
-            let project = services
+            if let Some(pinned) = opt_bool(payload, &["pinned"]) {
+                let envelope = CommandEnvelope::from_client(
+                    format!("cmd-{}", Uuid::new_v4()),
+                    OrchestrationActor::User,
+                    Utc::now(),
+                    OrchestrationCommand::ProjectPin {
+                        project_id: project_id.clone(),
+                        pinned,
+                    },
+                );
+                let _ = services.orchestrator.dispatch(&envelope)?;
+            }
+            if let Some(archived) = opt_bool(payload, &["archived"]) {
+                let envelope = CommandEnvelope::from_client(
+                    format!("cmd-{}", Uuid::new_v4()),
+                    OrchestrationActor::User,
+                    Utc::now(),
+                    OrchestrationCommand::ProjectArchive {
+                        project_id: project_id.clone(),
+                        archived,
+                    },
+                );
+                let _ = services.orchestrator.dispatch(&envelope)?;
+            }
+            if let Some(mut project) = services
                 .storage
-                .read(|conn| projections::get_project(conn, &project_id))?;
-            Ok(json!({
-                "projectId": project_id,
-                "project": project.as_ref().map(project_to_json),
-                "sequence": outcome.result_sequence(),
-            }))
+                .read(|conn| projections::get_project(conn, &project_id))?
+            {
+                let mut changed = false;
+                if let Some(root) = opt_str(payload, &["workspaceRoot"]) {
+                    project.workspace_root = root.to_owned();
+                    changed = true;
+                }
+                if let Some(sel) = payload.get("defaultModelSelection") {
+                    project.default_model_selection_json = if sel.is_null() {
+                        None
+                    } else {
+                        Some(serde_json::to_string(sel)?)
+                    };
+                    changed = true;
+                }
+                if let Some(auto_pull) = opt_bool(payload, &["autoPull"]) {
+                    project.auto_pull = auto_pull;
+                    changed = true;
+                }
+                if let Some(icon) = payload.get("projectIcon") {
+                    project.project_icon_json = if icon.is_null() {
+                        None
+                    } else {
+                        Some(serde_json::to_string(icon)?)
+                    };
+                    changed = true;
+                }
+                if let Some(favicon) = payload.get("faviconPath") {
+                    project.favicon_path = favicon.as_str().map(str::to_owned);
+                    changed = true;
+                }
+                if let Some(scripts) = payload.get("scripts") {
+                    project.scripts_json = serde_json::to_string(scripts)?;
+                    changed = true;
+                }
+                if let Some(folders) = payload.get("trackedFolders") {
+                    project.tracked_folders_json = serde_json::to_string(folders)?;
+                    changed = true;
+                }
+                if changed {
+                    project.updated_at = iso8601(Utc::now());
+                    services
+                        .storage
+                        .with_write_tx(|conn| projections::upsert_project(conn, &project))?;
+                }
+                return Ok(project_to_json(&project));
+            }
+            Err(ServerError::NotFound(format!(
+                "project `{project_id}` not found"
+            )))
         }
     }
 }
@@ -2807,7 +3628,7 @@ pub(crate) fn projects_list_entries(
     payload: &Value,
 ) -> ServerResult<Value> {
     let root = resolve_workspace_root(services, payload)?;
-    let rel = opt_str(payload, &["relativePath", "path"]).unwrap_or("");
+    let rel = opt_str(payload, &["directoryPath", "relativePath", "path"]).unwrap_or("");
     let dir = if rel.is_empty() {
         canonicalize(&root)
     } else {
@@ -2828,8 +3649,11 @@ pub(crate) async fn projects_list_ignored_files(
     let root = resolve_workspace_root(services, payload)?;
     let git = GitClient::new();
     if !git.is_repository(&root).await {
-        return Ok(json!({ "files": [] }));
+        return Ok(json!({ "files": [], "truncated": false }));
     }
+    let query = opt_str(payload, &["query"])
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
     let output = git
         .run(
             &root,
@@ -2844,14 +3668,23 @@ pub(crate) async fn projects_list_ignored_files(
         )
         .await
         .map_err(VcsError::from)?;
-    let files: Vec<String> = output
-        .stdout
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .take(MAX_SEARCH_RESULTS)
-        .map(str::to_owned)
-        .collect();
-    Ok(json!({ "files": files }))
+    let mut files = Vec::new();
+    let mut truncated = false;
+    for path in output.stdout.split('\0').filter(|path| !path.is_empty()) {
+        if !query.is_empty() && !path.to_ascii_lowercase().contains(&query) {
+            continue;
+        }
+        if files.len() >= MAX_SEARCH_RESULTS {
+            truncated = true;
+            break;
+        }
+        let byte_length = std::fs::metadata(root.join(path)).map_or(0, |meta| meta.len());
+        files.push(json!({
+            "path": path,
+            "byteLength": byte_length,
+        }));
+    }
+    Ok(json!({ "files": files, "truncated": truncated }))
 }
 
 pub(crate) fn projects_read_file(

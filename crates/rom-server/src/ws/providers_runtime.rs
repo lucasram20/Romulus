@@ -1023,6 +1023,18 @@ async fn build_server_providers(
         }
     }
 
+    // Refresh live quota windows for providers that expose usage limits locally
+    // (Antigravity, Codex, Claude Code). Providers without quota APIs are never probed.
+    crate::ws::usage_limits::hydrate_live_usage_limits(
+        services,
+        settings,
+        &home_roots,
+        &mut providers,
+        false,
+        None,
+    )
+    .await;
+
     providers
 }
 
@@ -1108,6 +1120,7 @@ pub(crate) async fn server_get_config(services: &ServerServices) -> ServerResult
         .to_string_lossy()
         .into_owned();
 
+    let available_editors = detect_available_editors(services.config.in_memory);
     Ok(json!({
         "environment": crate::http::endpoints::build_environment_descriptor(services),
         "auth": crate::http::auth::server_auth_descriptor_from_config(&services.config),
@@ -1116,7 +1129,7 @@ pub(crate) async fn server_get_config(services: &ServerServices) -> ServerResult
         "keybindings": keybindings,
         "issues": [],
         "providers": providers,
-        "availableEditors": [],
+        "availableEditors": available_editors,
         "observability": {
             "logsDirectoryPath": logs_dir,
             "localTracingEnabled": true,
@@ -1283,10 +1296,43 @@ pub(crate) fn server_probe(services: &ServerServices) -> Value {
     })
 }
 
-pub(crate) async fn server_refresh_providers(services: &ServerServices) -> ServerResult<Value> {
+pub(crate) async fn server_refresh_providers(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
     let checked_at = iso8601(Utc::now());
     let settings = read_settings(services)?;
-    let providers = get_or_probe_server_providers(services, &settings, &checked_at, true).await;
+    let limits_only = opt_bool(payload, &["limitsOnly"]).unwrap_or(false);
+    let target_instance_id = opt_str(payload, &["instanceId"]).map(str::to_owned);
+
+    if let Some(ref target) = target_instance_id {
+        services.usage_limits_cache.remove(target);
+    } else {
+        services.usage_limits_cache.clear();
+    }
+
+    let providers = if limits_only {
+        let mut providers =
+            get_or_probe_server_providers(services, &settings, &checked_at, false).await;
+        let home_roots = home_roots_for_services(services);
+        crate::ws::usage_limits::hydrate_live_usage_limits(
+            services,
+            &settings,
+            &home_roots,
+            &mut providers,
+            true,
+            target_instance_id.as_deref(),
+        )
+        .await;
+        let mut cache = services.provider_probe_cache.lock().await;
+        if let Some(entry) = cache.as_mut() {
+            entry.providers = providers.clone();
+        }
+        providers
+    } else {
+        get_or_probe_server_providers(services, &settings, &checked_at, true).await
+    };
+
     let _ = services.config_events.send(json!({
         "version": 1,
         "type": "providerStatuses",
@@ -1949,7 +1995,7 @@ pub(crate) fn server_check_otlp_endpoint() -> Value {
 
 pub(crate) fn server_reclaim_database_space(services: &ServerServices) -> ServerResult<Value> {
     services.storage.reclaim_space()?;
-    Ok(json!({ "ok": true, "reclaimed": true }))
+    Ok(Value::Null)
 }
 
 pub(crate) fn server_run_storage_cleanup(services: &ServerServices) -> ServerResult<Value> {
@@ -2483,13 +2529,13 @@ pub(crate) fn workflows_cancel(
     let run_id = req_str(payload, &["runId", "id"], "runId")?;
     let reason = opt_str(payload, &["reason"]).map(str::to_owned);
     let caller_full_access = session.holds(AuthEnvironmentScope::OrchestrationOperate);
-    let updated = services.workflows.transition_run_status(
+    let _ = services.workflows.transition_run_status(
         run_id,
         WorkflowRunStatus::Cancelled,
         reason,
         caller_full_access,
     )?;
-    Ok(serde_json::to_value(updated)?)
+    Ok(Value::Null)
 }
 
 pub(crate) fn workflows_resume(
@@ -2499,13 +2545,13 @@ pub(crate) fn workflows_resume(
 ) -> ServerResult<Value> {
     let run_id = req_str(payload, &["runId", "id"], "runId")?;
     let caller_full_access = session.holds(AuthEnvironmentScope::OrchestrationOperate);
-    let updated = services.workflows.transition_run_status(
+    let _ = services.workflows.transition_run_status(
         run_id,
         WorkflowRunStatus::Running,
         None,
         caller_full_access,
     )?;
-    Ok(serde_json::to_value(updated)?)
+    Ok(Value::Null)
 }
 
 pub(crate) fn workflows_answer(
@@ -2517,7 +2563,7 @@ pub(crate) fn workflows_answer(
     let step_id = opt_str(payload, &["stepId"]);
     let caller_full_access = session.holds(AuthEnvironmentScope::OrchestrationOperate);
     if let Some(step) = step_id {
-        let updated = services.workflows.transition_step(
+        let _ = services.workflows.transition_step(
             run_id,
             step,
             rom_runtime::workflows::WorkflowStepStatus::Completed,
@@ -2525,9 +2571,8 @@ pub(crate) fn workflows_answer(
             None,
             caller_full_access,
         )?;
-        return Ok(serde_json::to_value(updated)?);
     }
-    Ok(json!({ "runId": run_id, "answered": true }))
+    Ok(Value::Null)
 }
 
 // ---------------------------------------------------------------- Device
@@ -2805,7 +2850,7 @@ pub(crate) fn attachments_delete(
 ) -> ServerResult<Value> {
     let file_name = req_str(payload, &["fileName", "attachmentId", "id"], "fileName")?;
     services.attachments.delete(file_name)?;
-    Ok(json!({ "fileName": file_name, "deleted": true }))
+    Ok(Value::Null)
 }
 
 // ---------------------------------------------------------------- Guest Shares & Peer Links
@@ -3253,16 +3298,147 @@ pub(crate) fn secrets_answer_request(
     services: &ServerServices,
     payload: &Value,
 ) -> ServerResult<Value> {
-    let request_id = opt_str(payload, &["requestId"]).unwrap_or("default");
     if let Some(name) = opt_str(payload, &["secretName", "name"])
         && let Some(value) = opt_str(payload, &["value", "secret"])
     {
         services.secrets.set_str(name, value)?;
     }
-    Ok(json!({
-        "requestId": request_id,
-        "answered": true,
-    }))
+    Ok(Value::Null)
+}
+
+// ---------------------------------------------------------------- Local Editors & File Manager
+
+const KNOWN_EDITORS: &[(&str, &[&str], &[&str])] = &[
+    ("cursor", &["cursor"], &["--classic"]),
+    ("vscode", &["code"], &[]),
+    ("vscode-insiders", &["code-insiders"], &[]),
+    ("vscodium", &["codium"], &[]),
+    ("zed", &["zed", "zeditor"], &[]),
+    ("antigravity", &["antigravity-ide", "agy-ide"], &[]),
+    ("kiro", &["kiro"], &["ide"]),
+    ("trae", &["trae"], &[]),
+    ("idea", &["idea"], &[]),
+    ("webstorm", &["webstorm"], &[]),
+    ("pycharm", &["pycharm"], &[]),
+    ("rustrover", &["rustrover"], &[]),
+    ("goland", &["goland"], &[]),
+    ("clion", &["clion"], &[]),
+    ("rider", &["rider"], &[]),
+    ("devin", &["devin-desktop"], &[]),
+];
+
+fn detect_available_editors(in_memory: bool) -> Vec<&'static str> {
+    if in_memory {
+        return Vec::new();
+    }
+    let mut available = Vec::new();
+    for (id, commands, _) in KNOWN_EDITORS {
+        if commands.iter().any(|cmd| which::which(cmd).is_ok()) {
+            available.push(*id);
+        }
+    }
+    available.push("file-manager");
+    available
+}
+
+pub(crate) fn shell_open_in_editor(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let cwd = req_str(payload, &["cwd", "path"], "cwd")?;
+    let editor = opt_str(payload, &["editor"]).unwrap_or("file-manager");
+    let reveal = opt_bool(payload, &["reveal"]).unwrap_or(false);
+    if services.config.in_memory {
+        return Ok(Value::Null);
+    }
+
+    let target_path = Path::new(cwd);
+    if editor == "file-manager" {
+        #[cfg(target_os = "windows")]
+        {
+            let mut cmd = std::process::Command::new("explorer.exe");
+            if reveal && target_path.is_file() {
+                cmd.arg(format!("/select,{}", target_path.display()));
+            } else {
+                cmd.arg(target_path);
+            }
+            let _ = cmd.spawn();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut cmd = std::process::Command::new("open");
+            if reveal {
+                cmd.arg("-R");
+            }
+            cmd.arg(target_path);
+            let _ = cmd.spawn();
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let open_dir = if reveal && target_path.is_file() {
+                target_path.parent().unwrap_or(target_path)
+            } else {
+                target_path
+            };
+            let _ = std::process::Command::new("xdg-open").arg(open_dir).spawn();
+        }
+        return Ok(Value::Null);
+    }
+
+    let Some((_, commands, base_args)) = KNOWN_EDITORS.iter().find(|(id, _, _)| *id == editor)
+    else {
+        return Err(ServerError::InvalidRequest(format!(
+            "unsupported editor `{editor}`"
+        )));
+    };
+    let Some(binary) = commands.iter().find_map(|cmd| which::which(cmd).ok()) else {
+        return Err(ServerError::NotFound(format!(
+            "editor `{editor}` was not found on PATH"
+        )));
+    };
+
+    let mut cmd = std::process::Command::new(binary);
+    for arg in *base_args {
+        cmd.arg(arg);
+    }
+    let line = payload
+        .get("position")
+        .and_then(|p| p.get("line"))
+        .and_then(Value::as_u64);
+    let column = payload
+        .get("position")
+        .and_then(|p| p.get("column"))
+        .and_then(Value::as_u64);
+    if let Some(line_num) = line {
+        let goto_target = match column {
+            Some(col) => format!("{cwd}:{line_num}:{col}"),
+            None => format!("{cwd}:{line_num}"),
+        };
+        if matches!(
+            editor,
+            "cursor"
+                | "vscode"
+                | "vscode-insiders"
+                | "vscodium"
+                | "antigravity"
+                | "kiro"
+                | "trae"
+                | "devin"
+        ) {
+            cmd.arg("--goto").arg(goto_target);
+        } else {
+            cmd.arg(goto_target);
+        }
+    } else {
+        cmd.arg(target_path);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.spawn()?;
+    Ok(Value::Null)
 }
 
 // ---------------------------------------------------------------- Minimal Base64 decoder (zero extra dep)

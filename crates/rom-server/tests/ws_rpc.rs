@@ -499,6 +499,10 @@ async fn ws_terminal_open_write_close_roundtrip_matches_contract() {
     assert_eq!(snapshot["terminalId"], "term-main");
     assert_eq!(snapshot["cols"], 100);
     assert_eq!(snapshot["rows"], 32);
+    assert!(
+        snapshot["label"].is_string(),
+        "TerminalSessionSnapshot.label must be a non-null string"
+    );
     assert!(snapshot["updatedAt"].is_string());
     assert!(matches!(
         snapshot["status"].as_str(),
@@ -516,9 +520,10 @@ async fn ws_terminal_open_write_close_roundtrip_matches_contract() {
         }),
     )
     .await;
-    assert!(
-        write_exit.is_success(),
-        "terminal.write failed: {write_exit:?}"
+    assert_eq!(
+        write_exit.value(),
+        Some(&Value::Null),
+        "terminal.write must return Schema.Void (null): {write_exit:?}"
     );
 
     let resize_exit = rpc_unary(
@@ -533,9 +538,10 @@ async fn ws_terminal_open_write_close_roundtrip_matches_contract() {
         }),
     )
     .await;
-    assert!(
-        resize_exit.is_success(),
-        "terminal.resize failed: {resize_exit:?}"
+    assert_eq!(
+        resize_exit.value(),
+        Some(&Value::Null),
+        "terminal.resize must return Schema.Void (null): {resize_exit:?}"
     );
 
     let close_exit = rpc_unary(
@@ -548,9 +554,10 @@ async fn ws_terminal_open_write_close_roundtrip_matches_contract() {
         }),
     )
     .await;
-    assert!(
-        close_exit.is_success(),
-        "terminal.close failed: {close_exit:?}"
+    assert_eq!(
+        close_exit.value(),
+        Some(&Value::Null),
+        "terminal.close must return Schema.Void (null): {close_exit:?}"
     );
 
     let _ = ws.close(None).await;

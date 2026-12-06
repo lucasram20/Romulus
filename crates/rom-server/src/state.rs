@@ -42,6 +42,14 @@ pub struct CachedProviderSnapshot {
     pub providers: Vec<serde_json::Value>,
 }
 
+/// Cached live usage-limit probe snapshot for a single provider instance.
+pub struct CachedUsageLimits {
+    /// Monotonic timestamp when the CLI usage probe completed.
+    pub fetched_at: std::time::Instant,
+    /// Wire-ready `ServerProviderUsageLimits` JSON object.
+    pub usage_limits: serde_json::Value,
+}
+
 /// Core backend services shared by HTTP routes, WebSocket RPC handlers, and the MCP backend.
 pub struct ServerServices {
     /// Active server configuration.
@@ -96,6 +104,8 @@ pub struct ServerServices {
     pub config_events: tokio::sync::broadcast::Sender<serde_json::Value>,
     /// Single-flight probe cache preventing duplicate concurrent provider CLI subprocess waves.
     pub provider_probe_cache: tokio::sync::Mutex<Option<CachedProviderSnapshot>>,
+    /// Short-lived cache of live provider usage-limit snapshots keyed by canonical `instance_id`.
+    pub usage_limits_cache: DashMap<String, CachedUsageLimits>,
     /// Server startup timestamp.
     pub started_at: DateTime<Utc>,
 }
@@ -218,6 +228,7 @@ impl ServerState {
             runtime_prefs: Mutex::new(HashMap::new()),
             config_events,
             provider_probe_cache: tokio::sync::Mutex::new(None),
+            usage_limits_cache: DashMap::new(),
             started_at: Utc::now(),
         });
 

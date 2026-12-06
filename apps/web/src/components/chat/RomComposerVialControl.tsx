@@ -6,7 +6,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import type { SessionPhase } from "../../types";
 import { useEnvironmentThread } from "../../state/threads";
@@ -19,6 +19,7 @@ import {
   describeProviderQuotaTabs,
   quotaWindowFor,
   resolveContextWindow,
+  selectQuotaWindowsForModel,
   type RomContextWindowOption,
   type RomProviderHealth,
   type RomQuotaWindowInput,
@@ -32,6 +33,7 @@ function mapUsageWindows(
     id: window.id,
     kind: window.kind,
     label: window.label,
+    ...(window.modelIds ? { modelIds: window.modelIds } : {}),
     usedPercent: window.usedPercent,
     resetsAt: window.resetsAt ?? null,
   }));
@@ -148,6 +150,8 @@ export function RomComposerVialControl({
   resolvedTheme,
 }: RomComposerVialControlProps) {
   const [open, setOpen] = useState(false);
+  const [openedAtIso, setOpenedAtIso] = useState<string | null>(null);
+  const anchorRef = useRef<HTMLDivElement | null>(null);
   const settings = useRomLocalSettings(romLocalSettingsStore());
   const threadState = useEnvironmentThread(environmentId, activeThreadId);
   const projection = Option.getOrNull(threadState.data);
@@ -205,8 +209,22 @@ export function RomComposerVialControl({
   });
 
   const activeWindows = mapUsageWindows(selectedProviderStatus?.usageLimits?.windows);
-  const sessionQuota = quotaWindowFor(activeWindows, "session");
-  const nowIso = open ? new Date().toISOString() : null;
+  const activeModelWindows = selectQuotaWindowsForModel(activeWindows, selectedModel);
+  const sessionQuota = quotaWindowFor(activeModelWindows, "session");
+  const nowIso = open ? openedAtIso : null;
+
+  const handleToggle = () => {
+    setOpen((previous) => {
+      const next = !previous;
+      setOpenedAtIso(next ? new Date().toISOString() : null);
+      return next;
+    });
+  };
+
+  const handleClose = () => {
+    setOpen(false);
+    setOpenedAtIso(null);
+  };
 
   const providerTabs = open
     ? describeProviderQuotaTabs(
@@ -228,18 +246,20 @@ export function RomComposerVialControl({
     : [];
 
   return (
-    <div className="relative flex shrink-0 items-center">
+    <div ref={anchorRef} className="relative flex shrink-0 items-center">
       <ContextVialPill
         windowTokens={context.windowTokens}
         usedTokens={context.usedTokens}
         quotaWindow={sessionQuota}
         cacheHitShare={cacheHitShare}
         expanded={open}
-        onToggle={() => setOpen((previous) => !previous)}
+        onToggle={handleToggle}
       />
       <ContextVialPopover
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={handleClose}
+        anchorRef={anchorRef}
+        activeProviderInstanceId={String(selectedInstanceId)}
         scheme={resolvedTheme}
         providerTabs={providerTabs}
         input={{

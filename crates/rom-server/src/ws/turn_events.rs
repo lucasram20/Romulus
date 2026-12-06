@@ -210,6 +210,11 @@ impl TurnRecorder {
         self.fail("the provider stream ended before the turn finished".to_owned());
     }
 
+    /// Fails the turn with an explicit provider or session-startup error.
+    pub(crate) fn fail_with(&mut self, message: String) {
+        self.fail(message);
+    }
+
     fn dispatch(&self, command: OrchestrationCommand) -> bool {
         let envelope =
             CommandEnvelope::from_server(format!("srv-{}", Uuid::new_v4()), Utc::now(), command);

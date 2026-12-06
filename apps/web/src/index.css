@@ -1882,6 +1882,18 @@ code {
   -webkit-app-region: drag;
 }
 
+/* Tauri v2 drives native OS window dragging via JS (`startDragging()`), not Chromium's
+   Electron-only `-webkit-app-region: drag`. Leaving `-webkit-app-region: drag` enabled on
+   Windows WebView2 makes Chromium swallow DOM mouse events before Tauri can initiate a drag.
+   Descendants that explicitly opt into `[-webkit-app-region:no-drag]` keep their own rule so
+   the JS drag handler still treats them as non-draggable controls. */
+.tauri-runtime .drag-region,
+.tauri-wco .drag-region {
+  -webkit-app-region: none !important;
+  app-region: none !important;
+  user-select: none;
+}
+
 /* Electron 44 inherits app-region. Reset children to the initial value so they
    do not add drag rectangles over fixed controls. Explicit `none` is treated
    as `no-drag` and breaks titlebar dragging; `initial` emits no rectangle.

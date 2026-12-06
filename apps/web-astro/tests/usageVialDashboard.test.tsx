@@ -4,11 +4,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { UsageDashboardView } from "~/components/UsageDashboardView";
 import { ContextVialGlass } from "~/components/vial/ContextVialGlass";
 import { ContextVialPill, contextVialRingDash } from "~/components/vial/ContextVialPill";
+import { ContextVialPopover, isVialPopoverDismissKey } from "~/components/vial/ContextVialPopover";
 import {
-  ContextVialPopover,
-  isVialPopoverDismissKey,
-} from "~/components/vial/ContextVialPopover";
-import { RomProviderQuotaTabs, resolveActiveQuotaTab } from "~/components/vial/RomProviderQuotaTabs";
+  RomProviderQuotaTabs,
+  resolveActiveQuotaTab,
+} from "~/components/vial/RomProviderQuotaTabs";
 import { RomUsageBar, romUsageBarShare } from "~/components/vial/RomUsageBar";
 import {
   ROM_CONTEXT_WINDOW_CATALOG,
@@ -36,6 +36,7 @@ import {
   replyReserveShare,
   resolveContextWindow,
   resolveProviderUsageCard,
+  selectQuotaWindowsForModel,
   tokenSegments,
   vialTicks,
   type RomContextWindowResolution,
@@ -56,11 +57,7 @@ class MemoryStorage {
   }
 }
 
-function expectClose(
-  actual: number | null | undefined,
-  expected: number,
-  precision = 6,
-): void {
+function expectClose(actual: number | null | undefined, expected: number, precision = 6): void {
   const value = typeof actual === "number" ? actual : Number.NaN;
   expect(Math.abs(value - expected)).toBeLessThan(1 / 10 ** precision);
 }
@@ -165,9 +162,9 @@ describe("context window catalog", () => {
   });
 
   test("resolves Cursor and Grok Build models without inventing a default", () => {
-    expect(
-      resolveContextWindow({ provider: "cursor", model: "composer-2.5" }).windowTokens,
-    ).toBe(200_000);
+    expect(resolveContextWindow({ provider: "cursor", model: "composer-2.5" }).windowTokens).toBe(
+      200_000,
+    );
     expect(resolveContextWindow({ provider: "cursor", model: "grok-4.7" }).windowTokens).toBe(
       256_000,
     );
@@ -179,9 +176,7 @@ describe("context window catalog", () => {
 
   test("normalizes vendor prefixes and dotted model ids", () => {
     expect(normalizeRomModelKey("gpt-6.1-sol")).toBe("gpt-6-1-sol");
-    expect(
-      lookupContextCatalog("codex", "openai/gpt-6.1-sol")?.entry.windowTokens,
-    ).toBe(500_000);
+    expect(lookupContextCatalog("codex", "openai/gpt-6.1-sol")?.entry.windowTokens).toBe(500_000);
     expect(lookupContextCatalog("nobody", "anything")).toBeNull();
   });
 });
@@ -506,19 +501,23 @@ describe("ContextVialGlass", () => {
     expect(markup).toContain('viewBox="0 0 64 240"');
     expect(markup).toContain('role="img"');
     expect(markup).toContain('aria-label="Context vial"');
-    expect(markup).toContain("transition-transform duration-[360ms] ease-out motion-reduce:transition-none");
+    expect(markup).toContain(
+      "transition-transform duration-[360ms] ease-out motion-reduce:transition-none",
+    );
     expect(markup).toContain("translateY(");
     expect(markup).toContain('data-rom-vial-tick="250000"');
     expect(markup).toContain('data-rom-vial-tick="500000"');
     expect(markup).toContain('data-rom-vial-tick="750000"');
     expect(markup).toContain(">250K</text>");
-    expect(markup).not.toContain("stroke-dasharray=\"4 5\"");
+    expect(markup).not.toContain('stroke-dasharray="4 5"');
     expect(markup).not.toContain("data-rom-vial-empty");
     expect(markup).toContain('data-rom-vial-tone="context"');
   });
 
   test("shows a dashed empty glass that admits the limit is not reported", () => {
-    const markup = renderToStaticMarkup(<ContextVialGlass windowTokens={null} usedTokens={9_000} />);
+    const markup = renderToStaticMarkup(
+      <ContextVialGlass windowTokens={null} usedTokens={9_000} />,
+    );
     expect(markup).toContain('stroke-dasharray="4 5"');
     expect(markup).toContain("data-rom-vial-empty");
     expect(markup).toContain(">Limit</text>");
@@ -575,7 +574,7 @@ describe("ContextVialPill", () => {
     expect(markup).toContain("12,345 tok");
     expect(markup).toContain('aria-expanded="true"');
     expect(markup).toContain("Limit not reported");
-    expect(markup).not.toContain("data-rom-vial-pill-segment=\"cache\"");
+    expect(markup).not.toContain('data-rom-vial-pill-segment="cache"');
   });
 });
 
@@ -757,16 +756,8 @@ describe("resolveProviderUsageCard", () => {
       subagentCount: 3,
       now: NOW,
     });
-    expect(card.monitoringVials.map((vial) => vial.key)).toEqual([
-      "session",
-      "weekly",
-      "monthly",
-    ]);
-    expect(card.monitoringVials.map((vial) => vial.label)).toEqual([
-      "5-Hour",
-      "Weekly",
-      "Monthly",
-    ]);
+    expect(card.monitoringVials.map((vial) => vial.key)).toEqual(["session", "weekly", "monthly"]);
+    expect(card.monitoringVials.map((vial) => vial.label)).toEqual(["5-Hour", "Weekly", "Monthly"]);
     expect(card.monitoringVials[2]?.warning).toBe(true);
     expect(card.monitoringVials[0]?.resetText).toBe("resets 2h 15m");
     expect(card.swarmChip).toBe("Swarm/Sub · 3");
@@ -855,8 +846,48 @@ describe("UsageDashboardView", () => {
 
   test("says so when no provider is configured", () => {
     const store = createRomLocalSettingsStore(new MemoryStorage());
-    const markup = renderToStaticMarkup(<UsageDashboardView overridesStore={store} providers={[]} />);
+    const markup = renderToStaticMarkup(
+      <UsageDashboardView overridesStore={store} providers={[]} />,
+    );
     expect(markup).toContain("data-rom-usage-empty");
     expect(markup).toContain("No providers configured.");
+  });
+
+  test("selects the active model's quota pool and displays all multi-pool bars", () => {
+    const antigravityPools: ReadonlyArray<RomQuotaWindowInput> = [
+      { id: "3p-5h", kind: "session", label: "Claude and GPT models · 5-hour", usedPercent: 0 },
+      { id: "gemini-5h", kind: "session", label: "Gemini Models · 5-hour", usedPercent: 11 },
+      { id: "3p-weekly", kind: "weekly", label: "Claude and GPT models · Weekly", usedPercent: 50 },
+      { id: "gemini-weekly", kind: "weekly", label: "Gemini Models · Weekly", usedPercent: 13 },
+    ];
+    const geminiWindows = selectQuotaWindowsForModel(antigravityPools, "gemini-4-neon");
+    expect(quotaWindowFor(geminiWindows, "session")?.id).toBe("gemini-5h");
+    expect(quotaWindowFor(geminiWindows, "weekly")?.id).toBe("gemini-weekly");
+
+    const claudeWindows = selectQuotaWindowsForModel(antigravityPools, "claude-opus-5-5");
+    expect(quotaWindowFor(claudeWindows, "session")?.id).toBe("3p-5h");
+    expect(quotaWindowFor(claudeWindows, "weekly")?.id).toBe("3p-weekly");
+
+    const tab = describeProviderQuotaTab({
+      instanceId: "antigravity",
+      provider: "antigravity",
+      displayName: "Antigravity",
+      activeModel: "gemini-4-neon",
+      health: "ok",
+      windows: antigravityPools,
+      now: NOW,
+    });
+    expect(tab.bars.map((bar) => bar.key)).toEqual([
+      "gemini-5h",
+      "3p-5h",
+      "gemini-weekly",
+      "3p-weekly",
+    ]);
+    expect(tab.bars.map((bar) => bar.label)).toEqual([
+      "Gemini · 5h",
+      "Claude/GPT · 5h",
+      "Gemini · Weekly",
+      "Claude/GPT · Weekly",
+    ]);
   });
 });

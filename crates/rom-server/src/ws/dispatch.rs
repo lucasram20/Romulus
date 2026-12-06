@@ -906,9 +906,9 @@ fn dispatch_unary_boxed<'a>(
             providers_runtime::server_remove_keybinding(services, &payload),
         ),
         WsRpcMethod::ServerProbe => ready_rpc(Ok(providers_runtime::server_probe(services))),
-        WsRpcMethod::ServerRefreshProviders => {
-            Box::pin(async move { providers_runtime::server_refresh_providers(services).await })
-        }
+        WsRpcMethod::ServerRefreshProviders => Box::pin(async move {
+            providers_runtime::server_refresh_providers(services, &payload).await
+        }),
         WsRpcMethod::ServerUpdateProvider => {
             Box::pin(
                 async move { providers_runtime::server_update_provider(services, &payload).await },
@@ -1080,12 +1080,11 @@ fn dispatch_unary_boxed<'a>(
         WsRpcMethod::DeviceDetail => {
             Box::pin(async move { providers_runtime::device_detail(services, &payload).await })
         }
+        WsRpcMethod::DeviceClose | WsRpcMethod::DeviceShutdown => ready_rpc(Ok(Value::Null)),
         WsRpcMethod::DeviceAction
-        | WsRpcMethod::DeviceClose
         | WsRpcMethod::DeviceConfigure
         | WsRpcMethod::DeviceEasAccount
         | WsRpcMethod::DeviceOpen
-        | WsRpcMethod::DeviceShutdown
         | WsRpcMethod::DeviceSimlockIdentity
         | WsRpcMethod::DeviceTestHost => ready_rpc(Ok(json!({
             "ok": true,
@@ -1125,9 +1124,7 @@ fn dispatch_unary_boxed<'a>(
         WsRpcMethod::PeerLinksPairClient => ready_rpc(providers_runtime::peer_links_pair_client(
             services, &payload,
         )),
-        WsRpcMethod::PeerLinksAnswerRequest => {
-            ready_rpc(Ok(json!({ "ok": true, "answered": true })))
-        }
+        WsRpcMethod::PeerLinksAnswerRequest => ready_rpc(Ok(Value::Null)),
         WsRpcMethod::PeerLinksThreadHistoryPage => ready_rpc(Ok(json!({
             "items": [],
             "nextCursor": Value::Null,
@@ -1145,31 +1142,29 @@ fn dispatch_unary_boxed<'a>(
         WsRpcMethod::McpAppsToolInfo => {
             ready_rpc(providers_runtime::mcp_apps_tool_info(state, &payload))
         }
-        WsRpcMethod::McpAppsUpdateModelContext => ready_rpc(Ok(json!({ "ok": true }))),
+        WsRpcMethod::McpAppsUpdateModelContext => ready_rpc(Ok(Value::Null)),
         WsRpcMethod::SecretsAnswerRequest => ready_rpc(providers_runtime::secrets_answer_request(
             services, &payload,
         )),
         WsRpcMethod::PreviewList => ready_rpc(Ok(json!({ "previews": [] }))),
-        WsRpcMethod::PreviewOpen
-        | WsRpcMethod::PreviewAdjust
-        | WsRpcMethod::PreviewClearProfile
+        WsRpcMethod::PreviewClearProfile
         | WsRpcMethod::PreviewClose
         | WsRpcMethod::PreviewReportProfiles
         | WsRpcMethod::PreviewReportStatus
-        | WsRpcMethod::PreviewResize
-        | WsRpcMethod::PreviewStopLocalServer => ready_rpc(Ok(json!({
-            "ok": true,
-            "method": method.as_tag(),
-        }))),
+        | WsRpcMethod::PreviewStopLocalServer => ready_rpc(Ok(Value::Null)),
+        WsRpcMethod::PreviewOpen | WsRpcMethod::PreviewAdjust | WsRpcMethod::PreviewResize => {
+            ready_rpc(Ok(json!({
+                "ok": true,
+                "method": method.as_tag(),
+            })))
+        }
         WsRpcMethod::AgentSessionsImport => ready_rpc(Ok(json!({
             "ok": true,
             "imported": false,
         }))),
-        WsRpcMethod::ShellOpenInEditor => ready_rpc(Ok(json!({
-            "ok": true,
-            "opened": false,
-            "reason": "desktop host handles native editor launches via Tauri bridge",
-        }))),
+        WsRpcMethod::ShellOpenInEditor => {
+            ready_rpc(providers_runtime::shell_open_in_editor(services, &payload))
+        }
         WsRpcMethod::CloudGetRelayClientStatus => ready_rpc(Ok(json!({
             "installed": false,
             "connected": false,

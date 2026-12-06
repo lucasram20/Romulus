@@ -8,6 +8,7 @@ import { isTauriRuntime } from "./environment";
 const TAURI_WINDOWS_TITLEBAR_HEIGHT = 40;
 const TAURI_WINDOWS_CONTROLS_WIDTH = 138;
 const TAURI_WCO_CLASS_NAME = "tauri-wco";
+const TAURI_RUNTIME_CLASS_NAME = "tauri-runtime";
 
 const NO_DRAG_SELECTOR = [
   "button",
@@ -39,19 +40,30 @@ interface WindowControlsOverlayPolyfill {
 
 let chromeRuntimeInstalled = false;
 
+function resolveEventElement(target: EventTarget | null): Element | null {
+  if (target instanceof Element) return target;
+  if (target instanceof Node) return target.parentElement;
+  return null;
+}
+
 function isNoDragTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return true;
-  if (target.closest(NO_DRAG_SELECTOR) !== null) return true;
+  const element = resolveEventElement(target);
+  if (element === null) return true;
+  if (element.closest(NO_DRAG_SELECTOR) !== null) return true;
   if (typeof window !== "undefined") {
-    const appRegion = window.getComputedStyle(target).getPropertyValue("-webkit-app-region").trim();
+    const appRegion = window
+      .getComputedStyle(element)
+      .getPropertyValue("-webkit-app-region")
+      .trim();
     if (appRegion === "no-drag") return true;
   }
   return false;
 }
 
 function isInsideDragRegion(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
-  return target.closest(".drag-region") !== null;
+  const element = resolveEventElement(target);
+  if (element === null) return false;
+  return element.closest(".drag-region, [data-tauri-drag-region]") !== null;
 }
 
 function installWindowsControlsOverlayPolyfill(): void {
@@ -104,21 +116,29 @@ function installWindowsControlsOverlayPolyfill(): void {
 function installTauriWindowDragHandler(): void {
   if (typeof document === "undefined") return;
 
-  document.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || event.buttons !== 1 || event.detail > 1) return;
-    if (!isInsideDragRegion(event.target) || isNoDragTarget(event.target)) return;
-    void getCurrentWindow()
-      .startDragging()
-      .catch(() => undefined);
-  });
+  document.documentElement.classList.add(TAURI_RUNTIME_CLASS_NAME);
 
-  document.addEventListener("dblclick", (event) => {
-    if (event.button !== 0) return;
-    if (!isInsideDragRegion(event.target) || isNoDragTarget(event.target)) return;
-    void getCurrentWindow()
-      .toggleMaximize()
-      .catch(() => undefined);
-  });
+  // Use capture-phase `mousedown` (matching Tauri v2's built-in `data-tauri-drag-region`
+  // mechanism) so native Win32/macOS/Linux dragging starts cleanly across multi-monitor
+  // setups without interfering with background canvas or interactive titlebar controls.
+  document.addEventListener(
+    "mousedown",
+    (event) => {
+      if (event.button !== 0 || event.buttons !== 1) return;
+      if (!isInsideDragRegion(event.target) || isNoDragTarget(event.target)) return;
+      event.preventDefault();
+      if (event.detail === 2) {
+        void getCurrentWindow()
+          .toggleMaximize()
+          .catch(() => undefined);
+      } else {
+        void getCurrentWindow()
+          .startDragging()
+          .catch(() => undefined);
+      }
+    },
+    true,
+  );
 }
 
 /**
@@ -143,6 +163,7 @@ export function TauriWindowControlsOverlay() {
     typeof navigator !== "undefined" && isTauriRuntime() && isWindowsPlatform(navigator.platform);
   const [maximized, setMaximized] = useState(false);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to native Tauri window resize events to sync maximized state
   useEffect(() => {
     if (!isWindowsTauri) return;
     const win = getCurrentWindow();
@@ -206,8 +227,8 @@ export function TauriWindowControlsOverlay() {
     >
       <button
         type="button"
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- native Windows caption control aria-label
         aria-label="Minimize window"
-        title="Minimize"
         onClick={handleMinimize}
         className="flex h-full w-[46px] items-center justify-center text-foreground/80 transition-colors hover:bg-foreground/10 hover:text-foreground active:bg-foreground/15"
       >
@@ -217,8 +238,8 @@ export function TauriWindowControlsOverlay() {
       </button>
       <button
         type="button"
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- native Windows caption control aria-label
         aria-label={maximized ? "Restore window" : "Maximize window"}
-        title={maximized ? "Restore" : "Maximize"}
         onClick={handleToggleMaximize}
         className="flex h-full w-[46px] items-center justify-center text-foreground/80 transition-colors hover:bg-foreground/10 hover:text-foreground active:bg-foreground/15"
       >
@@ -235,10 +256,10 @@ export function TauriWindowControlsOverlay() {
       </button>
       <button
         type="button"
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- native Windows caption control aria-label
         aria-label="Close window"
-        title="Close"
         onClick={handleClose}
-        className="flex h-full w-[46px] items-center justify-center text-foreground/80 transition-colors hover:bg-[#e81123] hover:text-white active:bg-[#f1707a] active:text-white"
+        className="flex h-full w-[46px] items-center justify-center text-foreground/80 transition-colors hover:bg-destructive hover:text-white active:bg-destructive/80 active:text-white"
       >
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M0.5 0.5l9 9M9.5 0.5l-9 9" stroke="currentColor" strokeWidth="1" />

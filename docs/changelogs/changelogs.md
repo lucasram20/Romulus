@@ -2,6 +2,27 @@
 
 All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/t3code`) are documented in this file.
 
+## Romulus `v0.2.6` — Live Provider Usage Limits, Viewport-Safe Chatbox Context Vial, Multi-Monitor Window Dragging, Working Terminal & Full Wire-Contract Parity
+
+- **Live Local Provider Usage Limits Sync (`crates/rom-server`):**
+  - Added `ws/usage_limits.rs` with bounded, hidden-console (`CREATE_NO_WINDOW`) parallel CLI quota probes for providers that expose real usage limits locally: Antigravity (`agy usage --json` via isolated `<state_dir>/providers/antigravity/<sha256>/usage-home`), Codex (`codex app-server` `account/rateLimits/read`), and Claude Code subscription accounts (`get_usage`, immediately skipping custom endpoints / API keys).
+  - Left providers without usage-limit APIs (`kiro`, `opencode`, `pi`, `acpRegistry` / Mistral Vibe, `replay`, `muse`, `fx`) cleanly unprobed and honest about unavailable limits.
+  - Wired a 60-second `usage_limits_cache` on `ServerServices` bypassed on `server.refreshProviders` (including `{ limitsOnly: true }`), retaining last known good windows on transient probe failures and broadcasting refreshed `providerStatuses` over `subscribeServerConfig`.
+- **Chatbox Context Vial Popover & Per-Model Quota Pool Selection (`apps/web`, `apps/web-astro`):**
+  - Added `selectQuotaWindowsForModel` so multi-pool providers like Antigravity display the quota pool governing the active model (Gemini models show Gemini 5h/weekly limits; Claude and GPT models show Claude/GPT 5h/weekly limits) across both the composer pill and popover summary rows.
+  - Updated `describeProviderQuotaTab` to show all distinct quota pools (`Gemini · 5h`, `Gemini · Weekly`, `Claude/GPT · 5h`, `Claude/GPT · Weekly`) prioritized for the active model, defaulting the footer tab to the selected provider.
+  - Portaled `ContextVialPopover` to `document.body` with viewport-clamped `position: fixed` placement and compact glass height so it never clips off the top edge on centered New Thread screens.
+- **Borderless Multi-Monitor Window Dragging Preserving Obsidian-Prism (`apps/web`):**
+  - Neutralized Chromium's Electron-only `-webkit-app-region: drag` on `.drag-region` under `.tauri-runtime` / `.tauri-wco` so Windows WebView2 delivers titlebar mouse events to JS without affecting the `RomulusBackdropLayer` Prism wavefield.
+  - Upgraded `installTauriWindowDragHandler()` to capture-phase `mousedown` calling `getCurrentWindow().startDragging()` (single click) and `toggleMaximize()` (double click) while preserving `no-drag` interactive controls.
+- **Built-In Terminal, Chat Execution, VCS/Review/Projects & Void RPC Wire-Contract Fixes (`crates/rom-server`):**
+  - Fixed terminal blank-screen decoding failures: emitted non-null `label: ""` on `TerminalSessionSnapshot` and `TerminalActivityEvent`, emitted `TerminalSummary` (with `hasRunningSubprocess`) on `subscribeTerminalMetadata`, honored `restartIfNotRunning`, and returned `null` (`Schema.Void`) for `terminal.{write,resize,clear,close}`.
+  - Fixed all other `Schema.Void` RPC handlers (`vcs.{init,removeWorktree}`, `server.reclaimDatabaseSpace`, `peerLinks.answerRequest`, `mcpApps.updateModelContext`, `attachments.delete`, `workflows.{cancel,resume,answer}`, `secrets.answerRequest`, `preview.*`, `device.{close,shutdown}`, `pullRequests.*`, `issues.*`, `sourceControl.signInCancel`) to return JSON `null`.
+  - Fixed `orchestration.launchThread`, `orchestration.dispatchCommand`, `orchestration.subscribeThread`, and `TurnItem` projection synthesis so real providers (Antigravity, Claude, Codex, OpenCode, Kiro, Pi, Cursor, Mistral Vibe / ACP, Replay) execute turns, stream live transcript updates, and handle V2 thread lifecycle commands cleanly.
+  - Aligned `vcs.{createRef,pull,createWorktree}`, `git.status` / `subscribeVcsStatus` (`workingTree.files`), `git.runStackedAction` (`GitActionProgressEvent`), `review.{getBranchCommits,getDiffFileContents}`, `projects.{mutate,listEntries,listIgnoredFiles}`, `availableEditors` detection, and native `shell.openInEditor` launches with `@t3tools/contracts`.
+
+---
+
 ## Romulus `v0.2.5` — Provider Parity & Managed Runtime Hydration, Flicker-Free Frameless Launch, Animated Draggable Pets, Kiro Ghost Redesign, Production Task Manager Icons & Leaner Installers
 
 - **Full Electron `0.1.15` Provider Migration, Managed Runtimes & Reasoning Effort Levels (`crates/rom-providers`, `crates/rom-server`):**

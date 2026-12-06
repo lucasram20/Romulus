@@ -8,7 +8,6 @@ use chrono::Utc;
 use rom_protocol::catalog::WsRpcMethod;
 use rom_protocol::frames::{FromServerEncoded, RequestId};
 use rom_runtime::auth::iso8601;
-use rom_storage::stores::events::{self, EventQuery};
 use rom_vcs::{CommitInput, GitClient, PushInput, VcsError};
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, broadcast, mpsc, watch};
@@ -16,13 +15,12 @@ use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 use crate::error::{ServerError, ServerResult};
 use crate::state::ServerState;
 use crate::ws::git_terminal::{
-    normalize_terminal_event, normalize_terminal_snapshot, open_or_attach_terminal,
-    parse_terminal_id,
+    normalize_terminal_event, normalize_terminal_snapshot, normalize_terminal_summary,
+    open_or_attach_terminal, parse_terminal_id, working_tree_files_json,
 };
 use crate::ws::orchestration::{
-    build_shell_snapshot, build_thread_projection_with_sequence, live_event_to_json,
-    live_event_to_shell_stream_item, opt_bool, opt_str, opt_u64, req_str, resolve_workspace_root,
-    search_single_thread_items, stored_event_to_json,
+    build_shell_snapshot, build_thread_projection_with_sequence, live_event_to_shell_stream_item,
+    opt_bool, opt_str, req_str, resolve_workspace_root, search_single_thread_items,
 };
 use crate::ws::providers_runtime::{
     home_roots_for_services, list_all_scheduled_tasks, pairing_link_summary_to_json,
@@ -161,46 +159,19 @@ pub(crate) async fn run_stream(
         WsRpcMethod::OrchestrationSubscribeThread => {
             let thread_id = req_str(&payload, &["threadId"], "threadId")?.to_owned();
             let mut subscriber = services.orchestrator.subscribe();
-            if let Some(after) = opt_u64(&payload, &["afterSequence", "cursor"]) {
-                let replayed = services.storage.read(|conn| {
-                    events::replay(
-                        conn,
-                        &EventQuery::after(after as i64)
-                            .thread(&thread_id)
-                            .with_limit(200),
-                    )
-                })?;
-                for event in replayed {
-                    if !emitter
-                        .send_chunk(json!({
-                            "kind": "event",
-                            "sequence": event.sequence,
-                            "event": stored_event_to_json(&event),
-                        }))
-                        .await
-                    {
-                        return Ok(());
-                    }
-                }
-                if !emitter.send_chunk(json!({ "kind": "synchronized" })).await {
-                    return Ok(());
-                }
-            } else {
-                let (seq, projection) =
-                    build_thread_projection_with_sequence(services, &thread_id)?;
-                if !emitter
-                    .send_chunk(json!({
-                        "kind": "snapshot",
-                        "snapshotSequence": seq,
-                        "projection": projection,
-                    }))
-                    .await
-                {
-                    return Ok(());
-                }
-                if !emitter.send_chunk(json!({ "kind": "synchronized" })).await {
-                    return Ok(());
-                }
+            let (seq, projection) = build_thread_projection_with_sequence(services, &thread_id)?;
+            if !emitter
+                .send_chunk(json!({
+                    "kind": "snapshot",
+                    "snapshotSequence": seq,
+                    "projection": projection,
+                }))
+                .await
+            {
+                return Ok(());
+            }
+            if !emitter.send_chunk(json!({ "kind": "synchronized" })).await {
+                return Ok(());
             }
 
             let mut cancel = emitter.cancel_handle();
@@ -215,13 +186,15 @@ pub(crate) async fn run_stream(
                         if event.thread_id != thread_id {
                             continue;
                         }
-                        if !emitter
-                            .send_chunk(json!({
-                                "kind": "event",
-                                "sequence": event.sequence,
-                                "event": live_event_to_json(&event),
-                            }))
-                            .await
+                        if let Ok((next_seq, next_projection)) =
+                            build_thread_projection_with_sequence(services, &thread_id)
+                            && !emitter
+                                .send_chunk(json!({
+                                    "kind": "snapshot",
+                                    "snapshotSequence": next_seq.max(event.sequence),
+                                    "projection": next_projection,
+                                }))
+                                .await
                         {
                             break;
                         }
@@ -276,7 +249,7 @@ pub(crate) async fn run_stream(
                 .into_iter()
                 .filter(|id| thread_filter.as_deref().is_none_or(|t| id.thread_id == t))
                 .filter_map(|id| services.terminals.snapshot(&id).ok())
-                .map(|snap| normalize_terminal_snapshot(&snap))
+                .map(|snap| normalize_terminal_summary(&snap))
                 .collect();
             if emitter
                 .send_chunk(json!({
@@ -453,6 +426,7 @@ pub(crate) async fn run_stream(
                     .filter(|name| !name.is_empty())
                     .map(str::to_owned);
                 let is_default_ref = matches!(ref_name.as_deref(), Some("main" | "master"));
+                let working_tree_files = working_tree_files_json(&status);
                 json!({
                     "_tag": "snapshot",
                     "local": {
@@ -463,7 +437,7 @@ pub(crate) async fn run_stream(
                         "hasWorkingTreeChanges": status.is_dirty,
                         "workingTree": {
                             "rootPath": cwd.to_string_lossy(),
-                            "files": [],
+                            "files": working_tree_files,
                             "insertions": 0,
                             "deletions": 0,
                         },
@@ -596,17 +570,42 @@ pub(crate) async fn run_stream(
 
         WsRpcMethod::GitRunStackedAction => {
             let cwd = resolve_workspace_root(services, &payload)?;
+            let cwd_str = cwd.to_string_lossy().into_owned();
             let action = opt_str(&payload, &["action"]).unwrap_or("commit");
+            let action_id = opt_str(&payload, &["actionId"])
+                .map_or_else(|| format!("act-{}", uuid::Uuid::new_v4()), str::to_owned);
             let git = GitClient::new();
+            let wants_commit = matches!(action, "commit" | "commit_push" | "commit_push_pr");
+            let wants_push = matches!(action, "push" | "commit_push" | "commit_push_pr");
+            let mut phases = Vec::new();
+            if wants_commit {
+                phases.push("commit");
+            }
+            if wants_push {
+                phases.push("push");
+            }
             let _ = emitter
                 .send_chunk(json!({
-                    "type": "progress",
-                    "step": "stage",
+                    "actionId": &action_id,
+                    "cwd": &cwd_str,
                     "action": action,
+                    "kind": "action_started",
+                    "phases": phases,
                 }))
                 .await;
 
-            if matches!(action, "commit" | "commit_push" | "commit_push_pr") {
+            let mut commit_result = json!({ "status": "skipped_not_requested" });
+            if wants_commit {
+                let _ = emitter
+                    .send_chunk(json!({
+                        "actionId": &action_id,
+                        "cwd": &cwd_str,
+                        "action": action,
+                        "kind": "phase_started",
+                        "phase": "commit",
+                        "label": "Committing changes",
+                    }))
+                    .await;
                 git.stage_all(&cwd).await.map_err(VcsError::from)?;
                 let message = opt_str(&payload, &["commitMessage", "message"])
                     .unwrap_or("chore: workspace changes")
@@ -624,25 +623,41 @@ pub(crate) async fn run_stream(
                     )
                     .await
                     .map_err(VcsError::from)?;
-                let _ = emitter
-                    .send_chunk(json!({
-                        "type": "progress",
-                        "step": "commit",
-                        "created": outcome.created,
-                        "sha": outcome.sha,
-                        "summary": outcome.summary,
-                    }))
-                    .await;
+                if outcome.created {
+                    let mut obj = serde_json::Map::new();
+                    obj.insert("status".to_owned(), Value::String("created".to_owned()));
+                    if let Some(sha) = outcome.sha.filter(|s| !s.trim().is_empty()) {
+                        obj.insert("commitSha".to_owned(), Value::String(sha));
+                    }
+                    if let Some(summary) = outcome.summary.filter(|s| !s.trim().is_empty()) {
+                        obj.insert("subject".to_owned(), Value::String(summary));
+                    }
+                    commit_result = Value::Object(obj);
+                } else {
+                    commit_result = json!({ "status": "skipped_no_changes" });
+                }
             }
 
-            if matches!(action, "push" | "commit_push" | "commit_push_pr") {
-                let output = git
+            let mut push_result = json!({ "status": "skipped_not_requested" });
+            if wants_push {
+                let _ = emitter
+                    .send_chunk(json!({
+                        "actionId": &action_id,
+                        "cwd": &cwd_str,
+                        "action": action,
+                        "kind": "phase_started",
+                        "phase": "push",
+                        "label": "Pushing changes",
+                    }))
+                    .await;
+                let set_upstream = opt_bool(&payload, &["setUpstream"]).unwrap_or(true);
+                let _output = git
                     .push(
                         &cwd,
                         &PushInput {
                             remote: opt_str(&payload, &["remote"]).map(str::to_owned),
                             branch: opt_str(&payload, &["branch"]).map(str::to_owned),
-                            set_upstream: opt_bool(&payload, &["setUpstream"]).unwrap_or(true),
+                            set_upstream,
                             force_with_lease: opt_bool(&payload, &["forceWithLease"])
                                 .unwrap_or(false),
                             tags: false,
@@ -650,21 +665,54 @@ pub(crate) async fn run_stream(
                     )
                     .await
                     .map_err(VcsError::from)?;
-                let _ = emitter
-                    .send_chunk(json!({
-                        "type": "progress",
-                        "step": "push",
-                        "stdout": output.stdout,
-                        "stderr": output.stderr,
-                    }))
-                    .await;
+                let status = git.status(&cwd).await.ok();
+                let mut obj = serde_json::Map::new();
+                obj.insert("status".to_owned(), Value::String("pushed".to_owned()));
+                if let Some(branch) = status
+                    .as_ref()
+                    .and_then(|s| s.branch.as_deref())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    obj.insert("branch".to_owned(), Value::String(branch.to_owned()));
+                }
+                if let Some(upstream) = status
+                    .as_ref()
+                    .and_then(|s| s.upstream.as_deref())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    obj.insert(
+                        "upstreamBranch".to_owned(),
+                        Value::String(upstream.to_owned()),
+                    );
+                }
+                obj.insert("setUpstream".to_owned(), Value::Bool(set_upstream));
+                push_result = Value::Object(obj);
             }
 
+            let toast_title = if wants_commit && wants_push {
+                "Committed and pushed changes"
+            } else if wants_push {
+                "Pushed changes"
+            } else {
+                "Committed changes"
+            };
             let _ = emitter
                 .send_chunk(json!({
-                    "type": "completed",
+                    "actionId": &action_id,
+                    "cwd": &cwd_str,
                     "action": action,
-                    "ok": true,
+                    "kind": "action_finished",
+                    "result": {
+                        "action": action,
+                        "branch": { "status": "skipped_not_requested" },
+                        "commit": commit_result,
+                        "push": push_result,
+                        "pr": { "status": "skipped_not_requested" },
+                        "toast": {
+                            "title": toast_title,
+                            "cta": { "kind": "none" },
+                        },
+                    },
                 }))
                 .await;
             Ok(())

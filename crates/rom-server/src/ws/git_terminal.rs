@@ -55,11 +55,29 @@ pub(crate) fn normalize_terminal_snapshot(snapshot: &TerminalSnapshot) -> Value 
         "history": snapshot.history,
         "exitCode": snapshot.exit_code,
         "exitSignal": parse_exit_signal_int(snapshot.exit_signal.as_deref()),
-        "label": Value::Null,
+        "label": "",
         "updatedAt": snapshot.updated_at_iso(),
         "sequence": snapshot.sequence,
         "cols": snapshot.cols,
         "rows": snapshot.rows,
+    })
+}
+
+/// Normalizes a `rom-terminal` snapshot into `packages/contracts/src/terminal.ts` `TerminalSummary`
+/// for `subscribeTerminalMetadata`.
+pub(crate) fn normalize_terminal_summary(snapshot: &TerminalSnapshot) -> Value {
+    json!({
+        "threadId": snapshot.thread_id,
+        "terminalId": snapshot.terminal_id,
+        "cwd": snapshot.cwd,
+        "worktreePath": Value::Null,
+        "status": terminal_status_str(snapshot.status),
+        "pid": snapshot.pid,
+        "exitCode": snapshot.exit_code,
+        "exitSignal": parse_exit_signal_int(snapshot.exit_signal.as_deref()),
+        "label": "",
+        "hasRunningSubprocess": false,
+        "updatedAt": snapshot.updated_at_iso(),
     })
 }
 
@@ -96,6 +114,7 @@ pub(crate) fn normalize_terminal_event(
             "terminalId": id.terminal_id,
             "sequence": sequence,
             "hasRunningSubprocess": false,
+            "label": "",
             "cols": cols,
             "rows": rows,
         }),
@@ -138,7 +157,15 @@ pub(crate) fn open_or_attach_terminal(
 ) -> ServerResult<TerminalSnapshot> {
     let id = parse_terminal_id(payload)?;
     let restart = opt_bool(payload, &["restart"]).unwrap_or(false);
+    let restart_if_not_running = opt_bool(payload, &["restartIfNotRunning"]).unwrap_or(false);
     if restart {
+        services.terminals.close(&id);
+    } else if restart_if_not_running
+        && services
+            .terminals
+            .snapshot(&id)
+            .is_ok_and(|snap| matches!(snap.status, TerminalStatus::Exited | TerminalStatus::Error))
+    {
         services.terminals.close(&id);
     }
 
@@ -209,7 +236,7 @@ pub(crate) fn terminal_write(services: &ServerServices, payload: &Value) -> Serv
         .and_then(Value::as_str)
         .ok_or_else(|| ServerError::InvalidRequest("missing `data` string".to_owned()))?;
     services.terminals.write(&id, data.as_bytes())?;
-    Ok(json!({ "ok": true }))
+    Ok(Value::Null)
 }
 
 pub(crate) fn terminal_resize(services: &ServerServices, payload: &Value) -> ServerResult<Value> {
@@ -223,13 +250,13 @@ pub(crate) fn terminal_resize(services: &ServerServices, payload: &Value) -> Ser
     services
         .terminals
         .resize(&id, TerminalDimensions { cols, rows })?;
-    Ok(json!({ "ok": true }))
+    Ok(Value::Null)
 }
 
 pub(crate) fn terminal_clear(services: &ServerServices, payload: &Value) -> ServerResult<Value> {
     let id = parse_terminal_id(payload)?;
     services.terminals.clear(&id)?;
-    Ok(json!({ "ok": true }))
+    Ok(Value::Null)
 }
 
 pub(crate) fn terminal_close(services: &ServerServices, payload: &Value) -> ServerResult<Value> {
@@ -249,10 +276,25 @@ pub(crate) fn terminal_close(services: &ServerServices, payload: &Value) -> Serv
             services.terminals.close(&id);
         }
     }
-    Ok(json!({ "ok": true }))
+    Ok(Value::Null)
 }
 
 // ---------------------------------------------------------------- VCS / Git / Review
+
+pub(crate) fn working_tree_files_json(status: &GitStatus) -> Vec<Value> {
+    status
+        .changed_files()
+        .into_iter()
+        .filter(|path| !path.trim().is_empty())
+        .map(|path| {
+            json!({
+                "path": path,
+                "insertions": 0,
+                "deletions": 0,
+            })
+        })
+        .collect()
+}
 
 pub(crate) fn git_status_to_json(cwd: &Path, status: &GitStatus) -> Value {
     let ref_name = status
@@ -263,6 +305,7 @@ pub(crate) fn git_status_to_json(cwd: &Path, status: &GitStatus) -> Value {
         .map(str::to_owned);
     let has_upstream = status.upstream.is_some();
     let is_default_ref = matches!(ref_name.as_deref(), Some("main" | "master"));
+    let working_tree_files = working_tree_files_json(status);
     json!({
         "isRepo": true,
         "hasPrimaryRemote": has_upstream,
@@ -271,7 +314,7 @@ pub(crate) fn git_status_to_json(cwd: &Path, status: &GitStatus) -> Value {
         "hasWorkingTreeChanges": status.is_dirty,
         "workingTree": {
             "rootPath": cwd.to_string_lossy(),
-            "files": [],
+            "files": working_tree_files,
             "insertions": 0,
             "deletions": 0,
         },
@@ -339,8 +382,13 @@ pub(crate) fn git_ref_to_json_with_worktrees(
 }
 
 pub(crate) fn worktree_to_json(worktree: &Worktree) -> Value {
+    let ref_name = worktree
+        .branch_name()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("HEAD");
     json!({
         "path": worktree.path.to_string_lossy(),
+        "refName": ref_name,
         "head": worktree.head,
         "branch": worktree.branch_name(),
         "branchRef": worktree.branch_ref,
@@ -373,8 +421,7 @@ pub(crate) async fn vcs_init(services: &ServerServices, payload: &Value) -> Serv
     git.init(&cwd, initial_branch)
         .await
         .map_err(VcsError::from)?;
-    let status = git.status(&cwd).await.map_err(VcsError::from)?;
-    Ok(git_status_to_json(&cwd, &status))
+    Ok(Value::Null)
 }
 
 pub(crate) async fn vcs_list_refs(
@@ -426,7 +473,7 @@ pub(crate) async fn vcs_create_ref(
     payload: &Value,
 ) -> ServerResult<Value> {
     let cwd = resolve_workspace_root(services, payload)?;
-    let name = req_str(payload, &["branch", "name", "refName"], "branch")?;
+    let name = req_str(payload, &["refName", "branch", "name"], "refName")?;
     let request = CreateRefRequest {
         name: name.to_owned(),
         start_point: opt_str(payload, &["startPoint", "baseBranch", "fromRef"]).map(str::to_owned),
@@ -436,7 +483,21 @@ pub(crate) async fn vcs_create_ref(
     git.create_ref(&cwd, &request)
         .await
         .map_err(VcsError::from)?;
+    if opt_bool(payload, &["switchRef"]).unwrap_or(false) {
+        let _ = git
+            .switch_ref(
+                &cwd,
+                &SwitchRefRequest {
+                    name: name.to_owned(),
+                    create: false,
+                    start_point: None,
+                    force: false,
+                },
+            )
+            .await;
+    }
     Ok(json!({
+        "refName": name,
         "branch": name,
         "created": true,
     }))
@@ -474,8 +535,20 @@ pub(crate) async fn vcs_pull(services: &ServerServices, payload: &Value) -> Serv
     let git = GitClient::new();
     let output = git.pull(&cwd, &request).await.map_err(VcsError::from)?;
     let status = git.status(&cwd).await.map_err(VcsError::from)?;
+    let already_up_to_date = output
+        .stdout
+        .to_ascii_lowercase()
+        .contains("already up to date");
+    let ref_name = status
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("HEAD");
     Ok(json!({
-        "status": git_status_to_json(&cwd, &status),
+        "status": if already_up_to_date { "skipped_up_to_date" } else { "pulled" },
+        "refName": ref_name,
+        "upstreamRef": status.upstream,
         "stdout": output.stdout,
         "stderr": output.stderr,
     }))
@@ -537,8 +610,9 @@ pub(crate) async fn vcs_create_worktree(
         worktrees_directory: Some(managed_dir),
         anchor: Some(repository),
         project_id: opt_str(payload, &["projectId"]).map(str::to_owned),
-        ref_name: opt_str(payload, &["branch", "baseBranch", "refName"]).map(str::to_owned),
-        new_branch: opt_str(payload, &["newBranch"]).map(str::to_owned),
+        ref_name: opt_str(payload, &["refName", "baseRefName", "branch", "baseBranch"])
+            .map(str::to_owned),
+        new_branch: opt_str(payload, &["newRefName", "newBranch"]).map(str::to_owned),
         detach: opt_bool(payload, &["detach"]).unwrap_or(false),
         force: opt_bool(payload, &["force"]).unwrap_or(false),
         submodules: WorktreeSubmodules::None,
@@ -566,10 +640,7 @@ pub(crate) async fn vcs_remove_worktree(
     remove_worktree(&git, &repository, Path::new(path), force)
         .await
         .map_err(VcsError::from)?;
-    Ok(json!({
-        "path": path,
-        "removed": true,
-    }))
+    Ok(Value::Null)
 }
 
 pub(crate) async fn review_get_branch_commits(
@@ -579,7 +650,7 @@ pub(crate) async fn review_get_branch_commits(
     let cwd = resolve_workspace_root(services, payload)?;
     let git = GitClient::new();
     if !git.is_repository(&cwd).await {
-        return Ok(json!({ "commits": [] }));
+        return Ok(json!({ "commits": [], "truncated": false }));
     }
     let limit = opt_u64(payload, &["limit"]).unwrap_or(50).min(500) as u32;
     let skip = opt_u64(payload, &["skip", "offset"]).unwrap_or(0) as u32;
@@ -596,8 +667,10 @@ pub(crate) async fn review_get_branch_commits(
         )
         .await
         .unwrap_or_default();
+    let truncated = commits.len() >= limit as usize;
     Ok(json!({
         "commits": commits.iter().map(git_commit_to_json).collect::<Vec<_>>(),
+        "truncated": truncated,
     }))
 }
 
@@ -709,33 +782,48 @@ pub(crate) async fn review_get_diff_file_contents(
     payload: &Value,
 ) -> ServerResult<Value> {
     let cwd = resolve_workspace_root(services, payload)?;
-    let path = req_str(payload, &["path", "filePath", "relativePath"], "path")?;
+    let new_path = req_str(
+        payload,
+        &["newPath", "path", "filePath", "relativePath"],
+        "newPath",
+    )?;
+    let old_path = opt_str(payload, &["oldPath"]).unwrap_or(new_path);
+    let change_type = opt_str(payload, &["changeType"]);
     let base_ref = opt_str(payload, &["baseRef", "fromRef"]).unwrap_or("HEAD");
     let head_ref = opt_str(payload, &["headRef", "toRef"]);
     let git = GitClient::new();
 
-    let old_contents = git
-        .run(
+    let old_contents = if change_type == Some("new") {
+        String::new()
+    } else {
+        git.run(
             &cwd,
             "show_base_file",
-            &["show", &format!("{base_ref}:{path}")],
+            &["show", &format!("{base_ref}:{old_path}")],
         )
         .await
         .map(|out| out.stdout)
-        .unwrap_or_default();
+        .unwrap_or_default()
+    };
 
-    let new_contents = if let Some(head) = head_ref {
-        git.run(&cwd, "show_head_file", &["show", &format!("{head}:{path}")])
-            .await
-            .map(|out| out.stdout)
-            .unwrap_or_default()
+    let new_contents = if change_type == Some("deleted") {
+        String::new()
+    } else if let Some(head) = head_ref {
+        git.run(
+            &cwd,
+            "show_head_file",
+            &["show", &format!("{head}:{new_path}")],
+        )
+        .await
+        .map(|out| out.stdout)
+        .unwrap_or_default()
     } else {
-        let target = crate::ws::orchestration::resolve_contained_path(&cwd, path, false)?;
+        let target = crate::ws::orchestration::resolve_contained_path(&cwd, new_path, false)?;
         std::fs::read_to_string(target).unwrap_or_default()
     };
 
     Ok(json!({
-        "path": path,
+        "path": new_path,
         "oldContents": old_contents,
         "newContents": new_contents,
     }))
@@ -849,9 +937,20 @@ pub(crate) async fn pull_requests_query(
                 .or_else(|| payload.get("paths"))
                 .cloned()
                 .unwrap_or_else(|| json!([]));
-            services.runtime_prefs.lock().insert(key, files.clone());
-            Ok(json!({ "ok": true, "files": files }))
+            services.runtime_prefs.lock().insert(key, files);
+            Ok(Value::Null)
         }
+        "update"
+        | "comment"
+        | "updateComment"
+        | "submitReview"
+        | "replyToThread"
+        | "setThreadResolution"
+        | "setReaction"
+        | "invalidate"
+        | "reportState"
+        | "requestReviewers"
+        | "setLabels" => Ok(Value::Null),
         "routing" | "routingIdentity" => Ok(json!({
             "configured": identity.as_ref().and_then(|id| id.host.as_deref()).is_some(),
             "host": identity.as_ref().and_then(|id| id.host.as_deref()),
@@ -904,8 +1003,13 @@ pub(crate) async fn issues_query(
             });
             list.push(entry.clone());
             prefs.insert("issueTrackers".to_owned(), Value::Array(list));
-            Ok(json!({ "ok": true, "tracker": entry }))
+            if operation == "trackersBindProject" {
+                Ok(Value::Null)
+            } else {
+                Ok(json!({ "ok": true, "tracker": entry }))
+            }
         }
+        "comment" | "update" | "setState" | "react" => Ok(Value::Null),
         "link_issue" => {
             if let Some(thread_id) = opt_str(payload, &["threadId"])
                 && let Some(thread) = services
@@ -1008,7 +1112,8 @@ pub(crate) async fn source_control_query(
                 "status": "completed",
             }))
         }
-        "starred" => Ok(json!({ "starred": false })),
+        "starred" | "star" => Ok(Value::Bool(false)),
+        "signInCancel" => Ok(Value::Null),
         "appAccess" => Ok(json!({ "connected": false, "providers": [] })),
         _ => Ok(json!({
             "ok": true,
