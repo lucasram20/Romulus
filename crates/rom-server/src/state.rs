@@ -32,6 +32,16 @@ use crate::mcp_backend::ServerMcpBackend;
 /// Default capacity of the in-memory host resource history ring buffer.
 pub const DEFAULT_RESOURCE_HISTORY_CAPACITY: usize = 240;
 
+/// Cached provider status snapshot used to coalesce concurrent probes and prevent duplicate CLI spawns.
+pub struct CachedProviderSnapshot {
+    /// Serialized `providerInstances` settings fingerprint when this snapshot was captured.
+    pub settings_fingerprint: String,
+    /// Monotonic timestamp when the probe finished.
+    pub probed_at: std::time::Instant,
+    /// Wire-ready `ServerProvider[]` JSON entries.
+    pub providers: Vec<serde_json::Value>,
+}
+
 /// Core backend services shared by HTTP routes, WebSocket RPC handlers, and the MCP backend.
 pub struct ServerServices {
     /// Active server configuration.
@@ -82,6 +92,10 @@ pub struct ServerServices {
     pub delegated_tasks: DashMap<String, serde_json::Value>,
     /// Ephemeral in-memory provider/client preference state (e.g. connect/live-activity preferences).
     pub runtime_prefs: Mutex<HashMap<String, serde_json::Value>>,
+    /// Broadcast hub for live `server.subscribeConfig` stream events (`providerStatuses`, `settingsUpdated`, `keybindingsUpdated`).
+    pub config_events: tokio::sync::broadcast::Sender<serde_json::Value>,
+    /// Single-flight probe cache preventing duplicate concurrent provider CLI subprocess waves.
+    pub provider_probe_cache: tokio::sync::Mutex<Option<CachedProviderSnapshot>>,
     /// Server startup timestamp.
     pub started_at: DateTime<Utc>,
 }
@@ -174,6 +188,7 @@ impl ServerState {
             config.state_dir.join("speech-models"),
         ));
 
+        let (config_events, _) = tokio::sync::broadcast::channel(64);
         let services = Arc::new(ServerServices {
             config,
             storage,
@@ -201,6 +216,8 @@ impl ServerState {
             speech_models,
             delegated_tasks: DashMap::new(),
             runtime_prefs: Mutex::new(HashMap::new()),
+            config_events,
+            provider_probe_cache: tokio::sync::Mutex::new(None),
             started_at: Utc::now(),
         });
 

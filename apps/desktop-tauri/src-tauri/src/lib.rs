@@ -377,6 +377,14 @@ pub fn run() -> DesktopResult<()> {
             speech::commands::desktop_restart_audio_service,
         ]);
 
-    builder.run(tauri::generate_context!())?;
+    let app = builder.build(tauri::generate_context!())?;
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event
+            && let Some(manager) = app_handle.try_state::<server::EmbeddedServerManager>()
+        {
+            let manager = manager.inner().clone();
+            let _ = tauri::async_runtime::block_on(manager.stop());
+        }
+    });
     Ok(())
 }

@@ -458,6 +458,11 @@ impl NetworkDiscovery {
 /// Best-effort local probe of `tailscale status --json` (strictly local daemon IPC, 1.5s timeout).
 pub async fn probe_tailscale_status() -> Option<TailscaleStatus> {
     let mut cmd = Command::new("tailscale");
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd.args(["status", "--json"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

@@ -429,6 +429,11 @@ impl AppleSpeechManager {
         timeout: Duration,
     ) -> DesktopAppleSpeechResult {
         let mut command = Command::new(helper);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
         command
             .args(args)
             .stdin(Stdio::null())

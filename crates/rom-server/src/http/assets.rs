@@ -184,6 +184,31 @@ async fn serve_signed_html_subresource_handler(
     Path((token, subpath)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> HttpResult<Response> {
+    if !subpath.contains('/')
+        && !subpath.contains('\\')
+        && subpath != "."
+        && subpath != ".."
+        && let Ok(claims) = state.services().asset_signer.verify_token(&token)
+    {
+        let expected_name = claims
+            .file_name
+            .as_deref()
+            .or_else(|| claims.canonical_path.file_name().and_then(|n| n.to_str()));
+        if expected_name == Some(subpath.as_str()) || !claims.allow_html_subresources {
+            let response_headers = asset_response_headers(
+                &claims.canonical_path,
+                claims.mime_type.as_deref(),
+                claims.download,
+                claims.file_name.as_deref(),
+            );
+            return serve_file_with_headers(
+                &claims.canonical_path,
+                response_headers,
+                header_str(&headers, &RANGE),
+            )
+            .await;
+        }
+    }
     let resolved = state
         .services()
         .asset_signer

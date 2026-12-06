@@ -21,8 +21,7 @@ use uuid::Uuid;
 use crate::error::{ServerError, ServerResult};
 use crate::state::ServerServices;
 use crate::ws::orchestration::{
-    diff_summary_to_json, opt_bool, opt_str, opt_u64, req_str, resolve_thread_cwd,
-    resolve_workspace_root,
+    opt_bool, opt_str, opt_u64, req_str, resolve_thread_cwd, resolve_workspace_root,
 };
 
 // ---------------------------------------------------------------- Terminal normalization
@@ -256,7 +255,30 @@ pub(crate) fn terminal_close(services: &ServerServices, payload: &Value) -> Serv
 // ---------------------------------------------------------------- VCS / Git / Review
 
 pub(crate) fn git_status_to_json(cwd: &Path, status: &GitStatus) -> Value {
+    let ref_name = status
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    let has_upstream = status.upstream.is_some();
+    let is_default_ref = matches!(ref_name.as_deref(), Some("main" | "master"));
     json!({
+        "isRepo": true,
+        "hasPrimaryRemote": has_upstream,
+        "isDefaultRef": is_default_ref,
+        "refName": ref_name,
+        "hasWorkingTreeChanges": status.is_dirty,
+        "workingTree": {
+            "rootPath": cwd.to_string_lossy(),
+            "files": [],
+            "insertions": 0,
+            "deletions": 0,
+        },
+        "hasUpstream": has_upstream,
+        "aheadCount": status.ahead,
+        "behindCount": status.behind,
+        "pr": Value::Null,
         "cwd": cwd.to_string_lossy(),
         "isGitRepository": true,
         "branch": status.branch,
@@ -269,29 +291,51 @@ pub(crate) fn git_status_to_json(cwd: &Path, status: &GitStatus) -> Value {
         "changedFiles": status.changed_files(),
         "headSha": status.head_sha,
         "isDirty": status.is_dirty,
-        "hasWorkingTreeChanges": status.is_dirty,
         "isDetached": status.is_detached,
         "isUnborn": status.is_unborn,
     })
 }
 
-pub(crate) fn git_ref_to_json(git_ref: &GitRef) -> Value {
-    let kind = match git_ref.kind {
-        RefKind::LocalBranch => "local",
-        RefKind::RemoteBranch => "remote",
-        RefKind::Tag => "tag",
+pub(crate) fn git_ref_to_json_with_worktrees(
+    git_ref: &GitRef,
+    worktree_by_branch: &std::collections::HashMap<String, String>,
+) -> Value {
+    let is_remote = matches!(git_ref.kind, RefKind::RemoteBranch);
+    let remote_name = if is_remote {
+        git_ref
+            .name
+            .split_once('/')
+            .map(|(remote, _)| remote.to_owned())
+            .filter(|r| !r.is_empty())
+    } else {
+        None
     };
-    json!({
-        "fullName": git_ref.full_name,
-        "name": git_ref.name,
-        "kind": kind,
-        "target": git_ref.target,
-        "upstream": git_ref.upstream,
-        "current": git_ref.is_current,
-        "isCurrent": git_ref.is_current,
-        "isDefault": git_ref.is_default,
-        "isRemote": matches!(git_ref.kind, RefKind::RemoteBranch),
-    })
+    let worktree_path = if is_remote {
+        None
+    } else {
+        worktree_by_branch.get(&git_ref.name).cloned()
+    };
+    let mut obj = serde_json::Map::new();
+    obj.insert("name".to_owned(), Value::String(git_ref.name.clone()));
+    obj.insert("current".to_owned(), Value::Bool(git_ref.is_current));
+    obj.insert("isDefault".to_owned(), Value::Bool(git_ref.is_default));
+    obj.insert("isRemote".to_owned(), Value::Bool(is_remote));
+    obj.insert(
+        "worktreePath".to_owned(),
+        worktree_path.map_or(Value::Null, Value::String),
+    );
+    if let Some(remote) = remote_name {
+        obj.insert("remoteName".to_owned(), Value::String(remote));
+    }
+    if let Some(upstream) = git_ref
+        .upstream
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        obj.insert("upstreamRef".to_owned(), Value::String(upstream.to_owned()));
+    }
+    Value::Object(obj)
 }
 
 pub(crate) fn worktree_to_json(worktree: &Worktree) -> Value {
@@ -341,25 +385,39 @@ pub(crate) async fn vcs_list_refs(
     let git = GitClient::new();
     if !git.is_repository(&cwd).await {
         return Ok(json!({
-            "isGitRepository": false,
-            "branches": [],
+            "isAtRepositoryRoot": true,
             "refs": [],
-            "worktrees": [],
+            "isRepo": false,
+            "hasPrimaryRemote": false,
+            "nextCursor": Value::Null,
+            "totalCount": 0,
         }));
     }
     let refs = git.list_refs(&cwd).await.map_err(VcsError::from)?;
     let worktrees = list_worktrees(&git, &cwd).await.unwrap_or_default();
-    let refs_json: Vec<Value> = refs.iter().map(git_ref_to_json).collect();
-    let branches_json: Vec<Value> = refs
+    let mut worktree_by_branch = std::collections::HashMap::new();
+    for wt in &worktrees {
+        if let Some(branch) = wt.branch_name() {
+            let wt_path = wt.path.to_string_lossy().into_owned();
+            if !wt_path.trim().is_empty() {
+                worktree_by_branch.insert(branch.to_owned(), wt_path);
+            }
+        }
+    }
+    let has_primary_remote = refs.iter().any(|r| matches!(r.kind, RefKind::RemoteBranch));
+    let refs_json: Vec<Value> = refs
         .iter()
         .filter(|r| !matches!(r.kind, RefKind::Tag))
-        .map(git_ref_to_json)
+        .map(|r| git_ref_to_json_with_worktrees(r, &worktree_by_branch))
         .collect();
+    let total_count = refs_json.len();
     Ok(json!({
-        "isGitRepository": true,
-        "branches": branches_json,
+        "isAtRepositoryRoot": true,
         "refs": refs_json,
-        "worktrees": worktrees.iter().map(worktree_to_json).collect::<Vec<_>>(),
+        "isRepo": true,
+        "hasPrimaryRemote": has_primary_remote,
+        "nextCursor": Value::Null,
+        "totalCount": total_count,
     }))
 }
 
@@ -431,10 +489,20 @@ pub(crate) async fn vcs_refresh_status(
     let git = GitClient::new();
     if !git.is_repository(&cwd).await {
         return Ok(json!({
-            "cwd": cwd.to_string_lossy(),
-            "isGitRepository": false,
-            "branch": Value::Null,
-            "isDirty": false,
+            "isRepo": false,
+            "hasPrimaryRemote": false,
+            "isDefaultRef": false,
+            "refName": Value::Null,
+            "hasWorkingTreeChanges": false,
+            "workingTree": {
+                "files": [],
+                "insertions": 0,
+                "deletions": 0,
+            },
+            "hasUpstream": false,
+            "aheadCount": 0,
+            "behindCount": 0,
+            "pr": Value::Null,
         }));
     }
     let status = git.status(&cwd).await.map_err(VcsError::from)?;
@@ -447,23 +515,10 @@ pub(crate) async fn vcs_refresh_branch(
 ) -> ServerResult<Value> {
     let cwd = resolve_workspace_root(services, payload)?;
     let git = GitClient::new();
-    if !git.is_repository(&cwd).await {
-        return Ok(json!({
-            "cwd": cwd.to_string_lossy(),
-            "isGitRepository": false,
-            "branch": Value::Null,
-        }));
+    if git.is_repository(&cwd).await {
+        let _ = git.status(&cwd).await;
     }
-    let status = git.status(&cwd).await.map_err(VcsError::from)?;
-    Ok(json!({
-        "cwd": cwd.to_string_lossy(),
-        "isGitRepository": true,
-        "branch": status.branch,
-        "upstream": status.upstream,
-        "ahead": status.ahead,
-        "behind": status.behind,
-        "headSha": status.head_sha,
-    }))
+    Ok(Value::Null)
 }
 
 pub(crate) async fn vcs_create_worktree(
@@ -551,15 +606,14 @@ pub(crate) async fn review_get_diff_preview(
     payload: &Value,
 ) -> ServerResult<Value> {
     let cwd = resolve_workspace_root(services, payload)?;
+    let cwd_str = cwd.to_string_lossy().into_owned();
+    let generated_at = iso8601(Utc::now());
     let git = GitClient::new();
     if !git.is_repository(&cwd).await {
         return Ok(json!({
-            "isGitRepository": false,
-            "diff": "",
-            "files": [],
-            "additions": 0,
-            "deletions": 0,
-            "truncated": false,
+            "cwd": cwd_str,
+            "generatedAt": generated_at,
+            "sources": [],
         }));
     }
     let diff_engine = DiffEngine::new(git.clone());
@@ -579,10 +633,9 @@ pub(crate) async fn review_get_diff_preview(
             .unwrap_or_default(),
     };
 
-    let summary = match (
-        opt_str(payload, &["fromRef", "baseRef", "base"]),
-        opt_str(payload, &["toRef", "headRef", "head"]),
-    ) {
+    let base_ref = opt_str(payload, &["fromRef", "baseRef", "base"]).map(str::to_owned);
+    let head_ref = opt_str(payload, &["toRef", "headRef", "head"]).map(str::to_owned);
+    let summary = match (base_ref.as_deref(), head_ref.as_deref()) {
         (Some(from), Some(to)) => diff_engine
             .diff_refs(&cwd, from, to, &options)
             .await
@@ -608,8 +661,47 @@ pub(crate) async fn review_get_diff_preview(
         }
     };
 
-    let thread_id = opt_str(payload, &["threadId"]).unwrap_or("");
-    Ok(diff_summary_to_json(thread_id, &summary))
+    let source_kind = if base_ref.is_some() && head_ref.is_some() {
+        "branch-range"
+    } else if opt_str(payload, &["commitSha"]).is_some() {
+        "commit"
+    } else {
+        "working-tree"
+    };
+    let diff_files: Vec<Value> = summary
+        .files
+        .iter()
+        .map(|f| {
+            json!({
+                "path": f.path,
+                "previousPath": f.old_path,
+                "additions": f.additions,
+                "deletions": f.deletions,
+            })
+        })
+        .collect();
+    let patch = summary.patch();
+    let mut hash: u64 = 14_695_981_039_346_656_037;
+    for byte in patch.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(1_099_511_628_211);
+    }
+    let diff_hash = format!("{hash:016x}");
+    Ok(json!({
+        "cwd": cwd_str,
+        "generatedAt": generated_at,
+        "sources": [{
+            "id": source_kind,
+            "kind": source_kind,
+            "title": if source_kind == "working-tree" { "Working tree" } else { "Branch changes" },
+            "baseRef": base_ref,
+            "headRef": head_ref,
+            "diff": patch,
+            "diffHash": diff_hash,
+            "truncated": summary.truncated,
+            "files": diff_files,
+        }],
+    }))
 }
 
 pub(crate) async fn review_get_diff_file_contents(

@@ -106,17 +106,23 @@ pub(crate) fn opt_iso_utc(raw: Option<&str>) -> Option<String> {
 }
 
 /// Normalizes a provider driver or instance slug to match `^[a-zA-Z][a-zA-Z0-9_-]*$`
-/// (and maps canonical `claude` -> `claudeAgent`, `replay:default` -> `replay`).
+/// (mapping default `<kind>:default` slots to canonical wire IDs like `codex` and `claudeAgent`).
 pub(crate) fn sanitize_provider_slug(raw: &str, fallback: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.eq_ignore_ascii_case("claude") {
+    let without_default = trimmed
+        .strip_suffix(":default")
+        .or_else(|| trimmed.strip_suffix(":DEFAULT"))
+        .unwrap_or(trimmed);
+    if without_default.eq_ignore_ascii_case("claude")
+        || without_default.eq_ignore_ascii_case("claudeAgent")
+    {
         return "claudeAgent".to_owned();
     }
-    if trimmed.eq_ignore_ascii_case("replay:default") || trimmed.eq_ignore_ascii_case("replay") {
+    if without_default.eq_ignore_ascii_case("replay") {
         return "replay".to_owned();
     }
-    let mut cleaned = String::with_capacity(trimmed.len().min(64));
-    for ch in trimmed.chars() {
+    let mut cleaned = String::with_capacity(without_default.len().min(64));
+    for ch in without_default.chars() {
         if cleaned.len() >= 64 {
             break;
         }
@@ -139,6 +145,25 @@ pub(crate) fn sanitize_provider_slug(raw: &str, fallback: &str) -> String {
         return prefixed;
     }
     cleaned
+}
+
+/// Resolves either a canonical wire `instanceId` (`codex`, `claudeAgent`, `replay`)
+/// or an internal registry id (`codex:default`, `claude:default`, `replay:default`).
+pub(crate) fn resolve_provider_adapter(
+    providers: &rom_providers::registry::ProviderRegistry,
+    provider_id: &str,
+) -> Option<Arc<dyn rom_providers::adapter::ProviderAdapter>> {
+    providers.get(provider_id).or_else(|| {
+        if provider_id.eq_ignore_ascii_case("claudeAgent")
+            || provider_id.eq_ignore_ascii_case("claude")
+        {
+            providers.get("claude:default")
+        } else if !provider_id.contains(':') {
+            providers.get(&format!("{provider_id}:default"))
+        } else {
+            None
+        }
+    })
 }
 
 fn sanitize_model_selection(raw: Option<&Value>, fallback_instance: &str) -> Option<Value> {
@@ -1559,13 +1584,7 @@ fn maybe_drive_replay_turn(
         .or_else(|| thread_row.as_ref().map(|t| t.default_provider.clone()))
         .unwrap_or_else(|| "replay:default".to_owned());
 
-    let adapter = services.providers.get(&provider_id).or_else(|| {
-        if provider_id == "replay" {
-            services.providers.get("replay:default")
-        } else {
-            None
-        }
-    });
+    let adapter = resolve_provider_adapter(&services.providers, &provider_id);
     let Some(adapter) = adapter else {
         return;
     };
@@ -2867,6 +2886,10 @@ pub(crate) fn projects_read_file(
     Ok(json!({
         "relativePath": relative,
         "contents": contents,
+        "byteLength": bytes.len(),
+        "truncated": false,
+        "exists": true,
+        "readOnly": false,
         "sizeBytes": metadata.len(),
         "isBinary": is_binary,
     }))

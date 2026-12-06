@@ -11,8 +11,9 @@ use rom_orchestrator::{TurnTiming, TurnTokenUsage};
 use rom_protocol::AuthMcpClientAccess;
 use rom_protocol::scopes::AuthEnvironmentScope;
 use rom_providers::adapter::{
-    ProviderDescriptor, ProviderDriverKind, RuntimeMode as ProviderRuntimeMode,
+    ProviderDescriptor, ProviderDriverKind, ProviderModelInfo, RuntimeMode as ProviderRuntimeMode,
 };
+use rom_providers::drivers::process::{BinaryResolver, read_version};
 use rom_providers::manifest::ModelManifest;
 use rom_runtime::assets::SignAssetOptions;
 use rom_runtime::auth::{
@@ -195,39 +196,32 @@ fn wire_provider_runtime_mode(mode: ProviderRuntimeMode) -> &'static str {
     }
 }
 
-pub(crate) fn provider_descriptor_to_server_provider(
-    desc: &ProviderDescriptor,
-    checked_at: &str,
-) -> Value {
-    let driver = wire_provider_driver_kind(desc.driver_kind);
-    let instance_id = sanitize_provider_slug(&desc.provider_instance_id, driver);
-    let display_name = if desc.display_name.trim().is_empty() {
-        driver
-    } else {
-        desc.display_name.trim()
-    };
-    let version = desc
-        .version
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
-    let supported_modes: Vec<&'static str> = if desc.runtime_modes.is_empty() {
-        vec![
-            "approval-required",
-            "auto-accept-edits",
-            "auto",
-            "full-access",
-        ]
-    } else {
-        desc.runtime_modes
-            .iter()
-            .copied()
-            .map(wire_provider_runtime_mode)
-            .collect()
-    };
-    let models: Vec<Value> = desc
-        .models
+fn default_enabled_for_driver(driver: &str) -> bool {
+    !matches!(
+        driver,
+        "grok" | "cursor" | "fx" | "kiro" | "muse" | "pi" | "opencode" | "antigravity"
+    )
+}
+
+fn resolve_instance_enabled(driver: &str, cfg: Option<&Value>) -> bool {
+    if driver == "grok" {
+        return false;
+    }
+    let top_enabled = cfg.and_then(|c| c.get("enabled")).and_then(Value::as_bool);
+    let nested_enabled = cfg
+        .and_then(|c| c.get("config"))
+        .and_then(|c| c.get("enabled"))
+        .and_then(Value::as_bool);
+    if top_enabled == Some(false) || nested_enabled == Some(false) {
+        return false;
+    }
+    top_enabled
+        .or(nested_enabled)
+        .unwrap_or_else(|| default_enabled_for_driver(driver))
+}
+
+fn models_to_wire_json(models: &[ProviderModelInfo]) -> Vec<Value> {
+    models
         .iter()
         .filter(|model| !model.id.trim().is_empty())
         .enumerate()
@@ -265,9 +259,50 @@ pub(crate) fn provider_descriptor_to_server_provider(
             }
             row
         })
-        .collect();
+        .collect()
+}
 
-    let status = if desc.available { "ready" } else { "warning" };
+pub(crate) fn provider_descriptor_to_server_provider(
+    desc: &ProviderDescriptor,
+    checked_at: &str,
+) -> Value {
+    let driver = wire_provider_driver_kind(desc.driver_kind);
+    let instance_id = sanitize_provider_slug(&desc.provider_instance_id, driver);
+    let display_name = if desc.display_name.trim().is_empty() {
+        driver
+    } else {
+        desc.display_name.trim()
+    };
+    let version = desc
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let supported_modes: Vec<&'static str> = if desc.runtime_modes.is_empty() {
+        vec![
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access",
+        ]
+    } else {
+        desc.runtime_modes
+            .iter()
+            .copied()
+            .map(wire_provider_runtime_mode)
+            .collect()
+    };
+    let models = models_to_wire_json(&desc.models);
+
+    let enabled = default_enabled_for_driver(driver);
+    let status = if !enabled {
+        "disabled"
+    } else if desc.available {
+        "ready"
+    } else {
+        "warning"
+    };
     let auth_status = if desc.available {
         "authenticated"
     } else {
@@ -282,7 +317,7 @@ pub(crate) fn provider_descriptor_to_server_provider(
         "supportedRuntimeModes": supported_modes,
         "supportsConversationRollback": false,
         "supportsTextGeneration": true,
-        "enabled": true,
+        "enabled": enabled,
         "installed": desc.available,
         "version": version,
         "status": status,
@@ -295,16 +330,321 @@ pub(crate) fn provider_descriptor_to_server_provider(
         "slashCommands": [],
         "skills": [],
     });
-    if let Some(reason) = desc
-        .constraints
-        .first()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
+    if !desc.available
+        && let Some(reason) = desc
+            .constraints
+            .iter()
+            .rev()
+            .map(|s| s.trim())
+            .find(|s| !s.is_empty())
         && let Some(obj) = provider.as_object_mut()
     {
         obj.insert("message".to_owned(), Value::String(reason.to_owned()));
     }
     provider
+}
+
+fn driver_kind_from_wire(driver: &str) -> ProviderDriverKind {
+    match driver {
+        "claudeAgent" | "claude" => ProviderDriverKind::Claude,
+        "codex" => ProviderDriverKind::Codex,
+        "cursor" => ProviderDriverKind::Cursor,
+        "opencode" => ProviderDriverKind::OpenCode,
+        "grok" => ProviderDriverKind::Grok,
+        "antigravity" => ProviderDriverKind::Antigravity,
+        "kiro" => ProviderDriverKind::Kiro,
+        "pi" => ProviderDriverKind::Pi,
+        "muse" => ProviderDriverKind::Muse,
+        "fx" => ProviderDriverKind::Fx,
+        "acpRegistry" => ProviderDriverKind::AcpRegistry,
+        "acpLocal" => ProviderDriverKind::AcpLocal,
+        _ => ProviderDriverKind::AcpRegistry,
+    }
+}
+
+fn candidate_binaries_for_configured_instance(
+    driver: &str,
+    cfg: &Value,
+) -> (Option<PathBuf>, Vec<String>) {
+    let inner = cfg.get("config");
+    let explicit_binary = inner
+        .and_then(|c| c.get("binaryPath").or_else(|| c.get("command")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    if explicit_binary.is_some() {
+        return (explicit_binary, Vec::new());
+    }
+    let mut candidates = Vec::new();
+    let agent_id = inner
+        .and_then(|c| c.get("agentId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(dist) = inner.and_then(|c| c.get("distribution")) {
+        for key in ["binary", "command", "executable", "npx", "uvx"] {
+            if let Some(val) = dist.get(key).and_then(Value::as_str) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() && !candidates.iter().any(|c| c == trimmed) {
+                    candidates.push(trimmed.to_owned());
+                }
+            }
+        }
+    }
+
+    if let Some(agent_id) = agent_id {
+        if agent_id.eq_ignore_ascii_case("mistral-vibe") || agent_id.contains("vibe") {
+            for bin in ["vibe-acp", "vibe"] {
+                if !candidates.iter().any(|c| c == bin) {
+                    candidates.push(bin.to_owned());
+                }
+            }
+        }
+        if !candidates.iter().any(|c| c == agent_id) {
+            candidates.push(agent_id.to_owned());
+        }
+    } else {
+        let default_bin = match driver {
+            "claudeAgent" => Some("claude"),
+            "codex" => Some("codex"),
+            "cursor" => Some("cursor-agent"),
+            "opencode" => Some("opencode"),
+            "grok" => Some("grok"),
+            "antigravity" => Some("antigravity"),
+            "kiro" => Some("kiro-cli"),
+            "pi" => Some("pi"),
+            "muse" => Some("muse"),
+            "fx" => Some("fx"),
+            _ => None,
+        };
+        if let Some(bin) = default_bin {
+            candidates.push(bin.to_owned());
+        }
+    }
+    (None, candidates)
+}
+
+async fn probe_custom_instance_binary(
+    driver: &str,
+    cfg: &Value,
+) -> (bool, Option<String>, Option<String>) {
+    let kind = driver_kind_from_wire(driver);
+    let (explicit, candidates) = candidate_binaries_for_configured_instance(driver, cfg);
+    let resolver = if let Some(path) = explicit {
+        BinaryResolver::new(path.to_string_lossy().into_owned()).with_explicit_path(path)
+    } else if let Some((first, rest)) = candidates.split_first() {
+        let mut r = BinaryResolver::new(first.clone());
+        for candidate in rest {
+            r = r.with_candidate(candidate.clone());
+        }
+        r
+    } else {
+        return (false, None, Some("CLI not detected on PATH.".to_owned()));
+    };
+    match resolver.resolve() {
+        Ok(path) => {
+            let version = read_version(kind, &path, &["--version".to_owned()]).await;
+            (true, version, None)
+        }
+        Err(err) => (false, None, Some(err.to_string())),
+    }
+}
+
+fn apply_instance_settings_overlay(provider: &mut Value, driver: &str, cfg: &Value) {
+    let enabled = resolve_instance_enabled(driver, Some(cfg));
+    let Some(obj) = provider.as_object_mut() else {
+        return;
+    };
+    let installed = obj
+        .get("installed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    obj.insert("enabled".to_owned(), Value::Bool(enabled));
+    let next_status = if !enabled {
+        "disabled"
+    } else if installed {
+        "ready"
+    } else {
+        "warning"
+    };
+    obj.insert("status".to_owned(), Value::String(next_status.to_owned()));
+    if installed && enabled {
+        obj.remove("message");
+    }
+    if let Some(name) = cfg
+        .get("displayName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        obj.insert("displayName".to_owned(), Value::String(name.to_owned()));
+    }
+    if let Some(color) = cfg
+        .get("accentColor")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        obj.insert("accentColor".to_owned(), Value::String(color.to_owned()));
+    }
+    if let Some(icon_url) = cfg
+        .get("config")
+        .and_then(|c| c.get("registryIconUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && (s.starts_with("https://") || s.starts_with("http://")))
+    {
+        obj.insert("iconUrl".to_owned(), Value::String(icon_url.to_owned()));
+    }
+}
+
+async fn build_server_providers(
+    services: &ServerServices,
+    settings: &Value,
+    checked_at: &str,
+) -> Vec<Value> {
+    let raw_providers = services.providers.probe_all_with_models().await;
+    let mut providers: Vec<Value> = raw_providers
+        .iter()
+        .map(|desc| provider_descriptor_to_server_provider(desc, checked_at))
+        .collect();
+
+    let Some(instances_map) = settings.get("providerInstances").and_then(Value::as_object) else {
+        return providers;
+    };
+
+    for (raw_id, cfg) in instances_map {
+        let Some(driver) = cfg
+            .get("driver")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let instance_id = sanitize_provider_slug(raw_id, driver);
+        let has_custom_binary = cfg
+            .get("config")
+            .and_then(|c| c.get("binaryPath").or_else(|| c.get("command")))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+
+        if let Some(existing) = providers.iter_mut().find(|entry| {
+            entry
+                .get("instanceId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id == instance_id)
+        }) {
+            if has_custom_binary {
+                let (installed, version, message) = probe_custom_instance_binary(driver, cfg).await;
+                if let Some(obj) = existing.as_object_mut() {
+                    obj.insert("installed".to_owned(), Value::Bool(installed));
+                    obj.insert(
+                        "version".to_owned(),
+                        version.map_or(Value::Null, Value::String),
+                    );
+                    obj.insert(
+                        "auth".to_owned(),
+                        json!({
+                            "status": if installed { "authenticated" } else { "unknown" }
+                        }),
+                    );
+                    if let Some(msg) = message {
+                        obj.insert("message".to_owned(), Value::String(msg));
+                    } else {
+                        obj.remove("message");
+                    }
+                }
+            }
+            apply_instance_settings_overlay(existing, driver, cfg);
+            continue;
+        }
+
+        // Extra or ACP-registry configured instance (e.g. `acpRegistry_mistral_vibe`).
+        let mut base = providers
+            .iter()
+            .find(|entry| entry.get("driver").and_then(Value::as_str) == Some(driver))
+            .cloned();
+
+        let mut provider = if let Some(mut cloned) = base.take() {
+            if let Some(obj) = cloned.as_object_mut() {
+                obj.insert("instanceId".to_owned(), Value::String(instance_id.clone()));
+            }
+            if has_custom_binary {
+                let (installed, version, message) = probe_custom_instance_binary(driver, cfg).await;
+                if let Some(obj) = cloned.as_object_mut() {
+                    obj.insert("installed".to_owned(), Value::Bool(installed));
+                    obj.insert(
+                        "version".to_owned(),
+                        version.map_or(Value::Null, Value::String),
+                    );
+                    obj.insert(
+                        "auth".to_owned(),
+                        json!({
+                            "status": if installed { "authenticated" } else { "unknown" }
+                        }),
+                    );
+                    if let Some(msg) = message {
+                        obj.insert("message".to_owned(), Value::String(msg));
+                    } else {
+                        obj.remove("message");
+                    }
+                }
+            }
+            cloned
+        } else {
+            let (installed, version, message) = probe_custom_instance_binary(driver, cfg).await;
+            let kind = driver_kind_from_wire(driver);
+            let manifest_models = services.providers.manifest_models_for(kind);
+            let models = models_to_wire_json(&manifest_models);
+            let display_name = cfg
+                .get("displayName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(driver);
+            let mut row = json!({
+                "instanceId": instance_id,
+                "driver": driver,
+                "displayName": display_name,
+                "reportsContextWindow": true,
+                "supportedRuntimeModes": [
+                    "approval-required",
+                    "auto-accept-edits",
+                    "auto",
+                    "full-access"
+                ],
+                "supportsConversationRollback": false,
+                "supportsTextGeneration": true,
+                "enabled": true,
+                "installed": installed,
+                "version": version,
+                "status": if installed { "ready" } else { "warning" },
+                "auth": {
+                    "status": if installed { "authenticated" } else { "unknown" },
+                },
+                "checkedAt": checked_at,
+                "availability": "available",
+                "models": models,
+                "slashCommands": [],
+                "skills": [],
+            });
+            if !installed
+                && let Some(msg) = message
+                && let Some(obj) = row.as_object_mut()
+            {
+                obj.insert("message".to_owned(), Value::String(msg));
+            }
+            row
+        };
+
+        apply_instance_settings_overlay(&mut provider, driver, cfg);
+        providers.push(provider);
+    }
+
+    providers
 }
 
 fn filter_resolved_keybindings(entries: Vec<Value>) -> Vec<Value> {
@@ -320,14 +660,47 @@ fn filter_resolved_keybindings(entries: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
+const PROVIDER_PROBE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn provider_instances_fingerprint(settings: &Value) -> String {
+    settings
+        .get("providerInstances")
+        .and_then(|v| serde_json::to_string(v).ok())
+        .unwrap_or_default()
+}
+
+/// Coalesces concurrent provider probes and serves fresh results within `PROVIDER_PROBE_CACHE_TTL`
+/// so startup/config subscribers never spawn duplicate waves of CLI subprocesses.
+async fn get_or_probe_server_providers(
+    services: &ServerServices,
+    settings: &Value,
+    checked_at: &str,
+    force_refresh: bool,
+) -> Vec<Value> {
+    let fingerprint = provider_instances_fingerprint(settings);
+    let mut cache = services.provider_probe_cache.lock().await;
+    if !force_refresh
+        && let Some(cached) = cache.as_ref()
+        && cached.settings_fingerprint == fingerprint
+        && cached.probed_at.elapsed() < PROVIDER_PROBE_CACHE_TTL
+    {
+        return cached.providers.clone();
+    }
+    let providers = build_server_providers(services, settings, checked_at).await;
+    *cache = Some(crate::state::CachedProviderSnapshot {
+        settings_fingerprint: fingerprint,
+        probed_at: std::time::Instant::now(),
+        providers: providers.clone(),
+    });
+    providers
+}
+
 pub(crate) async fn server_get_config(services: &ServerServices) -> ServerResult<Value> {
     let checked_at = iso8601(Utc::now());
-    let raw_providers = services.providers.probe_all_with_models().await;
-    let providers: Vec<Value> = raw_providers
-        .iter()
-        .map(|desc| provider_descriptor_to_server_provider(desc, &checked_at))
-        .collect();
-    let settings = redact_settings_secrets(&read_settings(services)?);
+    let raw_settings = read_settings(services)?;
+    let providers =
+        get_or_probe_server_providers(services, &raw_settings, &checked_at, false).await;
+    let settings = redact_settings_secrets(&raw_settings);
     let keybindings = filter_resolved_keybindings(read_keybindings(services)?);
     let speech_caps = SpeechPlatformCapabilities::detect();
     let speech_models = services.speech_models.list_models().unwrap_or_default();
@@ -393,7 +766,7 @@ pub(crate) fn server_get_settings(services: &ServerServices) -> ServerResult<Val
     Ok(redact_settings_secrets(&read_settings(services)?))
 }
 
-pub(crate) fn server_update_settings(
+pub(crate) async fn server_update_settings(
     services: &ServerServices,
     payload: &Value,
 ) -> ServerResult<Value> {
@@ -402,9 +775,75 @@ pub(crate) fn server_update_settings(
         .or_else(|| payload.get("settings"))
         .unwrap_or(payload);
     let mut current = read_settings(services)?;
-    merge_json_patch(&mut current, patch);
+    if patch.is_object() {
+        merge_json_patch(&mut current, patch);
+    }
+
+    let mut providers_changed = patch
+        .as_object()
+        .is_some_and(|obj| obj.contains_key("providerInstances") || obj.contains_key("providers"));
+
+    if let Some(mutation) = payload
+        .get("providerInstanceMutation")
+        .and_then(Value::as_object)
+    {
+        providers_changed = true;
+        let operation = mutation
+            .get("operation")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if let Some(instance_id) = mutation
+            .get("instanceId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && let Some(root) = current.as_object_mut()
+        {
+            let instances = root
+                .entry("providerInstances".to_owned())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if !instances.is_object() {
+                *instances = Value::Object(Map::new());
+            }
+            if let Some(map) = instances.as_object_mut() {
+                match operation {
+                    "remove" => {
+                        map.remove(instance_id);
+                    }
+                    "create" | "upsert" => {
+                        if let Some(instance) = mutation.get("instance") {
+                            map.insert(instance_id.to_owned(), instance.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     write_settings(services, &current)?;
-    Ok(redact_settings_secrets(&current))
+    let redacted = redact_settings_secrets(&current);
+    let _ = services.config_events.send(json!({
+        "version": 1,
+        "type": "settingsUpdated",
+        "payload": {
+            "settings": redacted,
+        },
+    }));
+
+    if providers_changed {
+        let checked_at = iso8601(Utc::now());
+        let providers = get_or_probe_server_providers(services, &current, &checked_at, true).await;
+        let _ = services.config_events.send(json!({
+            "version": 1,
+            "type": "providerStatuses",
+            "payload": {
+                "providers": providers,
+            },
+        }));
+    }
+
+    Ok(redacted)
 }
 
 pub(crate) fn server_upsert_keybinding(
@@ -416,7 +855,16 @@ pub(crate) fn server_upsert_keybinding(
     bindings.retain(|entry| entry.get("command").and_then(Value::as_str) != Some(command));
     bindings.push(payload.clone());
     write_keybindings(services, &bindings)?;
-    Ok(json!({ "keybindings": bindings }))
+    let resolved = filter_resolved_keybindings(bindings.clone());
+    let _ = services.config_events.send(json!({
+        "version": 1,
+        "type": "keybindingsUpdated",
+        "payload": {
+            "keybindings": resolved,
+            "issues": [],
+        },
+    }));
+    Ok(json!({ "keybindings": bindings, "issues": [] }))
 }
 
 pub(crate) fn server_remove_keybinding(
@@ -428,9 +876,19 @@ pub(crate) fn server_remove_keybinding(
     let before = bindings.len();
     bindings.retain(|entry| entry.get("command").and_then(Value::as_str) != Some(command));
     write_keybindings(services, &bindings)?;
+    let resolved = filter_resolved_keybindings(bindings.clone());
+    let _ = services.config_events.send(json!({
+        "version": 1,
+        "type": "keybindingsUpdated",
+        "payload": {
+            "keybindings": resolved,
+            "issues": [],
+        },
+    }));
     Ok(json!({
         "removed": bindings.len() != before,
         "keybindings": bindings,
+        "issues": [],
     }))
 }
 
@@ -448,13 +906,15 @@ pub(crate) fn server_probe(services: &ServerServices) -> Value {
 
 pub(crate) async fn server_refresh_providers(services: &ServerServices) -> ServerResult<Value> {
     let checked_at = iso8601(Utc::now());
-    let providers: Vec<Value> = services
-        .providers
-        .probe_all_with_models()
-        .await
-        .iter()
-        .map(|desc| provider_descriptor_to_server_provider(desc, &checked_at))
-        .collect();
+    let settings = read_settings(services)?;
+    let providers = get_or_probe_server_providers(services, &settings, &checked_at, true).await;
+    let _ = services.config_events.send(json!({
+        "version": 1,
+        "type": "providerStatuses",
+        "payload": {
+            "providers": providers,
+        },
+    }));
     Ok(json!({ "providers": providers }))
 }
 
@@ -463,8 +923,11 @@ pub(crate) async fn server_update_provider(
     payload: &Value,
 ) -> ServerResult<Value> {
     let mut settings = read_settings(services)?;
-    let provider_id =
-        opt_str(payload, &["providerInstanceId", "providerId", "provider"]).unwrap_or("default");
+    let provider_id = opt_str(
+        payload,
+        &["instanceId", "providerInstanceId", "providerId", "provider"],
+    )
+    .unwrap_or("default");
     if let Some(root) = settings.as_object_mut() {
         let providers_map = root
             .entry("providers".to_owned())
@@ -474,7 +937,15 @@ pub(crate) async fn server_update_provider(
         }
     }
     write_settings(services, &settings)?;
-    let providers = services.providers.probe_all_with_models().await;
+    let checked_at = iso8601(Utc::now());
+    let providers = get_or_probe_server_providers(services, &settings, &checked_at, true).await;
+    let _ = services.config_events.send(json!({
+        "version": 1,
+        "type": "providerStatuses",
+        "payload": {
+            "providers": providers,
+        },
+    }));
     Ok(json!({
         "ok": true,
         "providerInstanceId": provider_id,
@@ -1116,7 +1587,7 @@ pub(crate) fn server_report_client_activity(services: &ServerServices, payload: 
     let event = TraceEvent::debug("rom_server::ws", "client activity reported")
         .with_field("activity", payload.clone());
     let _ = services.traces.write_event(&event);
-    json!({ "ok": true })
+    Value::Null
 }
 
 // ---------------------------------------------------------------- ACP Registry & Providers
@@ -1720,23 +2191,145 @@ pub(crate) async fn device_detail(
 
 // ---------------------------------------------------------------- Assets & Attachments
 
-pub(crate) fn assets_create_url(services: &ServerServices, payload: &Value) -> ServerResult<Value> {
+fn resolve_asset_request_path(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<(PathBuf, Option<String>, bool)> {
+    if let Some(resource) = payload.get("resource").and_then(Value::as_object) {
+        let tag = resource.get("_tag").and_then(Value::as_str).unwrap_or("");
+        let download = resource
+            .get("disposition")
+            .and_then(Value::as_str)
+            .is_some_and(|d| d == "attachment");
+        match tag {
+            "draft-workspace-file" => {
+                let cwd = resource.get("cwd").and_then(Value::as_str).ok_or_else(|| {
+                    ServerError::InvalidRequest("missing resource.cwd".to_owned())
+                })?;
+                let rel = resource
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        ServerError::InvalidRequest("missing resource.path".to_owned())
+                    })?;
+                let joined = Path::new(cwd).join(rel);
+                return Ok((joined, None, download));
+            }
+            "workspace-file" | "media-file" => {
+                let rel = resource
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        ServerError::InvalidRequest("missing resource.path".to_owned())
+                    })?;
+                let rel_path = Path::new(rel);
+                if rel_path.is_absolute() {
+                    return Ok((rel_path.to_path_buf(), None, download));
+                }
+                if let Some(tid) = resource.get("threadId").and_then(Value::as_str)
+                    && let Ok(cwd) = crate::ws::orchestration::resolve_thread_cwd(services, tid)
+                {
+                    return Ok((cwd.join(rel_path), None, download));
+                }
+                return Ok((rel_path.to_path_buf(), None, download));
+            }
+            "project-favicon" => {
+                let cwd = resource.get("cwd").and_then(Value::as_str).ok_or_else(|| {
+                    ServerError::InvalidRequest("missing resource.cwd".to_owned())
+                })?;
+                let root = Path::new(cwd);
+                if let Some(explicit) = resource
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let candidate = root.join(explicit);
+                    if candidate.is_file() {
+                        return Ok((candidate, None, false));
+                    }
+                }
+                for candidate_rel in [
+                    "favicon.ico",
+                    "favicon.png",
+                    "favicon.svg",
+                    "public/favicon.ico",
+                    "public/favicon.png",
+                    "public/favicon.svg",
+                    "app/favicon.ico",
+                    "assets/favicon.png",
+                ] {
+                    let candidate = root.join(candidate_rel);
+                    if candidate.is_file() {
+                        return Ok((candidate, None, false));
+                    }
+                }
+                return Err(ServerError::NotFound(format!(
+                    "project favicon not found in `{cwd}`"
+                )));
+            }
+            "attachment" => {
+                let attachment_id = resource
+                    .get("attachmentId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        ServerError::InvalidRequest("missing resource.attachmentId".to_owned())
+                    })?;
+                let path = services.attachments.resolve_file(attachment_id)?;
+                let file_name = resource
+                    .get("fileName")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                return Ok((path, file_name, download));
+            }
+            _ => {}
+        }
+    }
     let path = req_str(payload, &["path", "filePath"], "path")?;
-    if path.contains('\0') {
+    let download = opt_bool(payload, &["download"]).unwrap_or(false);
+    let file_name = opt_str(payload, &["fileName", "filename"]).map(str::to_owned);
+    Ok((PathBuf::from(path), file_name, download))
+}
+
+fn safe_asset_url_segment(path: &Path, explicit_name: Option<&str>) -> String {
+    let raw = explicit_name
+        .or_else(|| path.file_name().and_then(|n| n.to_str()))
+        .unwrap_or("asset");
+    let cleaned: String = raw
+        .chars()
+        .filter(|ch| !matches!(ch, '/' | '\\' | '?' | '#' | '\0') && !ch.is_whitespace())
+        .take(128)
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "asset".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+pub(crate) fn assets_create_url(services: &ServerServices, payload: &Value) -> ServerResult<Value> {
+    let (target_path, explicit_file_name, download) =
+        resolve_asset_request_path(services, payload)?;
+    let path_str = target_path.to_string_lossy();
+    if path_str.contains('\0') {
         return Err(ServerError::Forbidden(
             "asset path must not contain NUL bytes".to_owned(),
         ));
     }
-    let canonical_target = dunce::canonicalize(Path::new(path)).map_err(|err| {
+    let canonical_target = dunce::canonicalize(&target_path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
-            ServerError::NotFound(format!("asset `{path}` not found"))
+            ServerError::NotFound(format!("asset `{path_str}` not found"))
         } else {
-            ServerError::Forbidden(format!("asset path `{path}` cannot be resolved"))
+            ServerError::Forbidden(format!("asset path `{path_str}` cannot be resolved"))
         }
     })?;
     let canonical_state_dir = dunce::canonicalize(&services.config.state_dir)
         .unwrap_or_else(|_| rom_vcs::canonicalize(&services.config.state_dir));
-    if canonical_target.starts_with(&canonical_state_dir)
+    let canonical_attachments_dir =
+        dunce::canonicalize(services.config.state_dir.join("attachments"))
+            .unwrap_or_else(|_| canonical_state_dir.join("attachments"));
+    let is_attachment_file = canonical_target.starts_with(&canonical_attachments_dir);
+    if (!is_attachment_file && canonical_target.starts_with(&canonical_state_dir))
         || canonical_target.starts_with(Path::new("/dev/fd"))
     {
         return Err(ServerError::Forbidden(
@@ -1749,17 +2342,21 @@ pub(crate) fn assets_create_url(services: &ServerServices, payload: &Value) -> S
         .clamp(1, 86_400) as i64;
     let expires_at = Utc::now() + TimeDelta::seconds(ttl_seconds);
     let options = SignAssetOptions {
-        download: opt_bool(payload, &["download"]).unwrap_or(false),
-        file_name: opt_str(payload, &["fileName", "filename"]).map(str::to_owned),
+        download,
+        file_name: explicit_file_name.clone(),
         mime_type: opt_str(payload, &["mimeType"]).map(str::to_owned),
     };
     let signed = services
         .asset_signer
         .sign_path(&canonical_target, expires_at, options)?;
+    let segment = safe_asset_url_segment(&canonical_target, explicit_file_name.as_deref());
+    let relative_url = format!("{}/{segment}", signed.relative_url);
     Ok(json!({
-        "url": signed.relative_url,
+        "relativeUrl": relative_url,
+        "url": relative_url,
         "token": signed.token,
-        "expiresAt": iso8601(signed.claims.expires_at),
+        "expiresAt": signed.claims.expires_at.timestamp_millis(),
+        "sourcePath": canonical_target.to_string_lossy(),
     }))
 }
 
@@ -2483,5 +3080,110 @@ mod tests {
         // No provider exposes quota windows locally, so none are reported.
         assert_eq!(codex["windowsSupported"], false);
         assert_eq!(codex["windows"], json!([]));
+    }
+
+    #[test]
+    fn default_provider_descriptors_map_to_canonical_wire_instance_ids() {
+        let checked_at = "2026-12-06T12:00:00Z";
+        let cases = [
+            (
+                "claude:default",
+                ProviderDriverKind::Claude,
+                "claudeAgent",
+                "claudeAgent",
+                true,
+            ),
+            (
+                "codex:default",
+                ProviderDriverKind::Codex,
+                "codex",
+                "codex",
+                true,
+            ),
+            (
+                "opencode:default",
+                ProviderDriverKind::OpenCode,
+                "opencode",
+                "opencode",
+                false,
+            ),
+            (
+                "antigravity:default",
+                ProviderDriverKind::Antigravity,
+                "antigravity",
+                "antigravity",
+                false,
+            ),
+            (
+                "kiro:default",
+                ProviderDriverKind::Kiro,
+                "kiro",
+                "kiro",
+                false,
+            ),
+            ("pi:default", ProviderDriverKind::Pi, "pi", "pi", false),
+            (
+                "replay:default",
+                ProviderDriverKind::Replay,
+                "replay",
+                "replay",
+                true,
+            ),
+        ];
+        for (raw_id, kind, expected_id, expected_driver, default_enabled) in cases {
+            let desc = ProviderDescriptor {
+                provider_instance_id: raw_id.to_owned(),
+                driver_kind: kind,
+                display_name: expected_driver.to_owned(),
+                available: true,
+                executable_path: None,
+                version: Some("1.0.0".to_owned()),
+                capabilities: Default::default(),
+                runtime_modes: vec![ProviderRuntimeMode::Auto],
+                models: Vec::new(),
+                constraints: vec!["some hint".to_owned()],
+            };
+            let wire = provider_descriptor_to_server_provider(&desc, checked_at);
+            assert_eq!(wire["instanceId"], expected_id);
+            assert_eq!(wire["driver"], expected_driver);
+            assert_eq!(wire["enabled"], default_enabled);
+            assert_eq!(wire["installed"], true);
+            assert_eq!(
+                wire["status"],
+                if default_enabled { "ready" } else { "disabled" }
+            );
+            assert!(wire.get("message").is_none());
+        }
+    }
+
+    #[test]
+    fn configured_acp_mistral_vibe_resolves_vibe_binary_candidates_and_overlay() {
+        let cfg = json!({
+            "driver": "acpRegistry",
+            "enabled": true,
+            "displayName": "Mistral Vibe",
+            "config": {
+                "agentId": "mistral-vibe",
+                "registryIconUrl": "https://example.com/vibe.svg"
+            }
+        });
+        let (explicit, candidates) =
+            candidate_binaries_for_configured_instance("acpRegistry", &cfg);
+        assert!(explicit.is_none());
+        assert_eq!(candidates, vec!["vibe-acp", "vibe", "mistral-vibe"]);
+
+        let mut row = json!({
+            "instanceId": "acpRegistry_mistral_vibe",
+            "driver": "acpRegistry",
+            "displayName": "acpRegistry",
+            "enabled": false,
+            "installed": true,
+            "status": "disabled",
+        });
+        apply_instance_settings_overlay(&mut row, "acpRegistry", &cfg);
+        assert_eq!(row["enabled"], true);
+        assert_eq!(row["status"], "ready");
+        assert_eq!(row["displayName"], "Mistral Vibe");
+        assert_eq!(row["iconUrl"], "https://example.com/vibe.svg");
     }
 }

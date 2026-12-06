@@ -2,6 +2,22 @@
 
 All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/t3code`) are documented in this file.
 
+## Romulus `v0.2.4` — Windows Silent Subprocess Fix, Single-Process Lifecycle, Provider Status Parity & Interactive Obsidian-Prism Optics
+
+- **Zero Popup Console Windows & Single-Process Discipline (`crates/*`, `apps/desktop-tauri`):**
+  - Applied Windows `CREATE_NO_WINDOW` (`0x0800_0000`) to every background subprocess spawn across `rom-providers` (`SpawnSpec::command`, `read_version`), `rom-vcs` (`git`), `rom-runtime` (`adb`), `rom-cli` (`tailscale`), and `rom-desktop` (`powershell.exe` clipboard helper, speech helper) so the Tauri v2 GUI binary never pops up blank Windows console frames.
+  - Added single-flight provider probe coalescing and a 15-second probe cache on `ServerServices` so concurrent config subscribers and refreshes never launch duplicate CLI subprocess waves, plus clean `RunEvent::Exit` shutdown of the single embedded in-process `rom-server`.
+  - Prevented Cursor's `agent` fallback binary from colliding with Grok's `agent.exe`, and added CLI version probing with fast local HTTP timeout to OpenCode.
+- **Provider Status Resolution, `providerInstances` Hydration & RPC Wire Parity (`crates/rom-server`):**
+  - Mapped default built-in provider instances (`codex:default` → `codex`, `claude:default` → `claudeAgent`, `opencode:default` → `opencode`, `antigravity:default` → `antigravity`, `kiro:default` → `kiro`, `pi:default` → `pi`, `replay:default` → `replay`) to canonical wire `ProviderInstanceId`s and added bidirectional lookup in `resolve_provider_adapter`, eliminating stuck _"Checking provider status"_ rows and _"This provider instance is no longer available on this device."_ errors.
+  - Hydrated and probed configured `settings.providerInstances` (including ACP registry agents such as Mistral Vibe via `vibe-acp` / `vibe`, custom `binaryPath`, `enabled`, `displayName`, `accentColor`, and icons), wired `providerInstanceMutation` (`create`/`upsert`/`remove`) into `server.updateSettings`, and added live `SubscribeServerConfig` event broadcasts (`providerStatuses`, `settingsUpdated`, `keybindingsUpdated`).
+  - Fixed wire schema mismatches that caused continuous frontend retries: `server.reportClientActivity` (`null`), `vcs.refreshBranch` (`null`), `subscribeVcsBranch` (`VcsBranchStatus`), `vcs.listRefs` (`VcsListRefsResult`), `vcs.refreshStatus` (`VcsRefreshStatusResult`), `projects.readFile` (`byteLength` / `truncated`), `review.getDiffPreview` (`ReviewDiffPreviewResult`), and `assets.createUrl` (`AssetResource` + `/api/assets/{token}/{filename}` route handling).
+- **Obsidian-Prism Cursor-Reactive Composer Glow & Interactive Background Wavefield (`apps/web`):**
+  - Replaced the static composer top/bottom gradient bars with `ComposerPrismRim` — a pointer-tracking optical refraction rim around the rounded chatbox border with proximity illumination, multi-stop spectral dispersion, inner glass caustic sheen, focus/click specular wave pulses, Theme Studio accent/light-dark harmonization, and `0fps` idle sleep at rest.
+  - Upgraded `RomulusBackdropLayer` with an interactive monospace glyph wavefield canvas featuring organic cloud drift, pointer hover glow wake, velocity-scaled expanding circular wave ripples, click shockwaves, character shimmer on wavefronts, and automatic `0fps` pause on blur, hidden tab, or `prefers-reduced-motion`.
+
+---
+
 ## Romulus `v0.2.3` — Full `0.1.15` Frontend Parity on Tauri v2 + Pure Rust, Obsidian-Prism Theme Studio, Frameless Window Chrome & Wire Alignment
 
 ### Published Release: [`v0.2.3`](https://github.com/lucasram20/Romulus/releases/tag/v0.2.3)

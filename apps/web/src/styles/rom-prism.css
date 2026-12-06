@@ -353,8 +353,15 @@ html[data-rom-backdrop-active="true"] [data-slot="sidebar-inner"] {
   inset: 0;
 }
 
-/* 1. Monospace alphanumeric glyph matrix (seamless static SVG tile, masked softly) */
-.rom-backdrop-layer > [data-rom-glyph-layer] {
+.rom-backdrop-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* 1. Static SVG fallback only when glyph layer is non-canvas */
+.rom-backdrop-layer > div[data-rom-glyph-layer] {
   opacity: 0.085;
   background-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='248'%20height='112'%20viewBox='0%200%20248%20112'%3E%3Cg%20font-family='ui-monospace,SFMono-Regular,Menlo,Consolas,monospace'%20font-size='9.5'%20fill='%23cbd5e1'%20letter-spacing='0.8'%3E%3Ctext%20x='0'%20y='14'%20opacity='0.62'%3E9r4K7mQ2vX8pL1nT5wH3zB6cJ0yF8qR2mL%3C/text%3E%3Ctext%20x='0'%20y='30'%20opacity='0.48'%3EaB3dR8kN2sW9eV4xP6uG1mY7tC5hK9nW4p%3C/text%3E%3Ctext%20x='0'%20y='46'%20opacity='0.78'%3E7qM0fZ4jU8rE2nK9bX5wA3vD6sP1cH8tY0%3C/text%3E%3Ctext%20x='0'%20y='62'%20opacity='0.52'%3EcH6pT2xW7gS4kV9mQ1nR8zL3eY0bN5uJ7w%3C/text%3E%3Ctext%20x='0'%20y='78'%20opacity='0.70'%3E4vN9yG1bC5hJ0dF6wK2tM8uX3rA7pS2eQ9%3C/text%3E%3Ctext%20x='0'%20y='94'%20opacity='0.44'%3EsP8eW3qL7nU2kZ5cV9xR1mB4gT6yD0fA3k%3C/text%3E%3Ctext%20x='0'%20y='110'%20opacity='0.66'%3E2dX5tF9wB3mH7vJ1pK6rN0zQ4sC8gL6xV1%3C/text%3E%3C/g%3E%3C/svg%3E");
   background-repeat: repeat;
@@ -373,7 +380,7 @@ html[data-rom-backdrop-active="true"] [data-slot="sidebar-inner"] {
   );
 }
 
-html:not(.dark) .rom-backdrop-layer > [data-rom-glyph-layer] {
+html:not(.dark) .rom-backdrop-layer > div[data-rom-glyph-layer] {
   opacity: 0.05;
   filter: invert(1);
 }
@@ -476,22 +483,25 @@ html:not(.dark) .rom-backdrop-layer > [data-rom-horizon-layer] {
 }
 
 /* ---- Chat Input Prismatic Spectral Hover / Focus Effect -------------- */
-/* Zero continuous repaint: dormant (opacity: 0) at rest; smooth 220ms
-   spectral refraction hairline along both top and bottom borders on
-   :hover or :focus-within of the chat composer. */
+/* Cursor-reactive optical border rim rendered by ComposerPrismRim canvas
+   with 0fps idle sleep at rest. Static top/bottom hairline bars act purely
+   as a prefers-reduced-motion fallback so they never clash with the live rim. */
 
 [data-chat-composer-main-surface="true"] {
   transition: box-shadow 220ms ease-out;
 }
 
-[data-chat-composer-main-surface="true"]:hover,
-[data-chat-composer-main-surface="true"]:focus-within {
-  box-shadow:
-    0 0 24px -8px oklch(0.68 0.18 242 / 34%),
-    0 0 14px -6px oklch(0.8 0.16 78 / 22%);
+.rom-composer-prism-canvas {
+  position: absolute;
+  inset: -14px;
+  width: calc(100% + 28px);
+  height: calc(100% + 28px);
+  z-index: 30;
+  pointer-events: none;
 }
 
 [data-chat-composer-main-surface="true"] > [data-rom-composer-prism] {
+  display: none;
   position: absolute;
   left: 16px;
   right: 16px;
@@ -538,14 +548,29 @@ html:not(.dark) .rom-backdrop-layer > [data-rom-horizon-layer] {
   box-shadow: 0 0 8px 0 oklch(0.76 0.17 228 / 45%);
 }
 
-[data-chat-composer-main-surface="true"]:hover > [data-rom-composer-prism],
-[data-chat-composer-main-surface="true"]:focus-within > [data-rom-composer-prism] {
-  opacity: 1;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  [data-chat-composer-main-surface="true"],
+  .rom-composer-prism-canvas {
+    display: none;
+  }
+
   [data-chat-composer-main-surface="true"] > [data-rom-composer-prism] {
+    display: block;
+    transition: none;
+  }
+
+  [data-chat-composer-main-surface="true"]:hover,
+  [data-chat-composer-main-surface="true"]:focus-within {
+    box-shadow:
+      0 0 24px -8px oklch(0.68 0.18 242 / 34%),
+      0 0 14px -6px oklch(0.8 0.16 78 / 22%);
+  }
+
+  [data-chat-composer-main-surface="true"]:hover > [data-rom-composer-prism],
+  [data-chat-composer-main-surface="true"]:focus-within > [data-rom-composer-prism] {
+    opacity: 1;
+  }
+
+  [data-chat-composer-main-surface="true"] {
     transition: none;
   }
 }

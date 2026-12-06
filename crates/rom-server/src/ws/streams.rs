@@ -322,8 +322,9 @@ pub(crate) async fn run_stream(
         }
 
         WsRpcMethod::SubscribeServerConfig => {
+            let mut rx = services.config_events.subscribe();
             let config = server_get_config(services).await?;
-            if emitter
+            if !emitter
                 .send_chunk(json!({
                     "version": 1,
                     "type": "snapshot",
@@ -331,7 +332,33 @@ pub(crate) async fn run_stream(
                 }))
                 .await
             {
-                emitter.wait_cancelled().await;
+                return Ok(());
+            }
+            loop {
+                tokio::select! {
+                    () = emitter.wait_cancelled() => break,
+                    event = rx.recv() => {
+                        match event {
+                            Ok(chunk) => {
+                                if !emitter.send_chunk(chunk).await {
+                                    break;
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                if let Ok(fresh) = server_get_config(services).await
+                                    && !emitter.send_chunk(json!({
+                                        "version": 1,
+                                        "type": "snapshot",
+                                        "config": fresh,
+                                    })).await
+                                {
+                                    break;
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                }
             }
             Ok(())
         }
@@ -476,20 +503,20 @@ pub(crate) async fn run_stream(
             let git = GitClient::new();
             let chunk = if git.is_repository(&cwd).await {
                 let status = git.status(&cwd).await.map_err(VcsError::from)?;
+                let ref_name = status
+                    .branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned);
                 json!({
-                    "cwd": cwd.to_string_lossy(),
-                    "isGitRepository": true,
-                    "branch": status.branch,
-                    "upstream": status.upstream,
-                    "ahead": status.ahead,
-                    "behind": status.behind,
-                    "headSha": status.head_sha,
+                    "refName": ref_name,
+                    "isRepo": true,
                 })
             } else {
                 json!({
-                    "cwd": cwd.to_string_lossy(),
-                    "isGitRepository": false,
-                    "branch": Value::Null,
+                    "refName": Value::Null,
+                    "isRepo": false,
                 })
             };
             if emitter.send_chunk(chunk).await {

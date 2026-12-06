@@ -323,6 +323,11 @@ impl GitClient {
         }
 
         let mut command = Command::new(&self.executable);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
         command
             .current_dir(cwd)
             .args(&invocation.args)

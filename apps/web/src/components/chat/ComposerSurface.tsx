@@ -1,6 +1,7 @@
 import type { ComponentProps } from "react";
 
 import { cn } from "~/lib/utils";
+import { ComposerPrismRim } from "./ComposerPrismRim";
 
 function Shell({
   contextRow = false,
@@ -65,6 +66,7 @@ function Main({ className, children, ...props }: ComponentProps<"div">) {
       )}
       {...props}
     >
+      <ComposerPrismRim />
       <span aria-hidden="true" data-rom-composer-prism="top" />
       <span aria-hidden="true" data-rom-composer-prism="bottom" />
       {children}

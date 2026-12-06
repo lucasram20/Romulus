@@ -480,10 +480,13 @@ fn copy_image_path_to_os_clipboard(canonical_path: &Path) -> DesktopResult<()> {
     }
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let script = "Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $img = [System.Drawing.Image]::FromFile($env:ROM_CLIPBOARD_PATH); try { [System.Windows.Forms.Clipboard]::SetImage($img) } finally { $img.Dispose() }";
         let status = std::process::Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("ROM_CLIPBOARD_PATH", canonical_path)
+            .creation_flags(CREATE_NO_WINDOW)
             .status()
             .map_err(|err| {
                 DesktopError::Unavailable(format!(

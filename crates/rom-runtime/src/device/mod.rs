@@ -412,7 +412,9 @@ impl DeviceBridge {
     /// booted emulator AVD names when available.
     pub async fn list_android_devices(&self) -> RuntimeResult<Vec<DeviceDescriptor>> {
         let adb = self.resolve_adb()?;
-        let output = Command::new(&adb).args(["devices", "-l"]).output().await?;
+        let mut command = Command::new(&adb);
+        configure_no_window(&mut command);
+        let output = command.args(["devices", "-l"]).output().await?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(RuntimeError::Internal(format!(
@@ -437,7 +439,9 @@ impl DeviceBridge {
     /// Lists iOS simulators by executing `xcrun simctl list devices -j` directly without a shell.
     pub async fn list_ios_devices(&self) -> RuntimeResult<Vec<DeviceDescriptor>> {
         let xcrun = self.resolve_xcrun()?;
-        let output = Command::new(xcrun)
+        let mut command = Command::new(xcrun);
+        configure_no_window(&mut command);
+        let output = command
             .args(["simctl", "list", "devices", "-j"])
             .output()
             .await?;
@@ -554,14 +558,18 @@ impl DeviceBridge {
         let output = match platform {
             DevicePlatform::Android => {
                 let adb = self.resolve_adb()?;
-                Command::new(adb)
+                let mut command = Command::new(adb);
+                configure_no_window(&mut command);
+                command
                     .args(["-s", valid_id, "exec-out", "screencap", "-p"])
                     .output()
                     .await?
             }
             DevicePlatform::Ios => {
                 let xcrun = self.resolve_xcrun()?;
-                Command::new(xcrun)
+                let mut command = Command::new(xcrun);
+                configure_no_window(&mut command);
+                command
                     .args(["simctl", "io", valid_id, "screenshot", "--type=png", "-"])
                     .output()
                     .await?
@@ -581,9 +589,20 @@ impl DeviceBridge {
     }
 }
 
+#[cfg(windows)]
+fn configure_no_window(command: &mut Command) {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn configure_no_window(_command: &mut Command) {}
+
 async fn resolve_android_avd_name(adb: &std::path::Path, serial: &str) -> Option<String> {
     let valid_serial = validate_device_id(serial).ok()?;
-    let output = Command::new(adb)
+    let mut command = Command::new(adb);
+    configure_no_window(&mut command);
+    let output = command
         .args(["-s", valid_serial, "emu", "avd", "name"])
         .output()
         .await

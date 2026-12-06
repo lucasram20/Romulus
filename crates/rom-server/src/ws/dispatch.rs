@@ -894,9 +894,11 @@ fn dispatch_unary_boxed<'a>(
         WsRpcMethod::ServerGetSettings => {
             ready_rpc(providers_runtime::server_get_settings(services))
         }
-        WsRpcMethod::ServerUpdateSettings => ready_rpc(providers_runtime::server_update_settings(
-            services, &payload,
-        )),
+        WsRpcMethod::ServerUpdateSettings => {
+            Box::pin(
+                async move { providers_runtime::server_update_settings(services, &payload).await },
+            )
+        }
         WsRpcMethod::ServerUpsertKeybinding => ready_rpc(
             providers_runtime::server_upsert_keybinding(services, &payload),
         ),

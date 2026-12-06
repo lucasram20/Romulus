@@ -20,7 +20,7 @@ use crate::error::{ProviderError, ProviderResult};
 
 use super::process::{
     BinaryResolver, OPTION_BASE_URL, json_string, json_string_at, option_value, process_error,
-    protocol_error, str_args,
+    protocol_error, read_version, str_args,
 };
 
 const OPENCODE_KIND: ProviderDriverKind = ProviderDriverKind::OpenCode;
@@ -429,6 +429,8 @@ impl ProviderAdapter for OpencodeDriver {
             ],
         };
         if let Ok(path) = self.resolver.resolve() {
+            descriptor.version =
+                read_version(OPENCODE_KIND, &path, &str_args(&["--version"])).await;
             descriptor.executable_path = Some(path);
             descriptor.available = true;
         } else {
@@ -439,7 +441,8 @@ impl ProviderAdapter for OpencodeDriver {
         let base_url = self.base_url(&BTreeMap::new());
         if let Some(client) = self.client.as_ref() {
             let url = format!("{base_url}/config");
-            match client.get(&url).timeout(REQUEST_TIMEOUT).send().await {
+            let probe_timeout = Duration::from_millis(600);
+            match client.get(&url).timeout(probe_timeout).send().await {
                 Ok(response) if response.status().is_success() => {
                     descriptor.available = true;
                 }

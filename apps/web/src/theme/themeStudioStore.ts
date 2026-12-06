@@ -7,14 +7,8 @@ import {
 } from "./romThemePresets";
 
 /**
- * Theme studio store: holds every local, user-owned appearance setting
- * (preset, accent, corners, typography, density) and mirrors it onto
- * `document.documentElement` via `data-rom-*` attributes so static CSS in
- * `styles/rom-prism.css` can react without any repaint loop.
- *
- * When `preset === "rom-default"` and a control is still at its stock default,
- * the corresponding `data-rom-*` override is omitted so Romulus's stock 0.1.15
- * palette, primary accent, and typography remain completely untouched.
+ * Persists local Theme Studio settings and mirrors them to `data-rom-*` attributes on `<html>`.
+ * Stock `rom-default` settings omit overrides so default tokens remain untouched.
  */
 
 export const ROM_STUDIO_STORAGE_KEY = "rom-theme-studio-v1";
@@ -135,6 +129,7 @@ export function applyRomStudioSettings(
   const hasBackdropLayer =
     settings.ambientAura !== "off" ||
     settings.glyphMatrix ||
+    settings.horizonAccent ||
     (settings.backdrop.enabled && Boolean(settings.backdrop.dataUrl));
   if (hasBackdropLayer) {
     element.dataset.romBackdropActive = "true";

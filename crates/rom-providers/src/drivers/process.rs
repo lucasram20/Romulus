@@ -28,8 +28,19 @@ use crate::error::{ProviderError, ProviderResult};
 
 const TERMINATE_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
-const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_VERSION_CHARS: usize = 120;
+
+/// Suppresses console window allocation on Windows for background CLI child processes.
+#[cfg(windows)]
+pub(crate) fn configure_no_window(command: &mut tokio::process::Command) {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+/// No-op on non-Windows platforms.
+#[cfg(not(windows))]
+pub(crate) fn configure_no_window(_command: &mut tokio::process::Command) {}
 
 /// Driver option key carrying an explicit absolute path to the CLI binary.
 pub const OPTION_BINARY_PATH: &str = "binaryPath";
@@ -266,6 +277,7 @@ impl SpawnSpec {
     /// Builds the tokio command for this spec.
     pub fn command(&self) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(&self.program);
+        configure_no_window(&mut command);
         command.args(&self.args);
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);
@@ -870,6 +882,7 @@ pub async fn read_version(
     args: &[String],
 ) -> Option<String> {
     let mut command = tokio::process::Command::new(program);
+    configure_no_window(&mut command);
     command
         .args(args)
         .stdin(Stdio::null())
@@ -924,9 +937,25 @@ impl ProviderAdapter for StdioDriver {
         };
         match self.protocol.resolver().resolve() {
             Ok(path) => {
-                descriptor.version = read_version(kind, &path, &self.protocol.version_args()).await;
-                descriptor.executable_path = Some(path);
-                descriptor.available = true;
+                let version = read_version(kind, &path, &self.protocol.version_args()).await;
+                let is_grok_agent_collision = kind == ProviderDriverKind::Cursor
+                    && path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .is_some_and(|stem| stem.eq_ignore_ascii_case("agent"))
+                    && version
+                        .as_deref()
+                        .is_some_and(|ver| ver.to_ascii_lowercase().starts_with("grok "));
+                if is_grok_agent_collision {
+                    descriptor.constraints.push(
+                        "unavailable: resolved `agent` binary belongs to Grok, not cursor-agent"
+                            .to_string(),
+                    );
+                } else {
+                    descriptor.version = version;
+                    descriptor.executable_path = Some(path);
+                    descriptor.available = true;
+                }
             }
             Err(error) => {
                 descriptor.constraints.push(format!("unavailable: {error}"));
