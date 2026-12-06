@@ -335,7 +335,7 @@ pub(crate) async fn server_get_config(services: &ServerServices) -> ServerResult
         .ok()
         .map(|p| p.to_string_lossy().into_owned())
         .filter(|p| !p.trim().is_empty())
-        .unwrap_or_else(|_| {
+        .unwrap_or_else(|| {
             let fallback = services.config.state_dir.to_string_lossy().into_owned();
             if fallback.trim().is_empty() {
                 ".".to_owned()
