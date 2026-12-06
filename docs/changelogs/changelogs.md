@@ -4,6 +4,16 @@ All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/
 
 ## Milestone 2 — Pure Rust Backend, Tauri v2 Desktop & Astro + React Frontend (`v0.2.0`)
 
+### Verified Cross-Platform CI & Measured Artifact Sizes
+
+- **Full-Workspace CI Run:** [#47600333029](https://github.com/lucasram20/Romulus/actions/runs/47600333029) (**7/7 green** across Linux, macOS, Windows, Web Astro, Typecheck, Mobile Contracts, and Privacy Audit with `0` violations across 3,728 files).
+- **Full 5-Platform Packaging Verification Run:** [#47600364543](https://github.com/lucasram20/Romulus/actions/runs/47600364543) (**7/7 green**, `SHA256SUMS` verified across all 10 artifacts — 92%–97% desktop installer size reduction vs Electron `v0.1.15`):
+  - **Windows (x64 — Tauri v2 NSIS + Native CLI):** `Romulus-Setup-*-x64.exe` (**5.79 MB**, down from `209.31 MB` — **-97.2%**), `rom-*-win32-x64.zip` (**5.57 MB**, zero Node.js)
+  - **macOS (Apple Silicon — Tauri v2 DMG/ZIP + Native CLI):** `Romulus-*-arm64.dmg` (**8.29 MB**, down from `222.63 MB` — **-96.3%**), `Romulus-*-arm64.zip` (**7.61 MB**, down from `215.73 MB` — **-96.5%**), `rom-*-darwin-arm64.tar.gz` (**5.14 MB**)
+  - **Linux (x64 — Tauri v2 DEB/AppImage + Native CLI):** `Romulus-*-amd64.deb` (**9.94 MB**, down from `200.14 MB` — **-95.0%**), `Romulus-*-x86_64.AppImage` (**18.89 MB**, down from `238.45 MB` — **-92.1%**), `rom-*-linux-x64.tar.gz` (**5.94 MB**)
+  - **Android (arm64 — Unchanged React Native / Expo):** `Romulus-*-android-arm64.apk` (**103 MB**)
+  - **iOS (arm64 — Unchanged React Native / Expo Unsigned IPA):** `Romulus-*-ios-unsigned.ipa` (**45 MB**)
+
 ### Architecture & Full-Stack Rewrite (Desktop, CLI & Web)
 
 - **Pure Rust Backend Workspace (`crates/*`, Rust edition 2024, zero bundled Node.js runtime):**

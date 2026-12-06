@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/branch-dev--nightly-7c3aed?style=for-the-badge&logo=git&logoColor=white" alt="Branch: dev-nightly" />
+  <img src="https://img.shields.io/badge/version-v0.2.0-7c3aed?style=for-the-badge&logo=git&logoColor=white" alt="Version: v0.2.0" />
   <img src="https://img.shields.io/badge/Rust-000000?style=for-the-badge&logo=rust&logoColor=white" alt="Rust" />
   <img src="https://img.shields.io/badge/Tauri_v2-24C8D8?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/Astro-BC52EE?style=for-the-badge&logo=astro&logoColor=white" alt="Astro" />
@@ -40,7 +40,7 @@
   <a href="./docs/changelogs/changelogs.md">Changelog</a>
 </p>
 
-> **Development Branch (`dev-nightly`):** This branch hosts **Milestone 2** — the **Tauri v2 + Rust** backend/desktop rewrite (Windows, macOS, and Linux) and **Astro + React** frontend port — keeping `main` cleanly on the stable `v0.1.x` release line. The **Android and iOS mobile apps (`apps/mobile`) keep their existing React Native / Expo + Kotlin / Swift tech stack** and stay wire-compatible with the Rust backend.
+> **Milestone 2 (`v0.2.0`):** Romulus Desktop and Backend run on **Tauri v2 + pure Rust** (Windows, macOS, and Linux) with a static **Astro + React** frontend and zero bundled Electron or Node.js runtime, while **Android and iOS Mobile (`apps/mobile`) stay on React Native / Expo + Kotlin / Swift** and remain 100% wire-compatible. The previous Electron/Node `v0.1.x` codebase is archived on the [`legacy/v0.1-electron-main`](https://github.com/lucasram20/Romulus/tree/legacy/v0.1-electron-main) branch.
 
 > **Unofficial Fork Notice:** Romulus is an independent, unofficial fork of the MIT-licensed source code of [`pingdotgg/t3code`](https://github.com/pingdotgg/t3code). It is **not affiliated with, endorsed by, or maintained by T3 Tools, Inc.** All T3 brand marks, logos, wordmarks, and application icons have been removed and replaced with original Romulus branding. Upstream MIT copyright and permission notices are preserved verbatim in [LICENSE](./LICENSE).
 
@@ -104,14 +104,14 @@ Local-only developer diagnostics remain completely intact:
 
 Every tagged release (`v*`) or manual release dispatch runs on free GitHub-hosted Actions runners (`windows-latest`, `macos-latest`, `ubuntu-24.04`, `ubuntu-latest`) gated by `pnpm run audit:privacy` and publishes verified artifacts to [GitHub Releases](https://github.com/lucasram20/Romulus/releases):
 
-| Platform                  | Target / Format           | Artifact                                                     |
-| ------------------------- | ------------------------- | ------------------------------------------------------------ |
-| **Windows (x64)**         | NSIS Installer            | `Romulus-Setup-<version>-x64.exe`                            |
-| **macOS (Apple Silicon)** | Disk Image & Archive      | `Romulus-<version>-arm64.dmg`, `Romulus-<version>-arm64.zip` |
-| **Linux (x64)**           | AppImage & Debian Package | `Romulus-x86_64.AppImage`, `Romulus-<version>-amd64.deb`     |
-| **Android (arm64)**       | Signed Release APK        | `Romulus-<version>-android-arm64.apk`                        |
-| **iOS (arm64)**           | Unsigned Sideload IPA     | `Romulus-<version>-ios-unsigned.ipa`                         |
-| **Verification**          | SHA-256 Checksums         | `SHA256SUMS`                                                 |
+| Platform                  | Target / Format                    | Artifact                                                                                             |
+| ------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| **Windows (x64)**         | Tauri v2 NSIS + Native CLI         | `Romulus-Setup-<version>-x64.exe`, `rom-<version>-win32-x64.zip`                                     |
+| **macOS (Apple Silicon)** | Tauri v2 DMG/ZIP + Native CLI      | `Romulus-<version>-arm64.dmg`, `Romulus-<version>-arm64.zip`, `rom-<version>-darwin-arm64.tar.gz`    |
+| **Linux (x64)**           | Tauri v2 AppImage/DEB + Native CLI | `Romulus-<version>-x86_64.AppImage`, `Romulus-<version>-amd64.deb`, `rom-<version>-linux-x64.tar.gz` |
+| **Android (arm64)**       | React Native Release APK           | `Romulus-<version>-android-arm64.apk`                                                                |
+| **iOS (arm64)**           | React Native Unsigned IPA          | `Romulus-<version>-ios-unsigned.ipa`                                                                 |
+| **Verification**          | SHA-256 Checksums                  | `SHA256SUMS`                                                                                         |
 
 > **Note on unsigned desktop & iOS builds:** Community GitHub Actions builds are published without paid Apple Developer / Windows Authenticode certificates. On macOS, right-click → Open (or remove quarantine); on Windows, approve SmartScreen if prompted; on iOS, sideload the unsigned `.ipa` using AltStore, SideStore, TrollStore, or Sideloadly.
 
