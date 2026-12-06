@@ -35,6 +35,14 @@ pub(crate) fn driver_supports_usage_limits_probe(driver: &str) -> bool {
     matches!(driver, "antigravity" | "codex" | "claudeAgent")
 }
 
+struct UsageProbeTarget {
+    idx: usize,
+    instance_id: String,
+    driver: String,
+    instance_cfg: Option<Value>,
+    auth: Option<Value>,
+}
+
 /// Refreshes live usage limits in parallel across all installed, enabled providers that support
 /// local quota reporting, updating each provider's `usageLimits` field in place.
 ///
@@ -52,7 +60,7 @@ pub(crate) async fn hydrate_live_usage_limits(
     }
 
     let checked_at = iso8601(Utc::now());
-    let mut targets: Vec<(usize, String, String, Option<Value>, Option<Value>)> = Vec::new();
+    let mut targets: Vec<UsageProbeTarget> = Vec::new();
 
     for (idx, provider) in providers.iter_mut().enumerate() {
         let Some(driver) = provider
@@ -102,7 +110,13 @@ pub(crate) async fn hydrate_live_usage_limits(
             .and_then(|map| map.get(&instance_id))
             .cloned();
         let auth = provider.get("auth").cloned();
-        targets.push((idx, instance_id, driver, instance_cfg, auth));
+        targets.push(UsageProbeTarget {
+            idx,
+            instance_id,
+            driver,
+            instance_cfg,
+            auth,
+        });
     }
 
     if targets.is_empty() {
@@ -110,37 +124,42 @@ pub(crate) async fn hydrate_live_usage_limits(
     }
 
     let state_dir = services.config.state_dir.clone();
-    let futures = targets
-        .into_iter()
-        .map(|(idx, instance_id, driver, instance_cfg, auth)| {
-            let state_dir = state_dir.clone();
-            let home_roots = home_roots.to_vec();
-            let checked_at = checked_at.clone();
-            async move {
-                let probed = match driver.as_str() {
-                    "antigravity" => {
-                        probe_antigravity_usage_limits(
-                            &state_dir,
-                            &home_roots,
-                            &instance_id,
-                            instance_cfg.as_ref(),
-                            &checked_at,
-                        )
+    let futures = targets.into_iter().map(|target| {
+        let state_dir = state_dir.clone();
+        let home_roots = home_roots.to_vec();
+        let checked_at = checked_at.clone();
+        async move {
+            let UsageProbeTarget {
+                idx,
+                instance_id,
+                driver,
+                instance_cfg,
+                auth,
+            } = target;
+            let probed = match driver.as_str() {
+                "antigravity" => {
+                    probe_antigravity_usage_limits(
+                        &state_dir,
+                        &home_roots,
+                        &instance_id,
+                        instance_cfg.as_ref(),
+                        &checked_at,
+                    )
+                    .await
+                }
+                "codex" => {
+                    probe_codex_usage_limits(instance_cfg.as_ref(), auth.as_ref(), &checked_at)
                         .await
-                    }
-                    "codex" => {
-                        probe_codex_usage_limits(instance_cfg.as_ref(), auth.as_ref(), &checked_at)
-                            .await
-                    }
-                    "claudeAgent" => {
-                        probe_claude_usage_limits(instance_cfg.as_ref(), auth.as_ref(), &checked_at)
-                            .await
-                    }
-                    _ => None,
-                };
-                (idx, instance_id, probed)
-            }
-        });
+                }
+                "claudeAgent" => {
+                    probe_claude_usage_limits(instance_cfg.as_ref(), auth.as_ref(), &checked_at)
+                        .await
+                }
+                _ => None,
+            };
+            (idx, instance_id, probed)
+        }
+    });
 
     let results = join_all(futures).await;
     let now = Instant::now();

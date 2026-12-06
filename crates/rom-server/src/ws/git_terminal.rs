@@ -158,14 +158,12 @@ pub(crate) fn open_or_attach_terminal(
     let id = parse_terminal_id(payload)?;
     let restart = opt_bool(payload, &["restart"]).unwrap_or(false);
     let restart_if_not_running = opt_bool(payload, &["restartIfNotRunning"]).unwrap_or(false);
-    if restart {
-        services.terminals.close(&id);
-    } else if restart_if_not_running
-        && services
-            .terminals
-            .snapshot(&id)
-            .is_ok_and(|snap| matches!(snap.status, TerminalStatus::Exited | TerminalStatus::Error))
-    {
+    let should_close = restart
+        || (restart_if_not_running
+            && services.terminals.snapshot(&id).is_ok_and(|snap| {
+                matches!(snap.status, TerminalStatus::Exited | TerminalStatus::Error)
+            }));
+    if should_close {
         services.terminals.close(&id);
     }
 
