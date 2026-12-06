@@ -209,7 +209,12 @@ fn read_service_state(path: &Path) -> Option<ServiceInstallState> {
 /// Compares two SemVer-like service version strings (`major.minor.patch[-prerelease]`).
 #[must_use]
 pub fn compare_service_versions(left: &str, right: &str) -> Option<Ordering> {
-    let parse = |raw: &str| -> Option<((u64, u64, u64), Option<Vec<String>>)> {
+    struct ParsedSemver {
+        core: (u64, u64, u64),
+        pre: Option<Vec<String>>,
+    }
+
+    let parse = |raw: &str| -> Option<ParsedSemver> {
         let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
         let without_build = trimmed.split('+').next()?;
         let (core, pre) = match without_build.split_once('-') {
@@ -224,11 +229,20 @@ pub fn compare_service_versions(left: &str, right: &str) -> Option<Ordering> {
             return None;
         }
         let pre_parts = pre.map(|p| p.split('.').map(str::to_owned).collect());
-        Some(((major, minor, patch), pre_parts))
+        Some(ParsedSemver {
+            core: (major, minor, patch),
+            pre: pre_parts,
+        })
     };
 
-    let (l_core, l_pre) = parse(left)?;
-    let (r_core, r_pre) = parse(right)?;
+    let ParsedSemver {
+        core: l_core,
+        pre: l_pre,
+    } = parse(left)?;
+    let ParsedSemver {
+        core: r_core,
+        pre: r_pre,
+    } = parse(right)?;
     match l_core.cmp(&r_core) {
         Ordering::Equal => {}
         ord => return Some(ord),
@@ -656,8 +670,7 @@ fn service_manager_hint(exe: &str, service_env: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::parse_cli_from;
-    use crate::run_cli;
+    use crate::{parse_cli_from, run_cli};
 
     #[test]
     fn service_downgrade_guard_ignores_stale_version_when_uninstalled() {
