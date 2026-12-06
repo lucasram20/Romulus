@@ -1,4 +1,5 @@
 //! Axum HTTP + WebSocket (Effect-RPC JSON) server library for standalone and embedded Tauri execution.
+#![recursion_limit = "256"]
 
 pub mod config;
 pub mod error;
