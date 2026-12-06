@@ -339,6 +339,7 @@ pub(crate) async fn run_stream(
         WsRpcMethod::SubscribeServerLifecycle => {
             let environment = crate::http::endpoints::build_environment_descriptor(services);
             let cwd = std::env::current_dir()
+                .ok()
                 .map(|p| p.to_string_lossy().into_owned())
                 .filter(|p| !p.trim().is_empty())
                 .unwrap_or_else(|_| {
@@ -424,18 +425,6 @@ pub(crate) async fn run_stream(
                     .filter(|name| !name.is_empty())
                     .map(str::to_owned);
                 let is_default_ref = matches!(ref_name.as_deref(), Some("main" | "master"));
-                let files: Vec<Value> = status
-                    .changed_files()
-                    .into_iter()
-                    .filter(|path| !path.is_empty())
-                    .map(|path| {
-                        json!({
-                            "path": path,
-                            "insertions": 0,
-                            "deletions": 0,
-                        })
-                    })
-                    .collect();
                 json!({
                     "_tag": "snapshot",
                     "local": {
@@ -446,7 +435,7 @@ pub(crate) async fn run_stream(
                         "hasWorkingTreeChanges": status.is_dirty,
                         "workingTree": {
                             "rootPath": cwd.to_string_lossy(),
-                            "files": files,
+                            "files": [],
                             "insertions": 0,
                             "deletions": 0,
                         },

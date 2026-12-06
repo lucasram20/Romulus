@@ -332,6 +332,7 @@ pub(crate) async fn server_get_config(services: &ServerServices) -> ServerResult
     let speech_caps = SpeechPlatformCapabilities::detect();
     let speech_models = services.speech_models.list_models().unwrap_or_default();
     let cwd = std::env::current_dir()
+        .ok()
         .map(|p| p.to_string_lossy().into_owned())
         .filter(|p| !p.trim().is_empty())
         .unwrap_or_else(|_| {
