@@ -29,7 +29,7 @@ pub use types::{
     IssueListState, IssueState, IssueStateCategory, IssueSummary, Label, ListIssuesQuery,
     ListPullRequestsQuery, PullRequestComment, PullRequestListState, PullRequestState,
     PullRequestSummary, RepoSlug, ReviewVerdict, SubmitReview, UpdateIssue, encode_segment,
-    normalize_timestamp,
+    extract_created_pr_urls, normalize_timestamp, shell_code_without_carried_text,
 };
 
 use crate::error::ForgeError;

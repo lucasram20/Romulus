@@ -2086,14 +2086,297 @@ pub(crate) fn projects_search_entries(
     let root = resolve_workspace_root(services, payload)?;
     let canonical_root = canonicalize(&root);
     let query = opt_str(payload, &["query", "q"]).unwrap_or_default();
-    let needle = query.to_lowercase();
     let limit = opt_u64(payload, &["limit"])
         .unwrap_or(100)
         .min(MAX_SEARCH_RESULTS as u64) as usize;
+    let (entries, truncated) = search_workspace_entries(&canonical_root, query, limit);
 
+    Ok(json!({
+        "entries": entries,
+        "truncated": truncated,
+    }))
+}
+
+const GLOB_BRACE_DEPTH_MAX: usize = 8;
+
+#[derive(Debug, Clone)]
+enum GlobToken {
+    Char(char),
+    Any,
+    Star,
+    Alternatives(Vec<Vec<GlobToken>>),
+}
+
+fn is_glob_word(word: &str) -> bool {
+    if word.contains('*') || word.contains('?') {
+        return true;
+    }
+    if let Some(open) = word.find('{')
+        && let Some(close) = word[open + 1..].find('}')
+    {
+        return word[open + 1..open + 1 + close].contains(',');
+    }
+    false
+}
+
+fn extension_glob_suffix(word: &str) -> Option<String> {
+    let ext = word.strip_prefix("*.")?;
+    if ext.is_empty() || ext.contains(['*', '?', '{', '}', '/']) {
+        return None;
+    }
+    Some(format!(".{}", ext.to_lowercase()))
+}
+
+fn closing_brace(chars: &[char], open: usize, end: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (idx, &ch) in chars.iter().enumerate().take(end).skip(open + 1) {
+        if ch == '{' {
+            depth += 1;
+        } else if ch == '}' {
+            if depth == 0 {
+                return Some(idx);
+            }
+            depth -= 1;
+        }
+    }
+    None
+}
+
+fn parse_glob_tokens(
+    chars: &[char],
+    start: usize,
+    end: usize,
+    brace_depth: usize,
+) -> Vec<GlobToken> {
+    let mut tokens = Vec::new();
+    let mut index = start;
+    while index < end {
+        let ch = chars[index];
+        if index + 2 < end
+            && ch == '*'
+            && chars[index + 1] == '*'
+            && chars[index + 2] == '/'
+            && (index == start || chars[index - 1] == '/')
+        {
+            tokens.push(GlobToken::Alternatives(vec![
+                Vec::new(),
+                vec![GlobToken::Star, GlobToken::Char('/')],
+            ]));
+            index += 3;
+        } else if ch == '*' {
+            tokens.push(GlobToken::Star);
+            index += 1;
+        } else if ch == '?' {
+            tokens.push(GlobToken::Any);
+            index += 1;
+        } else if ch == '{' {
+            let close = if brace_depth < GLOB_BRACE_DEPTH_MAX {
+                closing_brace(chars, index, end)
+            } else {
+                None
+            };
+            let Some(close) = close else {
+                tokens.push(GlobToken::Char(ch));
+                index += 1;
+                continue;
+            };
+            let mut options = Vec::new();
+            let mut option_start = index + 1;
+            let mut depth = 0usize;
+            for (cursor, &inner) in chars.iter().enumerate().take(close).skip(index + 1) {
+                if inner == '{' {
+                    depth += 1;
+                } else if inner == '}' {
+                    depth = depth.saturating_sub(1);
+                } else if inner == ',' && depth == 0 {
+                    options.push(parse_glob_tokens(
+                        chars,
+                        option_start,
+                        cursor,
+                        brace_depth + 1,
+                    ));
+                    option_start = cursor + 1;
+                }
+            }
+            options.push(parse_glob_tokens(
+                chars,
+                option_start,
+                close,
+                brace_depth + 1,
+            ));
+            tokens.push(GlobToken::Alternatives(options));
+            index = close + 1;
+        } else {
+            tokens.push(GlobToken::Char(ch));
+            index += 1;
+        }
+    }
+    tokens
+}
+
+fn match_glob_tokens(tokens: &[GlobToken], path: &[char], start: &[bool]) -> Vec<bool> {
+    let mut reach = start.to_vec();
+    for token in tokens {
+        let mut next = vec![false; path.len() + 1];
+        let mut reachable = false;
+        match token {
+            GlobToken::Alternatives(options) => {
+                for option in options {
+                    let option_reach = match_glob_tokens(option, path, &reach);
+                    for (slot, &hit) in next.iter_mut().zip(option_reach.iter()) {
+                        if hit {
+                            *slot = true;
+                            reachable = true;
+                        }
+                    }
+                }
+            }
+            GlobToken::Star => {
+                for (slot, &was_reachable) in next.iter_mut().zip(reach.iter()) {
+                    if was_reachable {
+                        reachable = true;
+                    }
+                    if reachable {
+                        *slot = true;
+                    }
+                }
+            }
+            GlobToken::Any | GlobToken::Char(_) => {
+                for (offset, &path_ch) in path.iter().enumerate() {
+                    if reach[offset]
+                        && match token {
+                            GlobToken::Any => true,
+                            GlobToken::Char(expected) => *expected == path_ch,
+                            _ => false,
+                        }
+                    {
+                        next[offset + 1] = true;
+                        reachable = true;
+                    }
+                }
+            }
+        }
+        if !reachable {
+            return next;
+        }
+        reach = next;
+    }
+    reach
+}
+
+fn glob_matches(pattern: &str, path: &str) -> bool {
+    let pattern_chars: Vec<char> = pattern.chars().collect();
+    let path_chars: Vec<char> = path.chars().collect();
+    let tokens = parse_glob_tokens(&pattern_chars, 0, pattern_chars.len(), 0);
+    let mut start = vec![false; path_chars.len() + 1];
+    start[0] = true;
+    match_glob_tokens(&tokens, &path_chars, &start)
+        .last()
+        .copied()
+        .unwrap_or(false)
+}
+
+enum ExclusionFilter {
+    Extension(String),
+    Glob(String),
+    Folder(String),
+    Substring(String),
+}
+
+impl ExclusionFilter {
+    fn from_word(word: &str) -> Self {
+        if let Some(ext) = extension_glob_suffix(word) {
+            return Self::Extension(ext);
+        }
+        if is_glob_word(word) {
+            return Self::Glob(word.to_owned());
+        }
+        let lower = word.to_lowercase();
+        if lower.starts_with('/') || lower.ends_with('/') {
+            let trimmed = lower.trim_matches('/');
+            return Self::Folder(format!("/{trimmed}/"));
+        }
+        Self::Substring(lower)
+    }
+
+    fn matches(&self, path: &str, path_lower: &str) -> bool {
+        match self {
+            Self::Extension(ext) => path_lower.ends_with(ext),
+            Self::Glob(pattern) => glob_matches(pattern, path),
+            Self::Folder(folder) => format!("/{path_lower}").contains(folder),
+            Self::Substring(needle) => path_lower.contains(needle),
+        }
+    }
+}
+
+struct EntryQuery {
+    extensions: Vec<String>,
+    include_globs: Vec<String>,
+    exclusions: Vec<ExclusionFilter>,
+    terms: Vec<String>,
+}
+
+impl EntryQuery {
+    fn parse(query: &str) -> Self {
+        let mut extensions = Vec::new();
+        let mut include_globs = Vec::new();
+        let mut exclusions = Vec::new();
+        let mut terms = Vec::new();
+        for word in query.split_whitespace() {
+            if let Some(rest) = word.strip_prefix('!')
+                && word.len() > 3
+            {
+                exclusions.push(ExclusionFilter::from_word(rest));
+                continue;
+            }
+            if let Some(ext) = extension_glob_suffix(word) {
+                extensions.push(ext);
+            } else if is_glob_word(word) {
+                include_globs.push(word.to_owned());
+            } else {
+                terms.push(word.to_lowercase());
+            }
+        }
+        Self {
+            extensions,
+            include_globs,
+            exclusions,
+            terms,
+        }
+    }
+
+    fn matches(&self, rel_path: &str) -> bool {
+        let lower = rel_path.to_lowercase();
+        if !self.extensions.is_empty() && !self.extensions.iter().any(|ext| lower.ends_with(ext)) {
+            return false;
+        }
+        if !self
+            .include_globs
+            .iter()
+            .all(|glob| glob_matches(glob, rel_path))
+        {
+            return false;
+        }
+        if self
+            .exclusions
+            .iter()
+            .any(|filter| filter.matches(rel_path, &lower))
+        {
+            return false;
+        }
+        self.terms.iter().all(|term| lower.contains(term))
+    }
+}
+
+pub(crate) fn search_workspace_entries(
+    canonical_root: &Path,
+    query: &str,
+    limit: usize,
+) -> (Vec<Value>, bool) {
+    let parsed_query = EntryQuery::parse(query);
     let mut entries = Vec::new();
     let mut truncated = false;
-    let mut stack = vec![canonical_root.clone()];
+    let mut stack = vec![canonical_root.to_path_buf()];
 
     while let Some(dir) = stack.pop() {
         let Ok(read_dir) = std::fs::read_dir(&dir) else {
@@ -2102,24 +2385,45 @@ pub(crate) fn projects_search_entries(
         for entry in read_dir.flatten() {
             let path = entry.path();
             let file_name = entry.file_name().to_string_lossy().into_owned();
-            let Ok(meta) = entry.metadata() else {
+            let Ok(sym_meta) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
-            let is_dir = meta.is_dir();
-            if is_dir && SKIP_DIR_NAMES.contains(&file_name.as_str()) {
-                continue;
-            }
+            let is_symlink = sym_meta.file_type().is_symlink();
+            let (is_dir, traverse_dir) = if is_symlink {
+                // Only include symlinked files whose canonical target stays strictly inside the
+                // workspace root; reject escaping or dangling symlinks and never loop on dir links.
+                let Ok(canonical_target) = dunce::canonicalize(&path) else {
+                    continue;
+                };
+                if !canonical_target.starts_with(canonical_root) {
+                    continue;
+                }
+                let Ok(target_meta) = std::fs::metadata(&canonical_target) else {
+                    continue;
+                };
+                if target_meta.is_file() {
+                    (false, false)
+                } else {
+                    continue;
+                }
+            } else {
+                let dir_flag = sym_meta.is_dir();
+                if dir_flag && SKIP_DIR_NAMES.contains(&file_name.as_str()) {
+                    continue;
+                }
+                (dir_flag, dir_flag)
+            };
             let rel = path
-                .strip_prefix(&canonical_root)
+                .strip_prefix(canonical_root)
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_else(|_| file_name.clone());
-            if needle.is_empty() || rel.to_lowercase().contains(&needle) {
+            if parsed_query.matches(&rel) {
                 entries.push(json!({
                     "path": rel,
                     "kind": if is_dir { "directory" } else { "file" },
                     "parentPath": path
                         .parent()
-                        .and_then(|p| p.strip_prefix(&canonical_root).ok())
+                        .and_then(|p| p.strip_prefix(canonical_root).ok())
                         .map(|p| p.to_string_lossy().replace('\\', "/"))
                         .filter(|p| !p.is_empty()),
                 }));
@@ -2128,7 +2432,7 @@ pub(crate) fn projects_search_entries(
                     break;
                 }
             }
-            if is_dir {
+            if traverse_dir {
                 stack.push(path);
             }
         }
@@ -2137,10 +2441,7 @@ pub(crate) fn projects_search_entries(
         }
     }
 
-    Ok(json!({
-        "entries": entries,
-        "truncated": truncated,
-    }))
+    (entries, truncated)
 }
 
 pub(crate) fn projects_search_contents(
@@ -2157,15 +2458,30 @@ pub(crate) fn projects_search_contents(
         .unwrap_or(200)
         .min(MAX_SEARCH_RESULTS as u64) as usize;
 
-    let needle = if case_sensitive {
-        query.to_owned()
-    } else {
-        query.to_lowercase()
-    };
+    let (matches, truncated) =
+        search_workspace_contents(&canonical_root, query, case_sensitive, whole_word, limit);
 
+    Ok(json!({
+        "matches": matches,
+        "truncated": truncated,
+        "regexFallbackError": if use_regex {
+            Value::String("literal fallback used for content search".to_owned())
+        } else {
+            Value::Null
+        },
+    }))
+}
+
+pub(crate) fn search_workspace_contents(
+    canonical_root: &Path,
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+    limit: usize,
+) -> (Vec<Value>, bool) {
     let mut matches = Vec::new();
     let mut truncated = false;
-    let mut stack = vec![canonical_root.clone()];
+    let mut stack = vec![canonical_root.to_path_buf()];
 
     while let Some(dir) = stack.pop() {
         let Ok(read_dir) = std::fs::read_dir(&dir) else {
@@ -2174,44 +2490,66 @@ pub(crate) fn projects_search_contents(
         for entry in read_dir.flatten() {
             let path = entry.path();
             let file_name = entry.file_name().to_string_lossy().into_owned();
-            let Ok(meta) = entry.metadata() else {
+            let Ok(sym_meta) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
-            if meta.is_dir() {
-                if !SKIP_DIR_NAMES.contains(&file_name.as_str()) {
-                    stack.push(path);
+            let read_target = if sym_meta.file_type().is_symlink() {
+                let Ok(canonical_target) = dunce::canonicalize(&path) else {
+                    continue;
+                };
+                if !canonical_target.starts_with(canonical_root) {
+                    continue;
                 }
-                continue;
-            }
-            if !meta.is_file() || meta.len() > 1024 * 1024 {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&path) else {
+                let Ok(target_meta) = std::fs::metadata(&canonical_target) else {
+                    continue;
+                };
+                if !target_meta.is_file() || target_meta.len() > 1024 * 1024 {
+                    continue;
+                }
+                canonical_target
+            } else {
+                if sym_meta.is_dir() {
+                    if !SKIP_DIR_NAMES.contains(&file_name.as_str()) {
+                        stack.push(path);
+                    }
+                    continue;
+                }
+                if !sym_meta.is_file() || sym_meta.len() > 1024 * 1024 {
+                    continue;
+                }
+                path.clone()
+            };
+            let Ok(bytes) = std::fs::read(&read_target) else {
                 continue;
             };
             if bytes.iter().take(4096).any(|b| *b == 0) {
                 continue;
             }
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                continue;
-            };
             let rel = path
-                .strip_prefix(&canonical_root)
+                .strip_prefix(canonical_root)
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or(file_name);
 
-            for (idx, line) in text.lines().enumerate() {
-                let hay = if case_sensitive {
-                    line.to_owned()
-                } else {
-                    line.to_lowercase()
-                };
-                if let Some(col) = find_match(&hay, &needle, whole_word) {
+            let trimmed_bytes = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+            if trimmed_bytes.is_empty() {
+                continue;
+            }
+            for (idx, raw_line) in trimmed_bytes.split(|&b| b == b'\n').enumerate() {
+                let raw_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+                let line = String::from_utf8_lossy(raw_line);
+                let match_ranges =
+                    find_content_match_ranges(&line, query, case_sensitive, whole_word);
+                if let Some(&(first_start, _)) = match_ranges.first() {
+                    let wire_ranges: Vec<Value> = match_ranges
+                        .into_iter()
+                        .map(|(start, end)| json!({ "start": start, "end": end }))
+                        .collect();
                     matches.push(json!({
                         "path": rel,
                         "line": idx + 1,
-                        "column": col + 1,
-                        "text": truncate_snippet(line, 240),
+                        "column": first_start + 1,
+                        "text": truncate_snippet(&line, 240),
+                        "matchRanges": wire_ranges,
                     }));
                     if matches.len() >= limit {
                         truncated = true;
@@ -2228,42 +2566,101 @@ pub(crate) fn projects_search_contents(
         }
     }
 
-    Ok(json!({
-        "matches": matches,
-        "truncated": truncated,
-        "regexFallbackError": if use_regex {
-            Value::String("literal fallback used for content search".to_owned())
-        } else {
-            Value::Null
-        },
-    }))
+    (matches, truncated)
 }
 
-fn find_match(haystack: &str, needle: &str, whole_word: bool) -> Option<usize> {
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// Maps raw file byte ranges onto UTF-16 code-unit highlight ranges on a lossily decoded line,
+/// keeping highlights aligned even when invalid UTF-8 bytes expand to 3-byte `U+FFFD`.
+pub(crate) fn map_raw_byte_ranges_to_utf16_ranges(
+    raw_line: &[u8],
+    byte_ranges: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
+    let max_utf16 = String::from_utf8_lossy(raw_line).encode_utf16().count();
+    let to_utf16 = |byte_offset: usize| {
+        let clamped = byte_offset.min(raw_line.len());
+        String::from_utf8_lossy(&raw_line[..clamped])
+            .encode_utf16()
+            .count()
+            .min(max_utf16)
+    };
+    byte_ranges
+        .iter()
+        .map(|&(start, end)| (to_utf16(start), to_utf16(end)))
+        .collect()
+}
+
+/// Finds every match of `query` on `line`, returning `(utf16_start, utf16_end)` highlight ranges
+/// with UTF-8 char-boundary safety and Unicode/lossy-safe whole-word checks.
+pub(crate) fn find_content_match_ranges(
+    line: &str,
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Vec<(usize, usize)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut orig_chars: Vec<(char, usize, usize)> = Vec::new();
+    let mut utf16_pos = 0usize;
+    for ch in line.chars() {
+        let len = ch.len_utf16();
+        orig_chars.push((ch, utf16_pos, utf16_pos + len));
+        utf16_pos += len;
+    }
+    let mut folded = String::with_capacity(line.len());
+    let mut byte_to_orig: Vec<(usize, usize)> = Vec::new();
+    for (orig_idx, &(ch, _, _)) in orig_chars.iter().enumerate() {
+        if case_sensitive {
+            let start_b = folded.len();
+            folded.push(ch);
+            byte_to_orig.push((start_b, orig_idx));
+        } else {
+            for lower_ch in ch.to_lowercase() {
+                let start_b = folded.len();
+                folded.push(lower_ch);
+                byte_to_orig.push((start_b, orig_idx));
+            }
+        }
+    }
+    let needle = if case_sensitive {
+        query.to_owned()
+    } else {
+        query.to_lowercase()
+    };
     if needle.is_empty() {
-        return None;
+        return Vec::new();
     }
-    let mut offset = 0;
-    while let Some(pos) = haystack.get(offset..)?.find(needle) {
-        let abs = offset + pos;
-        let end = abs + needle.len();
-        if !whole_word {
-            return Some(abs);
+    let mut ranges = Vec::new();
+    let mut search_byte = 0usize;
+    while let Some(rel) = folded.get(search_byte..).and_then(|s| s.find(&needle)) {
+        let start_b = search_byte + rel;
+        let end_b = start_b + needle.len();
+        let start_pos = byte_to_orig.partition_point(|&(b, _)| b < start_b);
+        let end_pos = byte_to_orig.partition_point(|&(b, _)| b < end_b);
+        if start_pos < end_pos && end_pos <= byte_to_orig.len() {
+            let first_orig = byte_to_orig[start_pos].1;
+            let last_orig = byte_to_orig[end_pos - 1].1;
+            let prev_word = first_orig
+                .checked_sub(1)
+                .and_then(|idx| orig_chars.get(idx))
+                .is_some_and(|&(ch, _, _)| is_word_char(ch));
+            let next_word = orig_chars
+                .get(last_orig + 1)
+                .is_some_and(|&(ch, _, _)| is_word_char(ch));
+            if !whole_word || (!prev_word && !next_word) {
+                ranges.push((orig_chars[first_orig].1, orig_chars[last_orig].2));
+                search_byte = end_b;
+                continue;
+            }
         }
-        let prev_word = haystack[..abs]
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_');
-        let next_word = haystack[end..]
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_');
-        if !prev_word && !next_word {
-            return Some(abs);
-        }
-        offset = end;
+        let step = folded[start_b..].chars().next().map_or(1, char::len_utf8);
+        search_byte = start_b + step;
     }
-    None
+    ranges
 }
 
 pub(crate) fn filesystem_browse(payload: &Value) -> ServerResult<Value> {
@@ -2576,4 +2973,76 @@ fn truncate_snippet(input: &str, max_chars: usize) -> String {
         out.push(ch);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn content_search_highlights_and_whole_word_stay_accurate_on_non_utf8_lines() {
+        let dir = tempdir().expect("tempdir");
+        let root = canonicalize(dir.path());
+        // Byte 0xFF decodes to U+FFFD (1 UTF-16 code unit, 3 UTF-8 bytes) right before `token`.
+        std::fs::write(root.join("latin1.txt"), b"\xfftoken other token2\n").expect("write file");
+
+        let (matches, truncated) = search_workspace_contents(&root, "token", false, true, 50);
+        assert!(!truncated);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0]["column"], json!(2));
+        assert_eq!(matches[0]["matchRanges"], json!([{ "start": 1, "end": 6 }]));
+
+        let mapped = map_raw_byte_ranges_to_utf16_ranges(b"\xfftoken", &[(1, 6)]);
+        assert_eq!(mapped, vec![(1, 6)]);
+    }
+
+    #[test]
+    fn glob_entry_search_matches_globs_and_exclusions() {
+        let dir = tempdir().expect("tempdir");
+        let root = canonicalize(dir.path());
+        std::fs::create_dir_all(root.join("src")).expect("create src");
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+        std::fs::write(root.join("src/lib.ts"), "export {};\n").expect("write lib.ts");
+        std::fs::write(root.join("README.md"), "# hi\n").expect("write README");
+
+        let (rs_only, _) = search_workspace_entries(&root, "*.rs", 50);
+        let paths: Vec<&str> = rs_only
+            .iter()
+            .filter_map(|v| v.get("path").and_then(Value::as_str))
+            .collect();
+        assert_eq!(paths, vec!["src/main.rs"]);
+
+        let (braces, _) = search_workspace_entries(&root, "src/*.{rs,ts} !*.ts", 50);
+        let brace_paths: Vec<&str> = braces
+            .iter()
+            .filter_map(|v| v.get("path").and_then(Value::as_str))
+            .collect();
+        assert_eq!(brace_paths, vec!["src/main.rs"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn glob_entry_search_includes_in_workspace_symlinks_and_rejects_escaping_symlinks() {
+        let workspace = tempdir().expect("workspace");
+        let outside = tempdir().expect("outside");
+        let root = canonicalize(workspace.path());
+        let real_file = root.join("real.rs");
+        let outside_file = outside.path().join("secret.rs");
+        std::fs::write(&real_file, "pub fn ok() {}\n").expect("write real");
+        std::fs::write(&outside_file, "pub fn secret() {}\n").expect("write outside");
+
+        std::os::unix::fs::symlink(&real_file, root.join("alias.rs")).expect("safe symlink");
+        std::os::unix::fs::symlink(&outside_file, root.join("escape.rs")).expect("escape symlink");
+
+        let (entries, _) = search_workspace_entries(&root, "*.rs", 50);
+        let paths: Vec<&str> = entries
+            .iter()
+            .filter_map(|v| v.get("path").and_then(Value::as_str))
+            .collect();
+        assert!(paths.contains(&"real.rs"));
+        assert!(paths.contains(&"alias.rs"));
+        assert!(!paths.contains(&"escape.rs"));
+    }
 }

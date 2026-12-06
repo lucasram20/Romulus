@@ -6,7 +6,7 @@
 //! `CheckpointCaptured` can never arrive before the text it closes. Merged chunks keep the sequence
 //! number of the chunk that opened them, which is what makes a replay cursor safe to resume from.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -25,6 +25,9 @@ pub const DEFAULT_MAX_PENDING_UPDATES: usize = 512;
 
 /// Events the hub keeps for a reconnecting subscriber.
 pub const DEFAULT_REPLAY_LIMIT: usize = 1024;
+
+/// Maximum distinct thread/project aggregates tracked by the incremental shell change log.
+pub const DEFAULT_MAX_SHELL_CHANGES: usize = 512;
 
 /// Subscriber queue depth of the broadcast channel.
 pub const DEFAULT_BROADCAST_CAPACITY: usize = 512;
@@ -315,6 +318,142 @@ impl Default for StreamConfig {
     }
 }
 
+/// One coalesced shell change entry for a single aggregate (thread or project).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellChangeEntry {
+    /// Stable aggregate key (e.g. `thread:<id>`).
+    pub aggregate_key: String,
+    /// Thread or project identifier associated with the change.
+    pub thread_id: String,
+    /// Latest hub sequence affecting this aggregate.
+    pub sequence: u64,
+    /// Latest non-transcript sequence for subagent-filtered shell streams.
+    pub subagent_sequence: u64,
+    /// Last live event kind observed for this aggregate.
+    pub kind: LiveEventKind,
+}
+
+/// Bounded delta window returned when catching up a shell stream past the raw event replay cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellChangesWindow {
+    /// Highest sequence covered by this delta window.
+    pub through_sequence: u64,
+    /// Changed aggregates after the requested cursor, ordered oldest-first by sequence.
+    pub changes: Vec<ShellChangeEntry>,
+}
+
+/// How a shell stream subscriber should catch up from a cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellResumePlan {
+    /// Short gap: replay the exact raw event window.
+    Events(ReplayWindow),
+    /// Long gap within the bounded aggregate log: refresh only the changed aggregates.
+    Changes(ShellChangesWindow),
+    /// Cursor is older than the change log can vouch for: reload full shell snapshot.
+    Snapshot { head: u64 },
+}
+
+/// Bounded map keeping the latest sequence for the most recently changed aggregates.
+///
+/// Busy hosts can exceed the raw event replay buffer during a long gap while only touching a
+/// handful of threads; this log lets reconnecting clients catch up incrementally instead of
+/// reloading every Home thread.
+#[derive(Debug, Clone)]
+pub struct ShellChangeLog {
+    max_changes: usize,
+    by_key: HashMap<String, u64>,
+    by_sequence: BTreeMap<u64, ShellChangeEntry>,
+    head: Option<u64>,
+    covered_after: u64,
+}
+
+impl ShellChangeLog {
+    /// Builds an empty bounded shell change log.
+    #[must_use]
+    pub fn new(max_changes: usize) -> Self {
+        Self {
+            max_changes: max_changes.max(1),
+            by_key: HashMap::new(),
+            by_sequence: BTreeMap::new(),
+            head: None,
+            covered_after: u64::MAX,
+        }
+    }
+
+    /// True for transcript-only events that subagent shell rows skip.
+    #[must_use]
+    pub fn is_subagent_transcript_event(kind: LiveEventKind) -> bool {
+        matches!(
+            kind,
+            LiveEventKind::ItemDelta(_) | LiveEventKind::ItemUpdated | LiveEventKind::NodeUpdated
+        )
+    }
+
+    /// Records one committed event in monotonic sequence order.
+    pub fn record(&mut self, event: &LiveEvent) {
+        let seq = event.sequence;
+        match self.head {
+            None => {
+                self.covered_after = seq.saturating_sub(1);
+            }
+            Some(prev_head) if seq != prev_head.saturating_add(1) => {
+                self.covered_after = self.covered_after.max(seq.saturating_sub(1)).max(prev_head);
+                if seq <= prev_head {
+                    return;
+                }
+            }
+            Some(_) => {}
+        }
+        self.head = Some(seq);
+
+        let key = format!("thread:{}", event.thread_id);
+        let prev_entry = self
+            .by_key
+            .remove(&key)
+            .and_then(|old_seq| self.by_sequence.remove(&old_seq));
+        let subagent_sequence = if Self::is_subagent_transcript_event(event.kind) {
+            prev_entry.map_or(0, |prev| prev.subagent_sequence)
+        } else {
+            seq
+        };
+        let entry = ShellChangeEntry {
+            aggregate_key: key.clone(),
+            thread_id: event.thread_id.clone(),
+            sequence: seq,
+            subagent_sequence,
+            kind: event.kind,
+        };
+        self.by_key.insert(key, seq);
+        self.by_sequence.insert(seq, entry);
+
+        while self.by_sequence.len() > self.max_changes {
+            if let Some((oldest_seq, oldest)) = self.by_sequence.pop_first() {
+                self.by_key.remove(&oldest.aggregate_key);
+                self.covered_after = self.covered_after.max(oldest_seq);
+            }
+        }
+    }
+
+    /// Returns every aggregate changed strictly after `after_sequence`, or `None` when
+    /// eviction or a sequence gap prevents vouching for every change since `after_sequence`.
+    #[must_use]
+    pub fn changes_after(&self, after_sequence: u64) -> Option<ShellChangesWindow> {
+        let head = self.head?;
+        if after_sequence < self.covered_after || after_sequence > head {
+            return None;
+        }
+        let changes = self
+            .by_sequence
+            .range(after_sequence.saturating_add(1)..)
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        Some(ShellChangesWindow {
+            through_sequence: head,
+            changes,
+        })
+    }
+}
+
 /// A bounded replay window for a reconnecting subscriber.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayWindow {
@@ -352,6 +491,7 @@ struct HubInner {
     sender: broadcast::Sender<LiveEvent>,
     coalescer: Mutex<Coalescer>,
     recent: Mutex<VecDeque<LiveEvent>>,
+    shell_changes: Mutex<ShellChangeLog>,
     head: AtomicU64,
     generation: AtomicU64,
     replay_limit: usize,
@@ -387,6 +527,7 @@ impl LiveStreamHub {
                     config.max_pending_updates,
                 )),
                 recent: Mutex::new(VecDeque::new()),
+                shell_changes: Mutex::new(ShellChangeLog::new(DEFAULT_MAX_SHELL_CHANGES)),
                 head: AtomicU64::new(0),
                 generation: AtomicU64::new(0),
                 replay_limit: config.replay_limit.max(1),
@@ -472,6 +613,34 @@ impl LiveStreamHub {
         })
     }
 
+    /// Returns bounded aggregate changes after `cursor`, when the shell change log still covers it.
+    #[must_use]
+    pub fn shell_changes_after(&self, cursor: u64) -> Option<ShellChangesWindow> {
+        self.inner.shell_changes.lock().changes_after(cursor)
+    }
+
+    /// Plans incremental catch-up for a reconnecting shell subscriber.
+    ///
+    /// Short gaps replay raw events; longer gaps over the raw replay limit fall back to the
+    /// bounded per-aggregate change log before forcing a full snapshot reload.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OrchestratorError::StreamCursorAhead`] when `cursor` is past the head.
+    pub fn plan_shell_resume(&self, cursor: u64) -> OrchestratorResult<ShellResumePlan> {
+        let window = self.replay_after(cursor)?;
+        if !window.truncated {
+            return Ok(ShellResumePlan::Events(window));
+        }
+        let head = window.head;
+        if let Some(changes) = self.shell_changes_after(cursor)
+            && changes.through_sequence >= head
+        {
+            return Ok(ShellResumePlan::Changes(changes));
+        }
+        Ok(ShellResumePlan::Snapshot { head })
+    }
+
     /// Arms the window timer when deltas are buffered.
     fn schedule_flush(&self) {
         let Some(window) = self.inner.window else {
@@ -517,11 +686,76 @@ fn emit(inner: &HubInner, ready: Vec<LiveEvent>) -> Vec<LiveEvent> {
         emitted.push(event);
     }
     let mut recent = inner.recent.lock();
+    let mut shell_changes = inner.shell_changes.lock();
     for event in &emitted {
+        shell_changes.record(event);
         recent.push_back(event.clone());
     }
     while recent.len() > inner.replay_limit {
         recent.pop_front();
     }
     emitted
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn shell_change_log_serves_long_gap_resumes_without_full_snapshot_reload() {
+        let hub = LiveStreamHub::new(StreamConfig {
+            coalesce_window: None,
+            broadcast_capacity: 64,
+            max_pending_updates: 64,
+            replay_limit: 4,
+        });
+
+        hub.publish([LiveEvent::new(
+            "thr-initial",
+            LiveEventKind::ThreadUpdated,
+            json!({}),
+        )]);
+        let cursor = hub.head();
+
+        // Emit more events than `replay_limit` on a single busy thread.
+        for idx in 0..10 {
+            hub.publish([LiveEvent::new(
+                "thr-busy",
+                LiveEventKind::RunUpdated,
+                json!({ "tick": idx }),
+            )]);
+        }
+
+        let replay = hub.replay_after(cursor).expect("replay window");
+        assert!(replay.truncated, "raw event buffer must have wrapped");
+
+        match hub.plan_shell_resume(cursor).expect("resume plan") {
+            ShellResumePlan::Changes(window) => {
+                assert_eq!(window.through_sequence, hub.head());
+                assert_eq!(window.changes.len(), 1);
+                assert_eq!(window.changes[0].thread_id, "thr-busy");
+                assert_eq!(window.changes[0].sequence, hub.head());
+            }
+            other => panic!("expected incremental Changes resume plan, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn shell_change_log_falls_back_to_snapshot_after_eviction() {
+        let mut log = ShellChangeLog::new(2);
+        for (seq, tid) in [(1, "thr-1"), (2, "thr-2"), (3, "thr-3")] {
+            let mut event = LiveEvent::new(tid, LiveEventKind::ThreadUpdated, json!({}));
+            event.sequence = seq;
+            log.record(&event);
+        }
+        // thr-1 (seq 1) was evicted, so cursor 0 cannot be served incrementally.
+        assert!(log.changes_after(0).is_none());
+        let after_one = log.changes_after(1).expect("cursor 1 still covered");
+        assert_eq!(after_one.through_sequence, 3);
+        assert_eq!(after_one.changes.len(), 2);
+        assert_eq!(after_one.changes[0].thread_id, "thr-2");
+        assert_eq!(after_one.changes[1].thread_id, "thr-3");
+    }
 }

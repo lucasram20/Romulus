@@ -27,7 +27,10 @@ pub mod stream;
 pub mod worker;
 
 pub use commands::{CommandEnvelope, CommandOrigin, OrchestrationActor, OrchestrationCommand};
-pub use decider::{DecisionOutput, decide};
+pub use decider::{
+    DecisionOutput, SHARED_WORKSPACE_RESTORE_MESSAGE, SubagentRestorePeer, decide,
+    is_checkpoint_restore_isolated, is_stopped_subagent_status,
+};
 pub use effects::{EffectKind, EffectRequest};
 pub use engine::{EngineConfig, OrchestrationEngine, inert_engine};
 pub use error::{OrchestratorError, OrchestratorResult};
@@ -38,8 +41,9 @@ pub use state::{
     TurnItemState, TurnState,
 };
 pub use stream::{
-    Coalescer, DeltaField, LiveEvent, LiveEventKind, LiveStreamHub, LiveSubscriber, ReplayWindow,
-    StreamConfig, coalesce_deltas,
+    Coalescer, DEFAULT_MAX_SHELL_CHANGES, DeltaField, LiveEvent, LiveEventKind, LiveStreamHub,
+    LiveSubscriber, ReplayWindow, ShellChangeEntry, ShellChangeLog, ShellChangesWindow,
+    ShellResumePlan, StreamConfig, coalesce_deltas,
 };
 pub use worker::{
     ClaimedEffect, EffectExecutor, EffectFailure, EffectFuture, EffectResult, EffectWorker,

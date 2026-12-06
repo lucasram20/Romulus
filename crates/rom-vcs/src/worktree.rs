@@ -565,3 +565,198 @@ pub async fn worktree_root_of(git: &GitClient, cwd: &Path) -> Result<PathBuf, Gi
 pub fn canonical_worktree_path(path: &Path) -> PathBuf {
     canonicalize(path)
 }
+
+/// Request to validate or execute a thread workspace move into a target repository worktree.
+#[derive(Debug, Clone)]
+pub struct ThreadMoveRequest {
+    /// Current workspace folder of the thread being moved.
+    pub source_cwd: PathBuf,
+    /// Destination repository checkout root.
+    pub target_repo: PathBuf,
+    /// Optional explicit destination worktree directory.
+    pub target_worktree: Option<PathBuf>,
+    /// Managed worktrees parent directory when `target_worktree` is `None`.
+    pub worktrees_directory: Option<PathBuf>,
+    /// Optional branch name to check out in the destination worktree.
+    pub branch: Option<String>,
+    /// Submodule checkout mode configured on the destination environment.
+    pub submodules: WorktreeSubmodules,
+    /// Whether the source thread has uncommitted submodule or parent gitlink modifications.
+    pub has_dirty_submodules: bool,
+}
+
+/// Validated preflight plan for a thread workspace move.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadMovePlan {
+    pub source_root: PathBuf,
+    pub target_repo_root: PathBuf,
+    pub has_submodules: bool,
+    pub submodules: WorktreeSubmodules,
+}
+
+/// Preflight check for moving a thread workspace.
+///
+/// - Refuses folders outside a Git repository (or unborn repositories without at least one commit)
+///   so moving never leaves files behind or creates orphan destination folders.
+/// - Permits repositories containing Git submodules and validates submodule checkout policy
+///   before any destination files are written.
+pub async fn validate_thread_move(
+    git: &GitClient,
+    request: &ThreadMoveRequest,
+) -> Result<ThreadMovePlan, GitError> {
+    if !git.is_repository(&request.source_cwd).await {
+        return Err(GitError::NotARepository {
+            path: request.source_cwd.clone(),
+        });
+    }
+    let source_root = git.worktree_root(&request.source_cwd).await?;
+    if git.try_rev_parse(&source_root, "HEAD").await?.is_none() {
+        return Err(GitError::NotARepository {
+            path: request.source_cwd.clone(),
+        });
+    }
+
+    if !git.is_repository(&request.target_repo).await {
+        return Err(GitError::NotARepository {
+            path: request.target_repo.clone(),
+        });
+    }
+    let target_repo_root = git.worktree_root(&request.target_repo).await?;
+    let has_submodules =
+        source_root.join(".gitmodules").is_file() || target_repo_root.join(".gitmodules").is_file();
+
+    if has_submodules
+        && request.has_dirty_submodules
+        && request.submodules == WorktreeSubmodules::None
+    {
+        return Err(GitError::UnsafePath {
+            path: source_root,
+            reason: "cannot move uncommitted submodule or parent gitlink changes when worktree submodules are skipped",
+        });
+    }
+
+    Ok(ThreadMovePlan {
+        source_root,
+        target_repo_root,
+        has_submodules,
+        submodules: request.submodules,
+    })
+}
+
+/// Moves a thread workspace into a new destination worktree after validating Git repository and
+/// submodule preconditions so failures never leave orphan worktree folders behind.
+pub async fn move_thread_worktree(
+    git: &GitClient,
+    request: &ThreadMoveRequest,
+) -> Result<CreatedWorktree, GitError> {
+    let plan = validate_thread_move(git, request).await?;
+    let create_req = CreateWorktreeRequest {
+        repository: plan.target_repo_root,
+        path: request.target_worktree.clone(),
+        worktrees_directory: request.worktrees_directory.clone(),
+        anchor: None,
+        project_id: None,
+        ref_name: Some("HEAD".to_owned()),
+        new_branch: request.branch.clone(),
+        detach: request.branch.is_none(),
+        force: false,
+        submodules: plan.submodules,
+    };
+    create_worktree(git, &create_req).await
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn thread_move_refuses_non_git_folder_without_creating_orphan_files() {
+        let non_git = tempdir().expect("non-git source");
+        let target = tempdir().expect("target dir");
+        let dest_worktree = target.path().join("orphan-check");
+        let git = GitClient::new();
+
+        let err = move_thread_worktree(
+            &git,
+            &ThreadMoveRequest {
+                source_cwd: non_git.path().to_path_buf(),
+                target_repo: target.path().to_path_buf(),
+                target_worktree: Some(dest_worktree.clone()),
+                worktrees_directory: None,
+                branch: None,
+                submodules: WorktreeSubmodules::TopLevel,
+                has_dirty_submodules: false,
+            },
+        )
+        .await
+        .expect_err("non-git source must be refused");
+
+        assert!(matches!(err, GitError::NotARepository { .. }));
+        assert!(
+            !dest_worktree.exists(),
+            "refused move must not leave orphan destination directory behind"
+        );
+    }
+
+    #[tokio::test]
+    async fn thread_move_allows_clean_submodule_repo_and_guards_dirty_skip_mode() {
+        let repo = tempdir().expect("git repo");
+        let git = GitClient::new();
+        git.init(repo.path(), Some("main")).await.expect("git init");
+        git.config_set(repo.path(), "user.name", "Romulus Test")
+            .await
+            .expect("user.name");
+        git.config_set(repo.path(), "user.email", "test@romulus.invalid")
+            .await
+            .expect("user.email");
+        std::fs::write(repo.path().join(".gitmodules"), "[submodule \"libs/a\"]\n")
+            .expect("write .gitmodules");
+        git.stage_all(repo.path()).await.expect("stage");
+        git.commit(
+            repo.path(),
+            &crate::git::CommitInput {
+                message: "init with submodules".to_owned(),
+                allow_empty: false,
+                amend: false,
+                no_verify: true,
+                author: None,
+            },
+        )
+        .await
+        .expect("commit");
+
+        let plan = validate_thread_move(
+            &git,
+            &ThreadMoveRequest {
+                source_cwd: repo.path().to_path_buf(),
+                target_repo: repo.path().to_path_buf(),
+                target_worktree: None,
+                worktrees_directory: None,
+                branch: None,
+                submodules: WorktreeSubmodules::TopLevel,
+                has_dirty_submodules: false,
+            },
+        )
+        .await
+        .expect("clean submodule repository move should be allowed");
+        assert!(plan.has_submodules);
+        assert_eq!(plan.submodules, WorktreeSubmodules::TopLevel);
+
+        let dirty_skip = validate_thread_move(
+            &git,
+            &ThreadMoveRequest {
+                source_cwd: repo.path().to_path_buf(),
+                target_repo: repo.path().to_path_buf(),
+                target_worktree: None,
+                worktrees_directory: None,
+                branch: None,
+                submodules: WorktreeSubmodules::None,
+                has_dirty_submodules: true,
+            },
+        )
+        .await;
+        assert!(matches!(dirty_skip, Err(GitError::UnsafePath { .. })));
+    }
+}

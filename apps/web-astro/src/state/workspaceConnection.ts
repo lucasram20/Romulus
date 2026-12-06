@@ -1,15 +1,20 @@
 import type { DesktopBridge } from "@t3tools/contracts";
 
 import { isTauriRuntime } from "~/bridge/environment";
-import { ENVIRONMENT_DESCRIPTOR_PATH, resolveRpcEndpoints, type RpcEndpoints } from "~/rpc/endpoints";
+import {
+  ENVIRONMENT_DESCRIPTOR_PATH,
+  resolveRpcEndpoints,
+  type RpcEndpoints,
+} from "~/rpc/endpoints";
 import { RomRpcClient, fetchEnvironmentJson, type ConnectionState } from "~/rpc/romRpcClient";
-import { workspaceStore } from "~/state/workspaceStore";
+import { workspaceStore, type ThreadLinkedItem } from "~/state/workspaceStore";
+import type { ThreadGoal } from "~/state/threadControls";
+import type { PendingBackgroundTaskLike } from "~/state/threadStatus";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 
 /**
- * Wires the Effect-RPC client into the workspace store: endpoint resolution
- * (desktop bootstraps or single origin), descriptor + shell hydration, and
- * connection-status bookkeeping. The store performs no I/O itself.
+ * Wires the Effect-RPC client into the workspace store: endpoint resolution,
+ * descriptor + shell hydration, and connection-status bookkeeping.
  */
 
 export interface ShellSnapshotLike {
@@ -31,6 +36,14 @@ export interface ShellSnapshotLike {
     readonly snoozedUntil?: string | null;
     readonly updatedAt: string;
     readonly itemCount: number;
+    readonly unread?: boolean;
+    readonly runningSubagentCount?: number;
+    readonly pendingBackgroundTasks?: ReadonlyArray<PendingBackgroundTaskLike>;
+    readonly worktreePath?: string | null;
+    readonly providerDriver?: string | null;
+    readonly goal?: ThreadGoal | null;
+    readonly pullRequests?: ReadonlyArray<ThreadLinkedItem>;
+    readonly issues?: ReadonlyArray<ThreadLinkedItem>;
   }>;
 }
 
@@ -53,9 +66,13 @@ export async function hydrateWorkspaceFromServer(
   );
   if (descriptor !== null) store.getState().setDescriptor(descriptor);
 
-  const snapshot = await fetchEnvironmentJson<ShellSnapshotLike>(endpoints, "/api/orchestration/shell", {
-    bearerToken: bearerToken ?? null,
-  });
+  const snapshot = await fetchEnvironmentJson<ShellSnapshotLike>(
+    endpoints,
+    "/api/orchestration/shell",
+    {
+      bearerToken: bearerToken ?? null,
+    },
+  );
   if (snapshot !== null) {
     store.getState().syncProjects(
       snapshot.projects.map((project) => ({
@@ -78,6 +95,18 @@ export async function hydrateWorkspaceFromServer(
         snoozedUntil: thread.snoozedUntil ?? null,
         updatedAt: thread.updatedAt,
         itemCount: thread.itemCount,
+        ...(thread.unread !== undefined ? { unread: thread.unread } : {}),
+        ...(thread.runningSubagentCount !== undefined
+          ? { runningSubagentCount: thread.runningSubagentCount }
+          : {}),
+        ...(thread.pendingBackgroundTasks !== undefined
+          ? { pendingBackgroundTasks: thread.pendingBackgroundTasks }
+          : {}),
+        ...(thread.worktreePath !== undefined ? { worktreePath: thread.worktreePath } : {}),
+        ...(thread.providerDriver !== undefined ? { providerDriver: thread.providerDriver } : {}),
+        ...(thread.goal !== undefined ? { goal: thread.goal } : {}),
+        ...(thread.pullRequests !== undefined ? { pullRequests: thread.pullRequests } : {}),
+        ...(thread.issues !== undefined ? { issues: thread.issues } : {}),
       })),
     );
   }
@@ -96,9 +125,7 @@ export function createWorkspaceConnection(
       const bootstraps =
         bridge !== null && isTauriRuntime() ? bridge.getLocalEnvironmentBootstraps() : undefined;
       const endpoints =
-        bootstraps === undefined
-          ? resolveRpcEndpoints()
-          : resolveRpcEndpoints({ bootstraps });
+        bootstraps === undefined ? resolveRpcEndpoints() : resolveRpcEndpoints({ bootstraps });
       if (endpoints === null) {
         store.getState().setConnectionStatus("closed", "No serving origin");
         return () => undefined;

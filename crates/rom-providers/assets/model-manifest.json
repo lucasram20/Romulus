@@ -138,7 +138,8 @@
       "gemini-3.8-flash-high",
       "gemini-3.8-flash-medium",
       "gemini-3.8-flash-low"
-    ]
+    ],
+    "cursor": ["composer-2.5"]
   },
   "providers": {
     "codex": {
@@ -984,6 +985,26 @@
         { "slug": "gemini-3.6-flash-low", "name": "Gemini 3.6 Flash (Low)", "status": "legacy" },
         { "slug": "gemini-pro-agent", "name": "Gemini 3.1 Pro (High)", "status": "legacy" },
         { "slug": "gemini-3.1-pro-low", "name": "Gemini 3.1 Pro (Low)", "status": "legacy" }
+      ]
+    },
+    "cursor": {
+      "defaults": {
+        "chat": "composer-2.5"
+      },
+      "profiles": {},
+      "models": [
+        {
+          "slug": "composer-2.5",
+          "name": "Composer 2.5",
+          "aliases": ["composer", "composer-2"],
+          "status": "current"
+        },
+        {
+          "slug": "composer-1.5",
+          "name": "Composer 1.5",
+          "aliases": ["composer-1"],
+          "status": "legacy"
+        }
       ]
     }
   }

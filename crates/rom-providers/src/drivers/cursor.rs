@@ -20,6 +20,18 @@ use super::process::{
 
 const CURSOR_KIND: ProviderDriverKind = ProviderDriverKind::Cursor;
 
+/// Default Cursor text-generation model (Composer 2.5 replaces retired Composer 2).
+pub const CURSOR_DEFAULT_TEXT_GENERATION_MODEL: &str = "composer-2.5";
+
+/// Resolves legacy Cursor Composer aliases to current model slugs.
+pub fn resolve_cursor_model_alias(slug: &str) -> &str {
+    match slug {
+        "composer" | "composer-2" => CURSOR_DEFAULT_TEXT_GENERATION_MODEL,
+        "composer-1" => "composer-1.5",
+        other => other,
+    }
+}
+
 /// Construction options for the Cursor CLI driver.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CursorConfig {
@@ -65,10 +77,11 @@ pub fn build_cursor_turn_args(
     if let Some(model) = request
         .model
         .as_deref()
-        .filter(|model| !model.trim().is_empty())
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
     {
         args.push("--model".to_string());
-        args.push(model.to_string());
+        args.push(resolve_cursor_model_alias(model).to_string());
     }
     if let Some(session_id) = resume {
         args.push("--resume".to_string());
@@ -304,14 +317,24 @@ impl StdioProtocol for CursorProtocol {
     }
 
     fn models(&self) -> Vec<ProviderModelInfo> {
-        vec![ProviderModelInfo {
-            id: "auto".to_string(),
-            label: Some("Cursor auto".to_string()),
-            options: Vec::new(),
-            supports_images: true,
-            supports_streaming: true,
-            context_window: None,
-        }]
+        vec![
+            ProviderModelInfo {
+                id: "auto".to_string(),
+                label: Some("Cursor auto".to_string()),
+                options: Vec::new(),
+                supports_images: true,
+                supports_streaming: true,
+                context_window: None,
+            },
+            ProviderModelInfo {
+                id: CURSOR_DEFAULT_TEXT_GENERATION_MODEL.to_string(),
+                label: Some("Composer 2.5".to_string()),
+                options: Vec::new(),
+                supports_images: true,
+                supports_streaming: true,
+                context_window: None,
+            },
+        ]
     }
 
     fn constraints(&self) -> Vec<String> {
@@ -408,3 +431,30 @@ impl CursorDriver {
 }
 
 impl_direct_driver!(CursorDriver);
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    #[test]
+    fn cursor_defaults_and_aliases_resolve_to_composer_2_5() {
+        assert_eq!(CURSOR_DEFAULT_TEXT_GENERATION_MODEL, "composer-2.5");
+        assert_eq!(resolve_cursor_model_alias("composer"), "composer-2.5");
+        assert_eq!(resolve_cursor_model_alias("composer-2"), "composer-2.5");
+        assert_eq!(resolve_cursor_model_alias("composer-1"), "composer-1.5");
+        assert_eq!(resolve_cursor_model_alias("composer-2.5"), "composer-2.5");
+
+        let request = TurnRequest {
+            session_id: "s-1".to_string(),
+            turn_id: "t-1".to_string(),
+            prompt: "summarize".to_string(),
+            model: Some("composer".to_string()),
+            options: BTreeMap::new(),
+            attachments: Vec::new(),
+        };
+        let args = build_cursor_turn_args(&request, RuntimeMode::Auto, None, &[]);
+        assert!(args.windows(2).any(|w| w == ["--model", "composer-2.5"]));
+    }
+}

@@ -1,8 +1,9 @@
 //! Codex driver: drives `codex app-server` over its JSON-RPC 2.0 stdio protocol
 //! directly, mirroring `packages/effect-codex-app-server` with zero Node.js.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 use serde_json::{Value, json};
 
@@ -125,6 +126,159 @@ pub fn build_codex_turn_params(request: &TurnRequest, thread_id: &str) -> Value 
         "threadId": thread_id,
         "input": input,
     })
+}
+
+/// Filesystem identity of a watched Codex home directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryIdentity {
+    pub created: Option<SystemTime>,
+    pub is_dir: bool,
+    pub platform_key: (u64, u64),
+}
+
+/// Event kind delivered by a parent-directory watcher for the Codex home directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodexHomeEventKind {
+    Change,
+    Rename,
+}
+
+/// Probes the stable filesystem identity of `path`, returning `None` if absent or unreadable.
+pub fn probe_directory_identity(path: &Path) -> Option<DirectoryIdentity> {
+    let meta = std::fs::metadata(path).ok()?;
+    let created = meta.created().ok();
+    let is_dir = meta.is_dir();
+    #[cfg(unix)]
+    let platform_key = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    #[cfg(windows)]
+    let platform_key = {
+        use std::os::windows::fs::MetadataExt;
+        (meta.creation_time(), u64::from(meta.file_attributes()))
+    };
+    #[cfg(not(any(unix, windows)))]
+    let platform_key = (0u64, 0u64);
+    Some(DirectoryIdentity {
+        created,
+        is_dir,
+        platform_key,
+    })
+}
+
+/// Tracks whether a directory-watcher event represents an actual replacement of the
+/// watched Codex home directory rather than an unrelated write inside it (which Windows
+/// reports as a `Change` event on the directory itself).
+#[derive(Debug, Clone)]
+pub struct CodexHomeWatcherState {
+    path: PathBuf,
+    watched_name: String,
+    last_identity: Option<DirectoryIdentity>,
+}
+
+impl CodexHomeWatcherState {
+    /// Captures the initial identity of `path`.
+    pub fn new(path: PathBuf) -> Self {
+        let watched_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let last_identity = probe_directory_identity(&path);
+        Self {
+            path,
+            watched_name,
+            last_identity,
+        }
+    }
+
+    /// Returns `true` only when the watched directory was replaced, renamed, or the OS
+    /// could not supply a filename, suppressing spurious Windows child-write reprobes.
+    pub fn should_reprobe(&mut self, event: CodexHomeEventKind, filename: Option<&str>) -> bool {
+        if let Some(name) = filename
+            && name != self.watched_name
+        {
+            return false;
+        }
+        let current = probe_directory_identity(&self.path);
+        let replaced = current != self.last_identity;
+        self.last_identity = current;
+        replaced || matches!(event, CodexHomeEventKind::Rename) || filename.is_none()
+    }
+}
+
+/// Parsed Codex managed requirements policy rejection (`requirements.toml` / cloud policy).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodexRequirementRejection {
+    pub field: String,
+    pub variant: String,
+    pub raw_value: String,
+}
+
+/// Parses `codex_config::ConstraintError::InvalidValue` rejections for `approval_policy`
+/// and `sandbox_mode`, including granular tuple (`Granular(...)`) and struct (`Granular { ... }`)
+/// approval policy payloads.
+pub fn parse_codex_requirement_rejection(message: &str) -> Option<CodexRequirementRejection> {
+    const PREFIX: &str = "invalid value for `";
+    const SUFFIX: &str = "` is not in the allowed set ";
+    let mut search_from = 0;
+    while let Some(rel) = message[search_from..].find(PREFIX) {
+        let start = search_from + rel + PREFIX.len();
+        let after_prefix = &message[start..];
+        let (field, after_field) =
+            if let Some(rest) = after_prefix.strip_prefix("approval_policy`: `") {
+                ("approval_policy", rest)
+            } else if let Some(rest) = after_prefix.strip_prefix("sandbox_mode`: `") {
+                ("sandbox_mode", rest)
+            } else {
+                search_from = start;
+                continue;
+            };
+        let Some(end_idx) = after_field.find(SUFFIX) else {
+            search_from = start;
+            continue;
+        };
+        let raw_value = &after_field[..end_idx];
+        let variant_len = raw_value
+            .bytes()
+            .take_while(u8::is_ascii_alphabetic)
+            .count();
+        if !(1..=32).contains(&variant_len) {
+            search_from = start;
+            continue;
+        }
+        let variant = &raw_value[..variant_len];
+        let tail = &raw_value[variant_len..];
+        let tail_valid = if tail.is_empty() {
+            true
+        } else if let Some(inner) = tail.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            inner.len() <= 512 && !inner.contains('`')
+        } else if let Some(inner) = tail.strip_prefix(" {").and_then(|s| s.strip_suffix('}')) {
+            inner.len() <= 512 && !inner.contains('`')
+        } else {
+            false
+        };
+        if tail_valid {
+            return Some(CodexRequirementRejection {
+                field: field.to_string(),
+                variant: variant.to_string(),
+                raw_value: raw_value.to_string(),
+            });
+        }
+        search_from = start;
+    }
+    None
+}
+
+fn enrich_codex_error_message(message: String) -> String {
+    if let Some(rejection) = parse_codex_requirement_rejection(&message) {
+        format!(
+            "Codex managed requirements rejected {} `{}`: {message}",
+            rejection.field, rejection.variant
+        )
+    } else {
+        message
+    }
 }
 
 /// Builds the `codex app-server` argument list.
@@ -255,6 +409,15 @@ impl CodexRpcParser {
             }
             THREAD_REQUEST_ID => {
                 if let Some(message) = error_message {
+                    if let Some(rejection) = parse_codex_requirement_rejection(&message) {
+                        return Err(ProviderError::PermissionDenied {
+                            provider: CODEX_KIND.as_str().to_string(),
+                            message: format!(
+                                "Codex managed requirements rejected {} `{}`: {message}",
+                                rejection.field, rejection.variant
+                            ),
+                        });
+                    }
                     return Err(protocol_error(
                         CODEX_KIND,
                         format!("codex rejected the thread request: {message}"),
@@ -270,7 +433,7 @@ impl CodexRpcParser {
                 if let Some(message) = error_message {
                     return Ok(vec![ProviderEvent::TurnFailed {
                         turn_id: context.turn_id.to_string(),
-                        message,
+                        message: enrich_codex_error_message(message),
                         recoverable: false,
                     }]);
                 }
@@ -346,7 +509,9 @@ impl CodexRpcParser {
             }
             "turn/failed" | "error" => vec![ProviderEvent::TurnFailed {
                 turn_id: context.turn_id.to_string(),
-                message: json_string(&params, "message").unwrap_or_else(|| params.to_string()),
+                message: enrich_codex_error_message(
+                    json_string(&params, "message").unwrap_or_else(|| params.to_string()),
+                ),
                 recoverable: false,
             }],
             "item/started" => match params.get("item") {
@@ -469,7 +634,9 @@ impl CodexRpcParser {
             }],
             "error" => vec![ProviderEvent::TurnFailed {
                 turn_id: turn_id.to_string(),
-                message: json_string(message, "message").unwrap_or_else(|| message.to_string()),
+                message: enrich_codex_error_message(
+                    json_string(message, "message").unwrap_or_else(|| message.to_string()),
+                ),
                 recoverable: false,
             }],
             _ => Vec::new(),
@@ -732,4 +899,73 @@ impl_direct_driver!(CodexDriver);
 /// Aggregates the token usage reported by one `turn` payload.
 pub fn codex_turn_usage(turn: &Value) -> Option<TokenUsage> {
     turn_usage(turn)
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn codex_home_watcher_ignores_inner_writes_but_detects_replacement() {
+        let root = tempdir().expect("tempdir");
+        let codex_home = root.path().join(".codex");
+        std::fs::create_dir(&codex_home).expect("create codex home");
+        let mut watcher = CodexHomeWatcherState::new(codex_home.clone());
+
+        // Writing a file inside .codex triggers a Change event on Windows without replacing the dir.
+        std::fs::write(codex_home.join("history.jsonl"), "{}\n").expect("write history");
+        assert!(!watcher.should_reprobe(CodexHomeEventKind::Change, Some(".codex")));
+        // Unrelated sibling entry events are ignored outright.
+        assert!(!watcher.should_reprobe(CodexHomeEventKind::Rename, Some("other")));
+        // Explicit rename or removal/replacement triggers reprobe.
+        assert!(watcher.should_reprobe(CodexHomeEventKind::Rename, Some(".codex")));
+        std::fs::remove_dir_all(&codex_home).expect("remove codex home");
+        assert!(watcher.should_reprobe(CodexHomeEventKind::Change, Some(".codex")));
+    }
+
+    #[test]
+    fn codex_parses_managed_requirement_rejections_including_granular_policies() {
+        let simple = parse_codex_requirement_rejection(
+            "invalid value for `approval_policy`: `Never` is not in the allowed set [OnRequest]",
+        )
+        .expect("simple rejection");
+        assert_eq!(simple.field, "approval_policy");
+        assert_eq!(simple.variant, "Never");
+
+        let tuple_granular = parse_codex_requirement_rejection(
+            "invalid value for `approval_policy`: `Granular(GranularApprovalConfig { sandbox_approval: true, rules: false })` is not in the allowed set [OnRequest]",
+        )
+        .expect("tuple granular rejection");
+        assert_eq!(tuple_granular.field, "approval_policy");
+        assert_eq!(tuple_granular.variant, "Granular");
+
+        let struct_granular = parse_codex_requirement_rejection(
+            "invalid value for `sandbox_mode`: `WorkspaceWrite { network_access: true }` is not in the allowed set [ReadOnly]",
+        )
+        .expect("struct granular rejection");
+        assert_eq!(struct_granular.field, "sandbox_mode");
+        assert_eq!(struct_granular.variant, "WorkspaceWrite");
+
+        let mut parser = CodexRpcParser::new();
+        let err = parser
+            .parse_frame(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": THREAD_REQUEST_ID,
+                    "error": {
+                        "code": -32600,
+                        "message": "invalid value for `approval_policy`: `Granular { rules: true }` is not in the allowed set [OnRequest]"
+                    }
+                }),
+                &FrameContext {
+                    session_id: "s-1",
+                    turn_id: "t-1",
+                },
+            )
+            .expect_err("granular policy rejection must surface PermissionDenied");
+        assert!(matches!(err, ProviderError::PermissionDenied { .. }));
+        assert!(err.to_string().contains("Granular"));
+    }
 }

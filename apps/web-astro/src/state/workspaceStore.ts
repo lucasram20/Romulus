@@ -3,12 +3,14 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 
 import { StreamingTextBuffer, type ConnectionState } from "~/rpc/romRpcClient";
+import type { ThreadGoal } from "~/state/threadControls";
+import { clearThreadDetailsExpanded } from "~/state/threadDetailsExpanded";
+import type { PendingBackgroundTaskLike } from "~/state/threadStatus";
+import { getOrphanedWorktreePathForThread } from "~/state/worktreeCleanup";
 
 /**
- * Workspace state for the Romulus web/desktop island: connection, projects,
- * threads, live turn items, terminals, diffs, preview tabs, and permission
- * prompts. Hydrated exclusively through the Effect-RPC client — the store
- * holds presentation state only and performs no I/O itself.
+ * Presentation-only workspace store for connection, projects, threads, turns,
+ * drafts, terminals, diffs, previews, and permissions. Performs no I/O itself.
  */
 
 export type ThreadQueueKind = "active" | "pinned" | "archived" | "settled" | "snoozed";
@@ -19,6 +21,13 @@ export interface WorkspaceProject {
   readonly workspaceRoot: string;
   readonly pinnedAt: string | null;
   readonly archivedAt: string | null;
+}
+
+export interface ThreadLinkedItem {
+  readonly id: string;
+  readonly title: string;
+  readonly url: string;
+  readonly status?: string;
 }
 
 export interface WorkspaceThread {
@@ -32,9 +41,22 @@ export interface WorkspaceThread {
   readonly snoozedUntil: string | null;
   readonly updatedAt: string;
   readonly itemCount: number;
+  readonly unread?: boolean;
+  readonly runningSubagentCount?: number;
+  readonly pendingBackgroundTasks?: ReadonlyArray<PendingBackgroundTaskLike>;
+  readonly worktreePath?: string | null;
+  readonly providerDriver?: string | null;
+  readonly goal?: ThreadGoal | null;
+  readonly pullRequests?: ReadonlyArray<ThreadLinkedItem>;
+  readonly issues?: ReadonlyArray<ThreadLinkedItem>;
 }
 
-export type TurnItemKind = "user_message" | "agent_message" | "thinking" | "tool_use" | "tool_result";
+export type TurnItemKind =
+  | "user_message"
+  | "agent_message"
+  | "thinking"
+  | "tool_use"
+  | "tool_result";
 
 export interface TurnItem {
   readonly id: string;
@@ -105,6 +127,7 @@ export interface WorkspaceState {
   readonly activePreviewTabId: string | null;
 
   readonly permissionPrompts: ReadonlyArray<PermissionPrompt>;
+  readonly composerDrafts: Readonly<Record<string, string>>;
 }
 
 export interface WorkspaceActions {
@@ -126,7 +149,18 @@ export interface WorkspaceActions {
   closePreviewTab: (tabId: string) => void;
   selectPreviewTab: (tabId: string) => void;
   addPermissionPrompt: (prompt: PermissionPrompt) => void;
-  resolvePermissionPrompt: (promptId: string, decision: PermissionDecision) => PermissionPrompt | null;
+  resolvePermissionPrompt: (
+    promptId: string,
+    decision: PermissionDecision,
+  ) => PermissionPrompt | null;
+  setComposerDraft: (threadId: string, draft: string) => void;
+  appendFileToDraft: (threadId: string, filePath: string) => void;
+  clearComposerDraft: (threadId: string) => void;
+  updateThreadGoal: (threadId: string, goal: ThreadGoal | null) => void;
+  deleteThread: (threadId: string) => {
+    readonly removed: WorkspaceThread | null;
+    readonly orphanedWorktreePath: string | null;
+  };
 }
 
 export type WorkspaceStore = StoreApi<WorkspaceState & WorkspaceActions>;
@@ -166,14 +200,34 @@ export function sortThreadsForInbox(
 }
 
 /** Folds a streamed delta into a bounded terminal tail, keeping the end. */
-export function appendTerminalTail(tail: string, delta: string, limit = TERMINAL_TAIL_LIMIT): string {
+export function appendTerminalTail(
+  tail: string,
+  delta: string,
+  limit = TERMINAL_TAIL_LIMIT,
+): string {
   const next = tail + delta;
   return next.length > limit ? next.slice(next.length - limit) : next;
 }
 
+/** Appends a file path mention into a composer draft without duplicating an existing mention. */
+export function appendFileReferenceToDraft(draft: string, filePath: string): string {
+  const trimmed = filePath.trim();
+  if (trimmed === "") return draft;
+  const mention = /\s/.test(trimmed) ? `@"${trimmed}"` : `@${trimmed}`;
+  const escaped = mention.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`).test(draft)) {
+    return draft;
+  }
+  if (draft.length === 0) return `${mention} `;
+  return /\s$/.test(draft) ? `${draft}${mention} ` : `${draft} ${mention} `;
+}
+
 const EMPTY_STREAMS: Readonly<Record<string, string>> = Object.freeze({});
 
-const streamBuffers = new Map<string, { text: StreamingTextBuffer; thinking: StreamingTextBuffer }>();
+const streamBuffers = new Map<
+  string,
+  { text: StreamingTextBuffer; thinking: StreamingTextBuffer }
+>();
 
 function streamBuffersFor(threadId: string) {
   let buffers = streamBuffers.get(threadId);
@@ -205,6 +259,7 @@ export function createWorkspaceStore(initial: Partial<WorkspaceState> = {}): Wor
     activePreviewTabId: null,
 
     permissionPrompts: [],
+    composerDrafts: {},
 
     ...initial,
 
@@ -222,8 +277,7 @@ export function createWorkspaceStore(initial: Partial<WorkspaceState> = {}): Wor
         ),
       }),
 
-    syncThreads: (threads) =>
-      set({ threads: sortThreadsForInbox(threads) }),
+    syncThreads: (threads) => set({ threads: sortThreadsForInbox(threads) }),
 
     openThread: (threadId) =>
       set((state) => ({
@@ -312,7 +366,9 @@ export function createWorkspaceStore(initial: Partial<WorkspaceState> = {}): Wor
       })),
 
     closeTerminal: (terminalId) =>
-      set((state) => ({ terminals: state.terminals.filter((terminal) => terminal.id !== terminalId) })),
+      set((state) => ({
+        terminals: state.terminals.filter((terminal) => terminal.id !== terminalId),
+      })),
 
     setDiffSummary: (projectId, diff) =>
       set((state) => ({ diffs: { ...state.diffs, [projectId]: diff } })),
@@ -331,7 +387,9 @@ export function createWorkspaceStore(initial: Partial<WorkspaceState> = {}): Wor
         return {
           previewTabs,
           activePreviewTabId:
-            state.activePreviewTabId === tabId ? (previewTabs.at(-1)?.id ?? null) : state.activePreviewTabId,
+            state.activePreviewTabId === tabId
+              ? (previewTabs.at(-1)?.id ?? null)
+              : state.activePreviewTabId,
         };
       }),
 
@@ -351,6 +409,57 @@ export function createWorkspaceStore(initial: Partial<WorkspaceState> = {}): Wor
         permissionPrompts: state.permissionPrompts.filter((candidate) => candidate.id !== promptId),
       }));
       return prompt;
+    },
+
+    setComposerDraft: (threadId, draft) =>
+      set((state) => {
+        const composerDrafts = { ...state.composerDrafts };
+        if (draft === "") delete composerDrafts[threadId];
+        else composerDrafts[threadId] = draft;
+        return { composerDrafts };
+      }),
+
+    appendFileToDraft: (threadId, filePath) =>
+      set((state) => {
+        const current = state.composerDrafts[threadId] ?? "";
+        const next = appendFileReferenceToDraft(current, filePath);
+        if (next === current) return state;
+        return { composerDrafts: { ...state.composerDrafts, [threadId]: next } };
+      }),
+
+    clearComposerDraft: (threadId) =>
+      set((state) => {
+        if (!(threadId in state.composerDrafts)) return state;
+        const composerDrafts = { ...state.composerDrafts };
+        delete composerDrafts[threadId];
+        return { composerDrafts };
+      }),
+
+    updateThreadGoal: (threadId, goal) =>
+      set((state) => ({
+        threads: state.threads.map((thread) =>
+          thread.id === threadId ? { ...thread, goal } : thread,
+        ),
+      })),
+
+    deleteThread: (threadId) => {
+      const state = get();
+      const removed = state.threads.find((candidate) => candidate.id === threadId) ?? null;
+      if (!removed) return { removed: null, orphanedWorktreePath: null };
+      const orphanedWorktreePath = getOrphanedWorktreePathForThread(state.threads, threadId);
+      clearThreadDetailsExpanded(threadId);
+      set((current) => {
+        const composerDrafts = { ...current.composerDrafts };
+        delete composerDrafts[threadId];
+        return {
+          threads: current.threads.filter((candidate) => candidate.id !== threadId),
+          activeThreadId: current.activeThreadId === threadId ? null : current.activeThreadId,
+          turnItems: current.turnItems.filter((item) => item.threadId !== threadId),
+          permissionPrompts: current.permissionPrompts.filter((p) => p.threadId !== threadId),
+          composerDrafts,
+        };
+      });
+      return { removed, orphanedWorktreePath };
     },
   }));
 }

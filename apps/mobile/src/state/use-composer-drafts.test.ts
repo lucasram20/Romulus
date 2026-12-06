@@ -188,6 +188,7 @@ import { appAtomRegistry } from "./atom-registry";
 import { startComposerDraftOperation } from "./composerDraftOperations";
 import { questionAttachmentDraftKey } from "./question-attachments";
 import {
+  moveQuestionAttachmentsToThread,
   pickQuestionAttachments,
   resolveQuestionImagePreparations,
 } from "./question-attachment-preparation";
@@ -705,6 +706,51 @@ describe("mobile composer drafts", () => {
     expect(after.context?.records.map((record) => record.contextId)).toEqual([
       before.context?.records[0]?.contextId,
     ]);
+  });
+
+  it("moves none of a question's images when the thread draft has no room for every chip", async () => {
+    const outboxLoad = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+    onTestFinished(() => outboxLoad.mockRestore());
+    const records = Array.from({ length: 199 }, (_, index) => ({
+      version: 1 as const,
+      kind: "terminal" as const,
+      contextId: ComposerContextId.make(`terminal-${index}`),
+      label: `Output ${index}`,
+      terminalId: "main",
+      terminalLabel: "Terminal",
+      lineStart: 1,
+      lineEnd: 1,
+      text: "Build failed",
+    }));
+    const threadKey = "environment-1:full-context-thread";
+    const thread = {
+      text: records.map(formatComposerContextReference).join(" "),
+      attachments: [],
+      context: { version: 1 as const, records },
+    };
+    appAtomRegistry.set(composerDraftsAtom, { [threadKey]: thread });
+    const images = ["shade", "tint"].map((id) => ({
+      id,
+      type: "image" as const,
+      name: `${id}.png`,
+      mimeType: "image/png",
+      sizeBytes: id.length,
+      fileUri: `file:///${id}.png`,
+      previewUri: `file:///${id}.png`,
+    }));
+    const questionKey = "environment-1:question-draft";
+    appendComposerDraftAttachments(questionKey, images);
+
+    expect(moveQuestionAttachmentsToThread(questionKey, threadKey)).toBe(false);
+    expect(getComposerDraftSnapshot(threadKey)).toEqual(thread);
+    expect(getComposerDraftSnapshot(questionKey).attachments).toEqual(images);
+    await releaseUnusedComposerAttachmentFiles(images);
+    expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+
+    setComposerDraftText(threadKey, "");
+    expect(moveQuestionAttachmentsToThread(questionKey, threadKey)).toBe(true);
+    expect(getComposerDraftSnapshot(threadKey).attachments).toEqual(images);
+    expect(getComposerDraftSnapshot(questionKey).attachments).toEqual([]);
   });
 
   it("keeps over-limit recovery context reloadable without losing other drafts", () => {

@@ -429,3 +429,26 @@ pub async fn load_manifest() -> ProviderResult<ModelManifest> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_manifest_uses_composer_2_5_for_cursor() {
+        let manifest = ModelManifest::bundled().expect("bundled manifest must parse");
+        assert_eq!(manifest.default_chat_model("cursor"), Some("composer-2.5"));
+        assert_eq!(
+            manifest.current_models_for_provider("cursor"),
+            &["composer-2.5".to_string()]
+        );
+        let resolved = manifest
+            .resolve_model_alias("cursor", "composer")
+            .expect("composer alias resolves");
+        assert_eq!(resolved.slug, "composer-2.5");
+        let retired = manifest
+            .resolve_model_alias("cursor", "composer-2")
+            .expect("retired composer-2 alias resolves to composer-2.5");
+        assert_eq!(retired.slug, "composer-2.5");
+    }
+}

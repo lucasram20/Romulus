@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
 
@@ -20,8 +21,39 @@ use crate::error::{ProviderError, ProviderResult};
 use crate::manifest::ModelManifest;
 use crate::replay::{ReplayProviderAdapter, ReplayScenario};
 
+/// Idle TTL for provider sessions that can resume natively after release (2 minutes).
+pub const DEFAULT_RESUMABLE_IDLE_TTL: Duration = Duration::from_secs(120);
+
+/// Idle TTL for provider sessions that cannot resume natively after release (30 minutes).
+pub const DEFAULT_NON_RESUMABLE_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
+
+/// Bookkeeping record for one live provider session managed by the registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackedProviderSession {
+    pub session_id: String,
+    pub provider_instance_id: String,
+    pub resumable: bool,
+    pub active_turn_id: Option<String>,
+    pub background_work_active: bool,
+    pub last_activity: Instant,
+}
+
+/// Computes the idle eviction TTL for one session.
+pub fn session_idle_ttl(resumable: bool, override_ttl: Option<Duration>) -> Duration {
+    override_ttl
+        .unwrap_or(if resumable {
+            DEFAULT_RESUMABLE_IDLE_TTL
+        } else {
+            DEFAULT_NON_RESUMABLE_IDLE_TTL
+        })
+        .max(Duration::from_millis(1))
+}
+
 /// Instance id to adapter map stored inside the registry lock.
 type AdapterMap = BTreeMap<String, Arc<dyn ProviderAdapter>>;
+
+/// Session id to tracked lease map stored inside the registry lock.
+type SessionMap = BTreeMap<String, TrackedProviderSession>;
 
 /// Read guard over the adapter map.
 type AdapterReadGuard<'a> = RwLockReadGuard<'a, AdapterMap>;
@@ -44,6 +76,7 @@ pub fn manifest_key_for_kind(kind: ProviderDriverKind) -> &'static str {
 /// Thread-safe registry of live provider adapters plus the offline manifest.
 pub struct ProviderRegistry {
     adapters: RwLock<AdapterMap>,
+    sessions: RwLock<SessionMap>,
     manifest: Option<ModelManifest>,
 }
 
@@ -52,6 +85,7 @@ impl ProviderRegistry {
     pub fn new() -> Self {
         Self {
             adapters: RwLock::new(BTreeMap::new()),
+            sessions: RwLock::new(BTreeMap::new()),
             manifest: None,
         }
     }
@@ -60,6 +94,7 @@ impl ProviderRegistry {
     pub fn with_manifest(manifest: ModelManifest) -> Self {
         Self {
             adapters: RwLock::new(BTreeMap::new()),
+            sessions: RwLock::new(BTreeMap::new()),
             manifest: Some(manifest),
         }
     }
@@ -91,6 +126,150 @@ impl ProviderRegistry {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
+    }
+
+    fn sessions_read(&self) -> RwLockReadGuard<'_, SessionMap> {
+        match self.sessions.read() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn sessions_write(&self) -> RwLockWriteGuard<'_, SessionMap> {
+        match self.sessions.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    /// Registers a live provider session for idle TTL tracking.
+    pub fn track_session(
+        &self,
+        session_id: impl Into<String>,
+        provider_instance_id: impl Into<String>,
+        resumable: bool,
+    ) {
+        self.track_session_at(session_id, provider_instance_id, resumable, Instant::now());
+    }
+
+    /// Registers a live provider session at an explicit timestamp (useful for deterministic tests).
+    pub fn track_session_at(
+        &self,
+        session_id: impl Into<String>,
+        provider_instance_id: impl Into<String>,
+        resumable: bool,
+        now: Instant,
+    ) {
+        let session_id = session_id.into();
+        self.sessions_write().insert(
+            session_id.clone(),
+            TrackedProviderSession {
+                session_id,
+                provider_instance_id: provider_instance_id.into(),
+                resumable,
+                active_turn_id: None,
+                background_work_active: false,
+                last_activity: now,
+            },
+        );
+    }
+
+    /// Marks a turn active on a tracked session so idle eviction will not release it.
+    pub fn mark_session_turn_started(
+        &self,
+        session_id: &str,
+        turn_id: impl Into<String>,
+        now: Instant,
+    ) {
+        if let Some(entry) = self.sessions_write().get_mut(session_id) {
+            entry.active_turn_id = Some(turn_id.into());
+            entry.last_activity = now;
+        }
+    }
+
+    /// Marks the active turn finished and refreshes the idle countdown.
+    pub fn mark_session_turn_finished(&self, session_id: &str, now: Instant) {
+        if let Some(entry) = self.sessions_write().get_mut(session_id) {
+            entry.active_turn_id = None;
+            entry.last_activity = now;
+        }
+    }
+
+    /// Updates whether background work pins a tracked session against idle release.
+    pub fn set_session_background_work(&self, session_id: &str, active: bool, now: Instant) {
+        if let Some(entry) = self.sessions_write().get_mut(session_id) {
+            entry.background_work_active = active;
+            entry.last_activity = now;
+        }
+    }
+
+    /// Removes a session from idle tracking.
+    pub fn untrack_session(&self, session_id: &str) -> Option<TrackedProviderSession> {
+        self.sessions_write().remove(session_id)
+    }
+
+    /// Returns a snapshot of one tracked session, if present.
+    pub fn tracked_session(&self, session_id: &str) -> Option<TrackedProviderSession> {
+        self.sessions_read().get(session_id).cloned()
+    }
+
+    /// Lists `(session_id, provider_instance_id)` pairs eligible for idle eviction at `now`.
+    pub fn expired_idle_sessions(
+        &self,
+        now: Instant,
+        override_ttl: Option<Duration>,
+    ) -> Vec<(String, String)> {
+        self.sessions_read()
+            .values()
+            .filter(|entry| {
+                entry.active_turn_id.is_none()
+                    && !entry.background_work_active
+                    && now.saturating_duration_since(entry.last_activity)
+                        >= session_idle_ttl(entry.resumable, override_ttl)
+            })
+            .map(|entry| (entry.session_id.clone(), entry.provider_instance_id.clone()))
+            .collect()
+    }
+
+    /// Releases every idle session past its TTL without disrupting active turns or background work.
+    pub async fn evict_idle_sessions(
+        &self,
+        now: Instant,
+        override_ttl: Option<Duration>,
+    ) -> Vec<String> {
+        let expired = self.expired_idle_sessions(now, override_ttl);
+        let mut evicted = Vec::new();
+        for (session_id, provider_instance_id) in expired {
+            let still_idle = {
+                let mut guard = self.sessions_write();
+                match guard.get(&session_id) {
+                    Some(entry)
+                        if entry.active_turn_id.is_none()
+                            && !entry.background_work_active
+                            && now.saturating_duration_since(entry.last_activity)
+                                >= session_idle_ttl(entry.resumable, override_ttl) =>
+                    {
+                        guard.remove(&session_id);
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            if !still_idle {
+                continue;
+            }
+            if let Some(adapter) = self.get(&provider_instance_id)
+                && let Err(error) = adapter.close_session(&session_id).await
+                && !matches!(error, ProviderError::SessionNotFound(_))
+            {
+                tracing::warn!(
+                    target: "rom_providers::registry",
+                    "failed to close idle session {session_id} on {provider_instance_id}: {error}"
+                );
+            }
+            evicted.push(session_id);
+        }
+        evicted
     }
 
     /// Registers an adapter, replacing any adapter with the same instance id.
@@ -264,5 +443,74 @@ impl fmt::Debug for ProviderRegistry {
                 &self.manifest.as_ref().map(|m| m.version),
             )
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::adapter::{RuntimeMode, SessionStartRequest};
+
+    #[tokio::test]
+    async fn evicts_idle_resumable_sessions_after_two_minutes_without_dropping_active_turns() {
+        let registry = ProviderRegistry::new();
+        registry
+            .register_replay("replay:idle-test")
+            .expect("register replay");
+        let adapter = registry.get("replay:idle-test").expect("adapter");
+        let (tx, _rx) = mpsc::channel(16);
+        for session_id in ["resumable-idle", "resumable-active", "non-resumable-idle"] {
+            adapter
+                .start_session(
+                    SessionStartRequest {
+                        session_id: session_id.to_string(),
+                        thread_id: format!("thread-{session_id}"),
+                        cwd: PathBuf::from("/workspace"),
+                        model: None,
+                        runtime_mode: RuntimeMode::AutoAcceptEdits,
+                        options: BTreeMap::new(),
+                        env: BTreeMap::new(),
+                        mcp_servers: Vec::new(),
+                        resume_provider_session_id: None,
+                    },
+                    tx.clone(),
+                )
+                .await
+                .expect("start session");
+        }
+
+        let start = Instant::now();
+        registry.track_session_at("resumable-idle", "replay:idle-test", true, start);
+        registry.track_session_at("resumable-active", "replay:idle-test", true, start);
+        registry.mark_session_turn_started("resumable-active", "turn-1", start);
+        registry.track_session_at("non-resumable-idle", "replay:idle-test", false, start);
+
+        // Before 120 seconds, nothing is evicted.
+        assert!(
+            registry
+                .evict_idle_sessions(start + Duration::from_secs(119), None)
+                .await
+                .is_empty()
+        );
+
+        // At 120 seconds, only the idle resumable session is evicted.
+        let evicted = registry
+            .evict_idle_sessions(start + DEFAULT_RESUMABLE_IDLE_TTL, None)
+            .await;
+        assert_eq!(evicted, vec!["resumable-idle".to_string()]);
+        assert!(registry.tracked_session("resumable-idle").is_none());
+        assert!(registry.tracked_session("resumable-active").is_some());
+        assert!(registry.tracked_session("non-resumable-idle").is_some());
+
+        // Non-resumable sessions stay alive until the 30-minute TTL expires.
+        let later = registry
+            .evict_idle_sessions(start + DEFAULT_NON_RESUMABLE_IDLE_TTL, None)
+            .await;
+        assert_eq!(later, vec!["non-resumable-idle".to_string()]);
+        assert!(registry.tracked_session("resumable-active").is_some());
     }
 }

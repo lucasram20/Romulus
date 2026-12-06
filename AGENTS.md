@@ -1,8 +1,8 @@
-# Romulus (`dev-nightly` — Milestone 2)
+# Romulus (`main` / `dev-nightly` — Milestone 2: Tauri v2 + Rust + Astro)
 
 Romulus is a privacy-first, zero-telemetry open-source GUI and control plane for coding agents (Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and ACP agents including Mistral Vibe).
 
-On the **`dev-nightly`** branch (Milestone 2), Romulus rewrites the desktop shell and backend into **Tauri v2 + pure Rust** (`crates/*`, `apps/desktop-tauri`) and ports the web frontend shell to **Astro + React** (`apps/web-astro`), while keeping **Android and iOS mobile (`apps/mobile`) unchanged on React Native / Expo + Kotlin / Swift** and 100% wire-compatible.
+Romulus runs on a **Tauri v2 + pure Rust** desktop shell and backend (`crates/*`, `apps/desktop-tauri`), an **Astro + React** web frontend (`apps/web-astro`), and an unchanged **React Native / Expo + Kotlin / Swift** mobile app (`apps/mobile`) that remains 100% wire-compatible. The retired Milestone 1 Electron/Node baseline is archived on `origin/legacy/v0.1-electron-main`.
 
 Read the full Milestone 2 architecture and phased execution plan before starting work:
 [docs/specs/2026-12-04-romulus-milestone2-design.md](docs/specs/2026-12-04-romulus-milestone2-design.md).
@@ -15,7 +15,23 @@ Read the full Milestone 2 architecture and phased execution plan before starting
 2. **Performance without compromise.** Milestone 2 targets `< 90 MB` idle RSS (excluding OS WebView baseline), `< 40 MB` desktop installers, `< 1.0 s` cold startup, and **zero bundled Node.js runtime** on desktop or in the native `rom` CLI. Avoid sending excess data over WebSockets, continuously repainting CSS animations, or heavy list re-renders.
 3. **Remote ready.** Single-origin HTTP/WebSocket (`rom-server`) works locally, over LAN, Tailscale, SSH tunnels, and relays. Keep `packages/contracts` (`WsRpcGroup` using `RpcSerialization.layerJson` over `/ws` + `EnvironmentHttpApi`) wire-compatible across Desktop, Web, and Mobile.
 4. **Simple, minimal systems.** Do not preserve complexity just because it already exists, and do not introduce speculative machinery. Understand the real constraint, honor the developer's intent, and build the smallest model that makes the correct behavior unsurprising.
-5. **Desktop-only Rust/Tauri rewrite; Mobile stays unchanged.** Tauri v2 + Rust targets **Windows, macOS, and Linux desktop** (+ standalone `rom` CLI/server & Astro web frontend) **only**. Do **not** port `apps/mobile` to Tauri Mobile or alter its React Native / Expo + Kotlin / Swift stack.
+5. **Desktop-only Rust/Tauri rewrite; Mobile stays unchanged.** Tauri v2 + Rust targets **Windows, macOS, and Linux desktop** (+ standalone `rom` CLI/server & Astro web frontend) **only**. Do **not** port `apps/mobile` to Tauri Mobile or alter its React Native / Expo + Kotlin / Swift stack, and do **not** adopt upstream's `apps/mobile-nitro` rewrite.
+6. **Romulus `rom` naming convention (never `t3`).** All Romulus codebase files, Rust crates (`crates/rom-*`), CLI binaries (`rom`, `romulus`), config files (`rom.json`), home/data paths (`~/.rom`, `ROM_HOME`), deep links (`romulus://` primary), scripts, workflows, lint plugins (`oxlint-plugin-rom`), and user-facing copy MUST use `rom` / `Romulus` — never `t3` / `T3 Code`. Legacy `t3` / `t3code` tokens are permitted **only** as explicit compatibility fallbacks where wire contracts, workspace package scopes (`@t3tools/*`), `t3.json` fallback, `t3code://` deep-link fallback, or `statev2.sqlite` migrations require backwards compatibility. Never introduce new `t3*` filenames, commands, env vars, or branding when writing features or porting upstream improvements.
+
+---
+
+## Upstream Sync & Porting Policy (`pingdotgg/t3code`)
+
+Romulus tracks upstream improvements from `pingdotgg/t3code` (`upstream` remote, `pushurl = no_push`) automatically without pulling in telemetry, Electron/Node regressions, or T3 branding:
+
+- **Automated check:** Run `pnpm run upstream:check` (`scripts/upstream-check.ts`) locally, or inspect the daily GitHub Actions workflow [`.github/workflows/upstream-sync-check.yml`](.github/workflows/upstream-sync-check.yml) which checks `pingdotgg/t3code` against the reviewed baseline in [`docs/upstream-sync.json`](docs/upstream-sync.json) and maintains a rolling `upstream-sync` GitHub issue when new portable improvements land.
+- **Zero-telemetry gate:** NEVER port telemetry, analytics, PostHog, Axiom, `ingest.t3.codes`, `expo-observe`, Sentry, remote agent feedback, upstream OTA/analytics endpoints, Ping-only infra/marketing, or upstream legal/support addresses (`security@t3.codes`, `t3.codes`). Every port MUST pass `pnpm run audit:privacy` with 0 violations.
+- **Stack translation:**
+  - Upstream `apps/mobile` and `packages/{contracts,client-runtime,shared,provider-*,source-control-*,ssh}` fixes port directly onto our unchanged React Native / Expo + shared TypeScript stack (renaming user-facing/new symbols from `t3` to `rom`/`Romulus`).
+  - Upstream `apps/server` and `apps/desktop` improvements MUST be translated into our pure Rust backend (`crates/*`) and Tauri v2 desktop shell (`apps/desktop-tauri`) — never re-introduce Electron or bundled Node.js.
+  - Upstream `apps/web` improvements MUST be translated into `apps/web-astro`.
+  - Skip upstream `apps/mobile-nitro` commits completely.
+- **Advance the ledger:** After reviewing and porting an upstream window, update `lastReviewedCommit` and `lastReviewedRelease` in [`docs/upstream-sync.json`](docs/upstream-sync.json).
 
 ---
 
@@ -85,8 +101,9 @@ Always run verification commands and confirm real output before claiming success
 - **Frontend / TypeScript workspace:**
   - `vp test run <files>` (add `-t "<name>"` for large files)
   - `vp run typecheck`
-  - `pnpm --filter @t3tools/web-astro build` (once `apps/web-astro` is scaffolded)
+  - `pnpm --filter @t3tools/web-astro build`
   - `vp run -r i18n:check` when UI copy changes
+  - `pnpm run upstream:check` to inspect new portable commits/releases from `pingdotgg/t3code`
 - **Avoid unnecessary repo-wide full suites** during fast iteration; run targeted crate/file tests locally and verify full phase gates before pushing to `origin/dev-nightly`.
 - Give user-visible frontend changes an integrated pass in a real client (use `Replay (dev)` unless testing a real provider such as Mistral Vibe ACP).
 
@@ -116,7 +133,8 @@ Always run verification commands and confirm real output before claiming success
 - `packages/shared` — Shared runtime utilities (subpath exports, no barrel).
 - `apps/mobile` — React Native / Expo + Kotlin / Swift app for Android & iOS (**tech stack stays unchanged**).
 - `native/` — Existing Rust/C/Swift native helpers (`resource-monitor`, `hyprland-snap-shot`, `kde-snap-shot`, `browser-secret`, `apple-speech`, `libghostty-vt`).
-- `apps/desktop`, `apps/server`, `apps/web` — Milestone 1 Electron/Node/Vite baseline; retained on `dev-nightly` as reference until Phase 5 parity cutover.
+- `scripts/upstream-check.ts` + `docs/upstream-sync.json` — Automated zero-telemetry upstream monitor for `pingdotgg/t3code`.
+- Retired Milestone 1 Electron/Node apps (`apps/desktop`, `apps/server`, `apps/web`) are archived on `origin/legacy/v0.1-electron-main`.
 
 ### Internal Docs by Area
 

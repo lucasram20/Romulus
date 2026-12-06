@@ -1,10 +1,8 @@
 import { useMemo } from "react";
 
-/**
- * Static diff renderer for the thread diff drawer: parses a unified diff into
- * files and line rows, coloring additions and deletions. Plain flex rows —
- * no continuously repainting animation.
- */
+import { useI18n } from "~/i18n/I18nProvider";
+
+/** Static unified-diff renderer for the thread diff drawer with draft attachment support. */
 
 export interface DiffLine {
   readonly kind: "add" | "del" | "context" | "meta";
@@ -88,7 +86,10 @@ function diffPathFromFileHeader(line: string): string {
   return path.startsWith("a/") || path.startsWith("b/") ? path.slice(2) : path;
 }
 
-export function diffStats(files: ReadonlyArray<DiffFile>): { additions: number; deletions: number } {
+export function diffStats(files: ReadonlyArray<DiffFile>): {
+  additions: number;
+  deletions: number;
+} {
   let additions = 0;
   let deletions = 0;
   for (const file of files) {
@@ -114,7 +115,29 @@ const LINE_PREFIX: Record<DiffLine["kind"], string> = {
   meta: "",
 };
 
-export function DiffPanel({ diffText, className }: { readonly diffText: string; readonly className?: string }) {
+function keyedLines(
+  filePath: string,
+  lines: ReadonlyArray<DiffLine>,
+): Array<{ readonly key: string; readonly line: DiffLine }> {
+  const counts = new Map<string, number>();
+  return lines.map((line) => {
+    const signature = `${filePath}:${line.kind}:${line.text}`;
+    const seen = (counts.get(signature) ?? 0) + 1;
+    counts.set(signature, seen);
+    return { key: `${signature}#${seen}`, line };
+  });
+}
+
+export function DiffPanel({
+  diffText,
+  className,
+  onAddFileToDraft,
+}: {
+  readonly diffText: string;
+  readonly className?: string;
+  readonly onAddFileToDraft?: (filePath: string) => void;
+}) {
+  const { t } = useI18n();
   const files = useMemo(() => parseUnifiedDiff(diffText), [diffText]);
   const stats = useMemo(() => diffStats(files), [files]);
 
@@ -129,11 +152,25 @@ export function DiffPanel({ diffText, className }: { readonly diffText: string; 
       </p>
       <div className="flex flex-col gap-3">
         {files.map((file) => (
-          <section key={file.path} className="border-border bg-card overflow-hidden rounded-lg border">
-            <h3 className="border-border bg-muted/40 border-b px-3 py-1.5 font-mono text-xs">{file.path}</h3>
+          <section
+            key={file.path}
+            className="border-border bg-card overflow-hidden rounded-lg border"
+          >
+            <div className="border-border bg-muted/40 flex items-center justify-between gap-2 border-b px-3 py-1.5">
+              <h3 className="truncate font-mono text-xs">{file.path}</h3>
+              {onAddFileToDraft !== undefined && file.path.trim() !== "" && (
+                <button
+                  type="button"
+                  onClick={() => onAddFileToDraft(file.path)}
+                  className="border-border bg-background hover:bg-accent shrink-0 rounded border px-2 py-0.5 text-xs font-medium"
+                >
+                  {t("diff.addToDraft")}
+                </button>
+              )}
+            </div>
             <pre className="overflow-x-auto p-0 font-mono text-xs leading-5">
-              {file.lines.map((line, index) => (
-                <div key={index} className={`px-3 ${LINE_CLASS[line.kind]}`}>
+              {keyedLines(file.path, file.lines).map(({ key, line }) => (
+                <div key={key} className={`px-3 ${LINE_CLASS[line.kind]}`}>
                   {LINE_PREFIX[line.kind]}
                   {line.text}
                 </div>

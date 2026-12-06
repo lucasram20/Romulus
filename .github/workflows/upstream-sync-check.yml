@@ -1,0 +1,115 @@
+name: Upstream Sync Check (pingdotgg/t3code)
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      create_issue:
+        description: Create or update the rolling upstream-sync GitHub issue when updates exist
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-sync-check
+  cancel-in-progress: true
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Check pingdotgg/t3code for portable improvements
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/upstream-check.ts \
+            --write-summary /tmp/upstream-report.md \
+            --json > /tmp/upstream-report.json
+
+          cat /tmp/upstream-report.md >> "$GITHUB_STEP_SUMMARY"
+
+          PORTABLE=$(node -e 'const r = JSON.parse(require("node:fs").readFileSync("/tmp/upstream-report.json","utf8")); console.log(r.portableCount);')
+          RELEASES=$(node -e 'const r = JSON.parse(require("node:fs").readFileSync("/tmp/upstream-report.json","utf8")); console.log(r.newReleases.length);')
+          HEAD_SHA=$(node -e 'const r = JSON.parse(require("node:fs").readFileSync("/tmp/upstream-report.json","utf8")); console.log((r.headCommit || "").slice(0, 10));')
+
+          echo "portable_count=${PORTABLE}" >> "$GITHUB_OUTPUT"
+          echo "release_count=${RELEASES}" >> "$GITHUB_OUTPUT"
+          echo "head_sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Detected ${PORTABLE} portable commits and ${RELEASES} new releases (upstream head: ${HEAD_SHA})."
+
+      - name: Update rolling upstream-sync issue
+        if: >-
+          (inputs.create_issue != false) &&
+          (steps.check.outputs.portable_count != '0' || steps.check.outputs.release_count != '0')
+        uses: actions/github-script@v7
+        env:
+          HEAD_SHA: ${{ steps.check.outputs.head_sha }}
+          PORTABLE_COUNT: ${{ steps.check.outputs.portable_count }}
+          RELEASE_COUNT: ${{ steps.check.outputs.release_count }}
+        with:
+          script: |
+            const fs = require("node:fs");
+            const body = fs.readFileSync("/tmp/upstream-report.md", "utf8");
+            const labelName = "upstream-sync";
+            const issueTitle = "Upstream sync: pingdotgg/t3code improvements ready to port";
+
+            try {
+              await github.rest.issues.getLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                name: labelName,
+              });
+            } catch {
+              await github.rest.issues.createLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                name: labelName,
+                color: "1d76db",
+                description: "Automated report of non-telemetry upstream pingdotgg/t3code updates",
+              });
+            }
+
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: "open",
+              labels: labelName,
+              per_page: 5,
+            });
+
+            const truncatedBody =
+              body.length > 62000
+                ? `${body.slice(0, 62000)}\n\n_(Report truncated; run \`pnpm run upstream:check -- --git\` locally for full details.)_`
+                : body;
+
+            if (existing.data.length > 0) {
+              const issue = existing.data[0];
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issue.number,
+                title: issueTitle,
+                body: truncatedBody,
+              });
+              core.info(`Updated existing upstream-sync issue #${issue.number}`);
+            } else {
+              const created = await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: issueTitle,
+                body: truncatedBody,
+                labels: [labelName],
+              });
+              core.info(`Created upstream-sync issue #${created.data.number}`);
+            }

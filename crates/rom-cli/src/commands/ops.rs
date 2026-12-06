@@ -1,12 +1,14 @@
 //! Operational subcommands: `policy`, `triage`, `browser`, `app`, `service`, `install`,
 //! `uninstall`, and `update`.
 
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use rom_providers::registry::ProviderRegistry;
 use rom_storage::{MIGRATION_HEAD, StorageEngine};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cli::{
@@ -188,13 +190,107 @@ pub fn run_app(config: &ResolvedCliConfig, args: AppArgs) -> Result<CommandOutpu
     ))
 }
 
+const SERVICE_STATE_FILE: &str = "service-state.json";
+
+/// Persisted metadata recording the version of the installed local Romulus service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServiceInstallState {
+    version: String,
+}
+
+fn read_service_state(path: &Path) -> Option<ServiceInstallState> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<ServiceInstallState>(&raw)
+        .ok()
+        .filter(|state| !state.version.trim().is_empty())
+}
+
+/// Compares two SemVer-like service version strings (`major.minor.patch[-prerelease]`).
+#[must_use]
+pub fn compare_service_versions(left: &str, right: &str) -> Option<Ordering> {
+    let parse = |raw: &str| -> Option<((u64, u64, u64), Option<Vec<String>>)> {
+        let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+        let without_build = trimmed.split('+').next()?;
+        let (core, pre) = match without_build.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (without_build, None),
+        };
+        let mut nums = core.split('.');
+        let major = nums.next()?.parse::<u64>().ok()?;
+        let minor = nums.next()?.parse::<u64>().ok()?;
+        let patch = nums.next()?.parse::<u64>().ok()?;
+        if nums.next().is_some() {
+            return None;
+        }
+        let pre_parts = pre.map(|p| p.split('.').map(str::to_owned).collect());
+        Some(((major, minor, patch), pre_parts))
+    };
+
+    let (l_core, l_pre) = parse(left)?;
+    let (r_core, r_pre) = parse(right)?;
+    match l_core.cmp(&r_core) {
+        Ordering::Equal => {}
+        ord => return Some(ord),
+    }
+    match (l_pre, r_pre) {
+        (None, None) => Some(Ordering::Equal),
+        (None, Some(_)) => Some(Ordering::Greater),
+        (Some(_), None) => Some(Ordering::Less),
+        (Some(lp), Some(rp)) => {
+            for (l_seg, r_seg) in lp.iter().zip(rp.iter()) {
+                let ord = match (l_seg.parse::<u64>(), r_seg.parse::<u64>()) {
+                    (Ok(ln), Ok(rn)) => ln.cmp(&rn),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => l_seg.cmp(r_seg),
+                };
+                if ord != Ordering::Equal {
+                    return Some(ord);
+                }
+            }
+            Some(lp.len().cmp(&rp.len()))
+        }
+    }
+}
+
+/// Validates whether installing `cli_version` would downgrade an actively installed service.
+///
+/// When `currently_installed` is `false` (for example after `rom service uninstall`), any stale
+/// recorded version state is ignored so reinstalling is never refused as a downgrade.
+pub fn check_service_downgrade(
+    currently_installed: bool,
+    cli_version: &str,
+    recorded_version: Option<&str>,
+    allow_downgrade: bool,
+) -> Result<()> {
+    if !currently_installed || allow_downgrade {
+        return Ok(());
+    }
+    let Some(installed) = recorded_version.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    if compare_service_versions(cli_version, installed) == Some(Ordering::Less) {
+        bail!(
+            "refusing to downgrade installed Romulus service from {installed} to {cli_version}; pass `--allow-downgrade` to override"
+        );
+    }
+    Ok(())
+}
+
 /// Executes `rom service status|install|uninstall|preflight`.
 pub async fn run_service(config: &ResolvedCliConfig, args: ServiceArgs) -> Result<CommandOutput> {
     let service_env_path = config.home_dir.join("service.env");
+    let service_state_path = config.home_dir.join(SERVICE_STATE_FILE);
 
     match args.command {
         ServiceCommand::Status => {
             let configured = service_env_path.exists();
+            let installed_version = if configured {
+                read_service_state(&service_state_path).map(|s| s.version)
+            } else {
+                None
+            };
             let health = probe_server_health(&config.local_http_url()).await;
             let text = format!(
                 "Service config: {} ({})\nServer probe: {} ({})",
@@ -215,13 +311,26 @@ pub async fn run_service(config: &ResolvedCliConfig, args: ServiceArgs) -> Resul
                 text,
                 json!({
                     "configured": configured,
+                    "installedVersion": installed_version,
                     "serviceEnvPath": service_env_path.display().to_string(),
                     "running": health.reachable,
                     "healthUrl": health.health_url,
                 }),
             ))
         }
-        ServiceCommand::Install { lan } => {
+        ServiceCommand::Install {
+            lan,
+            allow_downgrade,
+        } => {
+            let currently_installed = service_env_path.exists();
+            let recorded_version = read_service_state(&service_state_path).map(|s| s.version);
+            check_service_downgrade(
+                currently_installed,
+                env!("CARGO_PKG_VERSION"),
+                recorded_version.as_deref(),
+                allow_downgrade,
+            )?;
+
             std::fs::create_dir_all(&config.home_dir).with_context(|| {
                 format!(
                     "failed creating Romulus home directory {}",
@@ -234,7 +343,7 @@ pub async fn run_service(config: &ResolvedCliConfig, args: ServiceArgs) -> Resul
                 &config.host
             };
             let env_contents = format!(
-                "ROM_HOME={}\nROM_HOST={host}\nROM_PORT={}\nT3CODE_LAN={lan}\n",
+                "ROM_HOME={}\nROM_HOST={host}\nROM_PORT={}\nROM_LAN={lan}\n",
                 config.home_dir.display(),
                 config.port,
             );
@@ -242,6 +351,16 @@ pub async fn run_service(config: &ResolvedCliConfig, args: ServiceArgs) -> Resul
                 format!(
                     "failed writing service configuration to {}",
                     service_env_path.display()
+                )
+            })?;
+            let state = ServiceInstallState {
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+            };
+            let state_bytes = serde_json::to_vec_pretty(&state)?;
+            std::fs::write(&service_state_path, state_bytes).with_context(|| {
+                format!(
+                    "failed writing service state to {}",
+                    service_state_path.display()
                 )
             })?;
             let exe = current_executable_display();
@@ -254,6 +373,7 @@ pub async fn run_service(config: &ResolvedCliConfig, args: ServiceArgs) -> Resul
                 text,
                 json!({
                     "installed": true,
+                    "version": state.version,
                     "serviceEnvPath": service_env_path.display().to_string(),
                     "executable": exe,
                     "host": host,
@@ -267,6 +387,15 @@ pub async fn run_service(config: &ResolvedCliConfig, args: ServiceArgs) -> Resul
             let removed = if service_env_path.exists() {
                 std::fs::remove_file(&service_env_path)
                     .with_context(|| format!("failed removing {}", service_env_path.display()))?;
+                true
+            } else {
+                false
+            };
+            // Clear stale recorded version state on uninstall so a subsequent install is never
+            // rejected as a downgrade.
+            let cleared_state = if service_state_path.exists() {
+                std::fs::remove_file(&service_state_path)
+                    .with_context(|| format!("failed removing {}", service_state_path.display()))?;
                 true
             } else {
                 false
@@ -286,6 +415,7 @@ pub async fn run_service(config: &ResolvedCliConfig, args: ServiceArgs) -> Resul
                 text,
                 json!({
                     "removed": removed,
+                    "clearedVersionState": cleared_state,
                     "serviceEnvPath": service_env_path.display().to_string(),
                 }),
             ))
@@ -520,5 +650,76 @@ fn service_manager_hint(exe: &str, service_env: &Path) -> String {
             "Linux systemd: create a user unit running `ExecStart={exe} serve` with `EnvironmentFile={}`.",
             service_env.display()
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::parse_cli_from;
+    use crate::run_cli;
+
+    #[test]
+    fn service_downgrade_guard_ignores_stale_version_when_uninstalled() {
+        // Active higher version refuses downgrade unless `--allow-downgrade` is passed.
+        assert!(check_service_downgrade(true, "0.2.0", Some("0.2.1"), false).is_err());
+        assert!(check_service_downgrade(true, "0.2.0", Some("0.2.1"), true).is_ok());
+
+        // Without an installed service unit, stale recorded state must NEVER refuse install.
+        assert!(check_service_downgrade(false, "0.2.0", Some("9.9.9"), false).is_ok());
+        assert_eq!(
+            compare_service_versions("0.2.1", "0.2.1-nightly.5"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_service_versions("0.2.1-nightly.10", "0.2.1-nightly.2"),
+            Some(Ordering::Greater)
+        );
+    }
+
+    #[tokio::test]
+    async fn service_uninstall_clears_stale_version_state_for_reinstall() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path().to_string_lossy().into_owned();
+
+        // Install, then simulate a newer version written into service-state.json.
+        let installed = run_cli(parse_cli_from([
+            "rom", "--home", &home, "service", "install", "--json",
+        ])?)
+        .await?;
+        assert_eq!(installed.exit_code, 0);
+
+        let state_path = dir.path().join(SERVICE_STATE_FILE);
+        std::fs::write(&state_path, r#"{"version":"99.0.0"}"#)?;
+
+        // Installing while active refuses downgrade to current CLI version.
+        let refused = run_cli(parse_cli_from([
+            "rom", "--home", &home, "service", "install", "--json",
+        ])?)
+        .await;
+        assert!(refused.is_err());
+
+        // Uninstall removes both service.env and stale service-state.json.
+        let uninstalled = run_cli(parse_cli_from([
+            "rom",
+            "--home",
+            &home,
+            "service",
+            "uninstall",
+            "--json",
+        ])?)
+        .await?;
+        assert_eq!(uninstalled.exit_code, 0);
+        assert!(!state_path.exists());
+
+        // Reinstalling after uninstall succeeds cleanly.
+        let reinstalled = run_cli(parse_cli_from([
+            "rom", "--home", &home, "service", "install", "--json",
+        ])?)
+        .await?;
+        assert_eq!(reinstalled.exit_code, 0);
+        assert!(state_path.exists());
+
+        Ok(())
     }
 }

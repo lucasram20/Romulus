@@ -585,6 +585,89 @@ impl ClaudeDriver {
 
 impl_direct_driver!(ClaudeDriver);
 
+/// Effective launch policy for a live Claude process, separating core runtime
+/// settings from the workspace repository list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeQueryPolicy {
+    pub runtime_mode: RuntimeMode,
+    pub model: Option<String>,
+    pub mcp_server_names: Vec<String>,
+    pub launch_args: Vec<String>,
+    pub workspace_folders: Vec<PathBuf>,
+}
+
+impl ClaudeQueryPolicy {
+    /// Stable key capturing all policy settings except workspace folders.
+    pub fn policy_key_without_workspace(&self) -> String {
+        let mut servers = self.mcp_server_names.clone();
+        servers.sort();
+        servers.dedup();
+        json!({
+            "runtimeMode": claude_permission_mode(self.runtime_mode),
+            "model": self.model.as_deref().unwrap_or(""),
+            "mcpServers": servers,
+            "launchArgs": self.launch_args,
+        })
+        .to_string()
+    }
+
+    /// Stable key capturing all policy settings including workspace folders.
+    pub fn policy_key(&self) -> String {
+        let mut folders: Vec<String> = self
+            .workspace_folders
+            .iter()
+            .map(|folder| folder.to_string_lossy().into_owned())
+            .collect();
+        folders.sort();
+        folders.dedup();
+        json!({
+            "base": self.policy_key_without_workspace(),
+            "workspaceFolders": folders,
+        })
+        .to_string()
+    }
+}
+
+/// Decision for handling an incoming send against an existing live Claude process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaudeProcessAction {
+    /// Policy is unchanged; keep sending on the live process.
+    ReuseLiveProcess,
+    /// Only the repository/workspace folder list changed while background work is active;
+    /// keep sending on the live process so background work is not disrupted or blocked.
+    DeferWorkspaceChangeForBackgroundWork,
+    /// Core policy changed or no background work prevents replacing the process.
+    ReplaceProcess,
+}
+
+/// Decides whether an incoming Claude send can continue on the existing live process.
+///
+/// A changed repository list alone must not block or restart a Claude process that is
+/// currently executing background work; a subsequent process picks up the new folder list.
+pub fn decide_claude_process_action(
+    existing_policy: &ClaudeQueryPolicy,
+    incoming_policy: &ClaudeQueryPolicy,
+    same_native_thread: bool,
+    stopping: bool,
+    has_background_work: bool,
+) -> ClaudeProcessAction {
+    if !same_native_thread || stopping {
+        return ClaudeProcessAction::ReplaceProcess;
+    }
+    let existing_full = existing_policy.policy_key();
+    let incoming_full = incoming_policy.policy_key();
+    if existing_full == incoming_full {
+        return ClaudeProcessAction::ReuseLiveProcess;
+    }
+    if has_background_work
+        && existing_policy.policy_key_without_workspace()
+            == incoming_policy.policy_key_without_workspace()
+    {
+        return ClaudeProcessAction::DeferWorkspaceChangeForBackgroundWork;
+    }
+    ClaudeProcessAction::ReplaceProcess
+}
+
 /// Applies session-request launch-argument overrides on top of driver configuration.
 pub fn claude_effective_launch_args(
     config: &ClaudeConfig,
@@ -593,5 +676,42 @@ pub fn claude_effective_launch_args(
     match option_value(options, OPTION_LAUNCH_ARGS) {
         Some(raw) => split_launch_args(&raw),
         None => config.launch_args.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_policy(folders: &[&str], runtime_mode: RuntimeMode) -> ClaudeQueryPolicy {
+        ClaudeQueryPolicy {
+            runtime_mode,
+            model: Some("claude-opus-5-5".to_string()),
+            mcp_server_names: vec!["romulus".to_string()],
+            launch_args: Vec::new(),
+            workspace_folders: folders.iter().map(PathBuf::from).collect(),
+        }
+    }
+
+    #[test]
+    fn changed_repository_list_does_not_block_claude_sends_during_background_work() {
+        let existing = sample_policy(&["/repo-a"], RuntimeMode::AutoAcceptEdits);
+        let updated_repos = sample_policy(&["/repo-a", "/repo-b"], RuntimeMode::AutoAcceptEdits);
+        let updated_mode = sample_policy(&["/repo-a", "/repo-b"], RuntimeMode::FullAccess);
+
+        assert_eq!(
+            decide_claude_process_action(&existing, &updated_repos, true, false, true),
+            ClaudeProcessAction::DeferWorkspaceChangeForBackgroundWork
+        );
+        // Without active background work, the new repository list replaces the process normally.
+        assert_eq!(
+            decide_claude_process_action(&existing, &updated_repos, true, false, false),
+            ClaudeProcessAction::ReplaceProcess
+        );
+        // Core policy changes still replace even when background work is running.
+        assert_eq!(
+            decide_claude_process_action(&existing, &updated_mode, true, false, true),
+            ClaudeProcessAction::ReplaceProcess
+        );
     }
 }

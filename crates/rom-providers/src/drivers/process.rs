@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -468,12 +468,23 @@ pub struct StdioSession {
     parser: Mutex<Box<dyn FrameParser>>,
     active_turn: Mutex<Option<String>>,
     external_session_id: Mutex<Option<String>>,
+    last_activity: Mutex<Instant>,
 }
 
 impl StdioSession {
     /// Returns the handle issued when the session was opened.
     pub fn handle(&self) -> &ProviderSessionHandle {
         &self.handle
+    }
+
+    /// Returns the instant this session was last active.
+    pub async fn last_activity(&self) -> Instant {
+        *self.last_activity.lock().await
+    }
+
+    /// Updates the last-activity timestamp for idle TTL accounting.
+    pub async fn touch(&self, at: Instant) {
+        *self.last_activity.lock().await = at;
     }
 
     /// Returns the live transport, when a child process is attached.
@@ -611,6 +622,11 @@ pub trait StdioProtocol: Send + Sync {
 
     /// Creates the pure parser for one session stream.
     fn parser(&self) -> Box<dyn FrameParser>;
+
+    /// Whether a released session can be restored natively after restart.
+    fn can_resume_after_restart(&self) -> bool {
+        self.capabilities().session_resume
+    }
 }
 
 fn session_not_found(session_id: &str) -> ProviderError {
@@ -659,6 +675,36 @@ impl StdioDriver {
         session.ok_or_else(|| session_not_found(session_id))
     }
 
+    /// Evicts idle sessions whose elapsed idle time meets or exceeds `ttl`, skipping active turns.
+    pub async fn evict_idle_sessions(&self, now: Instant, ttl: Duration) -> Vec<String> {
+        let candidates: Vec<(String, Arc<StdioSession>)> = {
+            let guard = self.sessions.lock().await;
+            guard
+                .iter()
+                .map(|(id, session)| (id.clone(), Arc::clone(session)))
+                .collect()
+        };
+        let mut evicted = Vec::new();
+        for (session_id, session) in candidates {
+            if session.active_turn().await.is_some() {
+                continue;
+            }
+            let last = session.last_activity().await;
+            if now.saturating_duration_since(last) < ttl {
+                continue;
+            }
+            let removed = self.sessions.lock().await.remove(&session_id);
+            if let Some(removed) = removed {
+                if let Some(transport) = removed.transport().await {
+                    let _ = transport.terminate().await;
+                    removed.set_transport(None).await;
+                }
+                evicted.push(session_id);
+            }
+        }
+        evicted
+    }
+
     async fn emit(events: &mpsc::Sender<ProviderEvent>, event: ProviderEvent) -> bool {
         events.send(event).await.is_ok()
     }
@@ -682,6 +728,7 @@ impl StdioDriver {
             parser: Mutex::new(self.protocol.parser()),
             active_turn: Mutex::new(None),
             external_session_id: Mutex::new(external_session_id.clone()),
+            last_activity: Mutex::new(Instant::now()),
         });
         self.sessions
             .lock()
@@ -956,6 +1003,7 @@ impl ProviderAdapter for StdioDriver {
             parser: Mutex::new(parser),
             active_turn: Mutex::new(None),
             external_session_id: Mutex::new(external_session_id.clone()),
+            last_activity: Mutex::new(Instant::now()),
         });
         self.sessions
             .lock()
@@ -980,11 +1028,13 @@ impl ProviderAdapter for StdioDriver {
     ) -> ProviderResult<()> {
         let session = self.session(&request.session_id).await?;
         let turn_id = request.turn_id.clone();
+        session.touch(Instant::now()).await;
         session.set_active_turn(Some(turn_id)).await;
         let outcome = self
             .execute_turn(Arc::clone(&session), request, events)
             .await;
         session.set_active_turn(None).await;
+        session.touch(Instant::now()).await;
         outcome
     }
 

@@ -118,12 +118,33 @@ pub(crate) async fn run_stream(
         WsRpcMethod::OrchestrationSubscribeShell => {
             let mut subscriber = services.orchestrator.subscribe();
             if let Some(after) = opt_u64(&payload, &["afterSequence", "cursor"]) {
-                let replayed = services.storage.read(|conn| {
-                    events::replay(conn, &EventQuery::after(after as i64).with_limit(200))
-                })?;
-                for event in replayed {
-                    if !emitter.send_chunk(stored_event_to_json(&event)).await {
-                        return Ok(());
+                let used_incremental = match services.orchestrator.stream().plan_shell_resume(after)
+                {
+                    Ok(rom_orchestrator::ShellResumePlan::Changes(window)) => {
+                        for change in window.changes {
+                            let chunk = json!({
+                                "type": "shell.change",
+                                "threadId": change.thread_id,
+                                "sequence": change.sequence,
+                                "throughSequence": window.through_sequence,
+                                "kind": change.kind.as_str(),
+                            });
+                            if !emitter.send_chunk(chunk).await {
+                                return Ok(());
+                            }
+                        }
+                        true
+                    }
+                    _ => false,
+                };
+                if !used_incremental {
+                    let replayed = services.storage.read(|conn| {
+                        events::replay(conn, &EventQuery::after(after as i64).with_limit(200))
+                    })?;
+                    for event in replayed {
+                        if !emitter.send_chunk(stored_event_to_json(&event)).await {
+                            return Ok(());
+                        }
                     }
                 }
             } else {
@@ -425,17 +446,21 @@ pub(crate) async fn run_stream(
 
         WsRpcMethod::WorkflowsSubscribe => {
             let definitions = services.workflows.list_definitions();
-            let runs = services
-                .workflows
-                .list_runs(opt_str(&payload, &["workflowId"]));
-            if emitter
-                .send_chunk(json!({
-                    "type": "snapshot",
-                    "definitions": definitions,
-                    "runs": runs,
-                }))
-                .await
+            let bounded = services.workflows.list_runs_bounded(
+                opt_str(&payload, &["workflowId"]),
+                rom_runtime::workflows::DEFAULT_LISTED_RUNS_LIMIT,
+            );
+            let mut snapshot = json!({
+                "type": "snapshot",
+                "definitions": definitions,
+                "runs": bounded.runs,
+            });
+            if let Some(unlisted) = bounded.unlisted
+                && let Some(obj) = snapshot.as_object_mut()
             {
+                obj.insert("unlisted".to_owned(), serde_json::to_value(unlisted)?);
+            }
+            if emitter.send_chunk(snapshot).await {
                 emitter.wait_cancelled().await;
             }
             Ok(())

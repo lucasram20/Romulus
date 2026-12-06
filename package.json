@@ -23,6 +23,7 @@
     "build:web": "bun --cwd apps/web-astro run build",
     "build:desktop": "bun --cwd apps/desktop-tauri run build",
     "audit:privacy": "node scripts/audit-privacy.ts",
+    "upstream:check": "node scripts/upstream-check.ts",
     "build:resource-monitor": "cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml",
     "typecheck": "vp run -r --cache --concurrency-limit 4 typecheck",
     "tc": "vp run -r --cache --concurrency-limit 4 typecheck",

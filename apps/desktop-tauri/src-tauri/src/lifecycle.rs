@@ -28,6 +28,15 @@ pub const MAX_EXTERNAL_URL_BYTES: usize = 16_384;
 /// Maximum accepted deep-link URL length in bytes.
 pub const MAX_DEEP_LINK_BYTES: usize = 32_768;
 
+/// Maximum prompt text length accepted by `romulus://new` / `t3code://new` deep links.
+pub const MAX_DEEP_LINK_PROMPT_CHARS: usize = 8_000;
+
+/// Primary Romulus deep-link URL scheme.
+pub const PRIMARY_DEEP_LINK_SCHEME: &str = "romulus";
+
+/// Legacy compatibility deep-link URL scheme accepted as fallback.
+pub const LEGACY_DEEP_LINK_SCHEME: &str = "t3code";
+
 /// Maximum pending activation or web-link events buffered before the WebView becomes ready.
 const MAX_PENDING_QUEUE_LEN: usize = 64;
 
@@ -116,7 +125,42 @@ impl DesktopAppActivationResponse {
     }
 }
 
-/// Parsed representation of a `romulus://` deep link.
+/// Normalized Git repository reference parsed from a `romulus://new` (or `t3code://new`) link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeepLinkRepository {
+    /// Lowercase Git host (e.g. `"github.com"`, `"bitbucket.org"`, `"gitlab.com"`, `"git.example.com"`).
+    pub host: String,
+    /// Repository path below the host (e.g. `"workspace/repo"` or `"group/sub/repo"`).
+    pub path: String,
+    /// Canonical HTTPS browser / clone URL (`https://<host>/<path>`).
+    pub url: String,
+}
+
+/// Normalized pull/merge request reference parsed from a `romulus://new` (or `t3code://new`) link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeepLinkPullRequest {
+    /// Owning repository metadata.
+    pub repository: DeepLinkRepository,
+    /// Positive pull/merge request number.
+    pub number: u64,
+    /// Canonical HTTPS pull/merge request URL.
+    pub url: String,
+}
+
+/// Formats a deep-link repository label for display: `owner/name` on GitHub, and
+/// `<host>/<path>` on Bitbucket, GitLab, and other Git hosts.
+#[must_use]
+pub fn prompt_link_repository_name(repository: &DeepLinkRepository) -> String {
+    if repository.host == "github.com" {
+        repository.path.clone()
+    } else {
+        format!("{}/{}", repository.host, repository.path)
+    }
+}
+
+/// Parsed representation of a `romulus://` (primary) or `t3code://` (compatibility fallback) deep link.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum RomulusDeepLink {
@@ -124,6 +168,16 @@ pub enum RomulusDeepLink {
     OpenThread {
         thread_id: String,
         environment_id: Option<String>,
+    },
+    /// Starts a new thread from a prompt, repository, or pull request link
+    /// (`romulus://new?...` or `t3code://new?...`).
+    NewThread {
+        prompt: Option<String>,
+        repository: Option<DeepLinkRepository>,
+        pull_request: Option<DeepLinkPullRequest>,
+        provider: Option<String>,
+        model: Option<String>,
+        branch: Option<String>,
     },
     /// Opens a local workspace path (`romulus://open-workspace?path=...`).
     OpenWorkspace { workspace_root: String },
@@ -137,7 +191,7 @@ pub enum RomulusDeepLink {
         provider: String,
         query: BTreeMap<String, String>,
     },
-    /// Any other valid `romulus://` deep link retained forward-compatibly.
+    /// Any other valid `romulus://` or `t3code://` deep link retained forward-compatibly.
     Custom {
         host: String,
         path: String,
@@ -145,9 +199,409 @@ pub enum RomulusDeepLink {
     },
 }
 
-/// Pure parser for `romulus://` desktop deep links.
+fn strip_git_suffix(segment: &str) -> &str {
+    if segment.len() > 4
+        && segment
+            .get(segment.len() - 4..)
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".git"))
+    {
+        &segment[..segment.len() - 4]
+    } else {
+        segment
+    }
+}
+
+fn is_valid_github_owner(owner: &str) -> bool {
+    let bytes = owner.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 39
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+}
+
+fn is_valid_short_repo_name(name: &str) -> bool {
+    let trimmed = strip_git_suffix(name);
+    !trimmed.is_empty()
+        && trimmed.len() <= 100
+        && !trimmed.bytes().all(|byte| byte == b'.')
+        && trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn parse_http_git_url(raw: &str) -> DesktopResult<(String, String, Vec<String>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err(DesktopError::InvalidInput(
+            "Git repository URL is empty or contains control characters".to_owned(),
+        ));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|error| DesktopError::InvalidInput(format!("invalid Git URL: {error}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(DesktopError::InvalidInput(
+            "Git URL must use http or https".to_owned(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(DesktopError::InvalidInput(
+            "Git URL must not carry embedded credentials".to_owned(),
+        ));
+    }
+    let raw_host = parsed
+        .host_str()
+        .map(str::to_ascii_lowercase)
+        .filter(|host| !host.is_empty())
+        .ok_or_else(|| DesktopError::InvalidInput("Git URL is missing a host".to_owned()))?;
+    let host = match raw_host.as_str() {
+        "www.github.com" => "github.com".to_owned(),
+        "www.bitbucket.org" => "bitbucket.org".to_owned(),
+        _ => raw_host,
+    };
+    let host_with_port = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.clone(),
+    };
+
+    let mut segments = Vec::new();
+    for segment in parsed.path().split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        if segment == "." || segment == ".." || segment.bytes().all(|byte| byte == b'.') {
+            return Err(DesktopError::InvalidInput(
+                "Git URL contains an invalid path segment".to_owned(),
+            ));
+        }
+        segments.push(segment.to_owned());
+    }
+
+    Ok((host, host_with_port, segments))
+}
+
+fn join_repo_path_strip_last_git(segments: &[String]) -> Option<String> {
+    if segments.len() < 2 {
+        return None;
+    }
+    let mut parts = segments.to_vec();
+    if let Some(last) = parts.last_mut() {
+        let stripped = strip_git_suffix(last).to_owned();
+        if stripped.is_empty() || stripped.bytes().all(|byte| byte == b'.') {
+            return None;
+        }
+        *last = stripped;
+    }
+    Some(parts.join("/"))
+}
+
+fn parse_positive_pr_number(raw: &str) -> Option<u64> {
+    let number = raw.parse::<u64>().ok()?;
+    (number > 0).then_some(number)
+}
+
+/// Resolves a pull/merge request URL or GitHub short form (`owner/repo#123`, `owner/repo/123`)
+/// across GitHub, Bitbucket Cloud/Server, GitLab, Azure DevOps, and generic Git hosts.
+pub fn parse_deep_link_pull_request(raw: &str) -> DesktopResult<DeepLinkPullRequest> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(DesktopError::InvalidInput(
+            "pull request reference must not be empty".to_owned(),
+        ));
+    }
+
+    // GitHub short forms: `owner/repo#123` or `owner/repo/123`.
+    if !trimmed.contains("://") && !trimmed.chars().any(char::is_whitespace) {
+        if let Some((repo_part, num_part)) = trimmed.split_once('#')
+            && let Some((owner, name)) = repo_part.split_once('/')
+            && !name.contains('/')
+            && is_valid_github_owner(owner)
+            && is_valid_short_repo_name(name)
+            && let Some(number) = parse_positive_pr_number(num_part)
+        {
+            let clean_name = strip_git_suffix(name);
+            let path = format!("{owner}/{clean_name}");
+            let repo_url = format!("https://github.com/{path}");
+            return Ok(DeepLinkPullRequest {
+                repository: DeepLinkRepository {
+                    host: "github.com".to_owned(),
+                    path,
+                    url: repo_url.clone(),
+                },
+                number,
+                url: format!("{repo_url}/pull/{number}"),
+            });
+        }
+        let parts: Vec<&str> = trimmed.split('/').collect();
+        if parts.len() == 3
+            && is_valid_github_owner(parts[0])
+            && is_valid_short_repo_name(parts[1])
+            && let Some(number) = parse_positive_pr_number(parts[2])
+        {
+            let clean_name = strip_git_suffix(parts[1]);
+            let path = format!("{}/{clean_name}", parts[0]);
+            let repo_url = format!("https://github.com/{path}");
+            return Ok(DeepLinkPullRequest {
+                repository: DeepLinkRepository {
+                    host: "github.com".to_owned(),
+                    path,
+                    url: repo_url.clone(),
+                },
+                number,
+                url: format!("{repo_url}/pull/{number}"),
+            });
+        }
+    }
+
+    let (host, host_with_port, segments) = parse_http_git_url(trimmed)?;
+
+    // GitLab: `/<group...>/<repo>/-/merge_requests/<n>`
+    if let Some(dash_idx) = segments.iter().position(|seg| seg == "-")
+        && dash_idx >= 2
+        && segments.get(dash_idx + 1).map(String::as_str) == Some("merge_requests")
+        && let Some(num_raw) = segments.get(dash_idx + 2)
+        && let Some(number) = parse_positive_pr_number(num_raw)
+        && let Some(path) = join_repo_path_strip_last_git(&segments[..dash_idx])
+    {
+        let repo_url = format!("https://{host_with_port}/{path}");
+        return Ok(DeepLinkPullRequest {
+            repository: DeepLinkRepository {
+                host,
+                path,
+                url: repo_url.clone(),
+            },
+            number,
+            url: format!("{repo_url}/-/merge_requests/{number}"),
+        });
+    }
+
+    // Bitbucket Server / Data Center: `/projects/<KEY>/repos/<slug>/pull-requests/<n>`
+    if segments.len() >= 6
+        && segments[0].eq_ignore_ascii_case("projects")
+        && segments[2].eq_ignore_ascii_case("repos")
+        && segments[4].eq_ignore_ascii_case("pull-requests")
+        && let Some(number) = parse_positive_pr_number(&segments[5])
+    {
+        let slug = strip_git_suffix(&segments[3]);
+        if !slug.is_empty() {
+            let path = format!("projects/{}/repos/{slug}", segments[1]);
+            let repo_url = format!("https://{host_with_port}/{path}");
+            return Ok(DeepLinkPullRequest {
+                repository: DeepLinkRepository {
+                    host,
+                    path,
+                    url: repo_url.clone(),
+                },
+                number,
+                url: format!("{repo_url}/pull-requests/{number}"),
+            });
+        }
+    }
+
+    // Azure DevOps: `/<org>/<project>/_git/<repo>/pullrequest/<n>`
+    if segments.len() >= 6
+        && segments[2] == "_git"
+        && segments[4].eq_ignore_ascii_case("pullrequest")
+        && let Some(number) = parse_positive_pr_number(&segments[5])
+    {
+        let path = format!("{}/{}/_git/{}", segments[0], segments[1], segments[3]);
+        let repo_url = format!("https://{host_with_port}/{path}");
+        return Ok(DeepLinkPullRequest {
+            repository: DeepLinkRepository {
+                host,
+                path,
+                url: repo_url.clone(),
+            },
+            number,
+            url: format!("{repo_url}/pullrequest/{number}"),
+        });
+    }
+
+    // Bitbucket Cloud (`/pull-requests/<n>`), GitHub (`/pull/<n>`), Gitea/Forgejo/generic (`/pulls/<n>`).
+    if segments.len() >= 4
+        && let Some(number) = parse_positive_pr_number(&segments[3])
+    {
+        let pr_segment = if segments[2].eq_ignore_ascii_case("pull-requests") {
+            Some("pull-requests")
+        } else if segments[2].eq_ignore_ascii_case("pull") {
+            Some("pull")
+        } else if segments[2].eq_ignore_ascii_case("pulls") {
+            Some("pulls")
+        } else {
+            None
+        };
+        if let Some(kind) = pr_segment
+            && let Some(path) = join_repo_path_strip_last_git(&segments[..2])
+        {
+            let repo_url = format!("https://{host_with_port}/{path}");
+            return Ok(DeepLinkPullRequest {
+                repository: DeepLinkRepository {
+                    host,
+                    path,
+                    url: repo_url.clone(),
+                },
+                number,
+                url: format!("{repo_url}/{kind}/{number}"),
+            });
+        }
+    }
+
+    Err(DesktopError::InvalidInput(format!(
+        "unreadable pull request URL `{trimmed}`"
+    )))
+}
+
+/// Resolves a repository URL or GitHub short form (`owner/name`) across GitHub, Bitbucket
+/// Cloud/Server, GitLab, Azure DevOps, and generic Git hosts.
+pub fn parse_deep_link_repository(raw: &str) -> DesktopResult<DeepLinkRepository> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(DesktopError::InvalidInput(
+            "repository reference must not be empty".to_owned(),
+        ));
+    }
+
+    // Short form `owner/name` (GitHub).
+    if !trimmed.contains("://")
+        && !trimmed.contains(':')
+        && !trimmed.chars().any(char::is_whitespace)
+        && let Some((owner, name)) = trimmed.split_once('/')
+        && !name.contains('/')
+    {
+        if !is_valid_github_owner(owner) || !is_valid_short_repo_name(name) {
+            return Err(DesktopError::InvalidInput(format!(
+                "invalid repository shorthand `{trimmed}`"
+            )));
+        }
+        let clean_name = strip_git_suffix(name);
+        let path = format!("{owner}/{clean_name}");
+        return Ok(DeepLinkRepository {
+            host: "github.com".to_owned(),
+            url: format!("https://github.com/{path}"),
+            path,
+        });
+    }
+
+    let (host, host_with_port, segments) = parse_http_git_url(trimmed)?;
+
+    // Reject issue URLs explicitly (an issue page must not silently become a repo clone link).
+    let is_gitlab_issue = segments
+        .windows(2)
+        .any(|pair| pair[0] == "-" && pair[1].eq_ignore_ascii_case("issues"));
+    let is_forge_issue = segments.len() >= 3 && segments[2].eq_ignore_ascii_case("issues");
+    if is_gitlab_issue || is_forge_issue {
+        return Err(DesktopError::InvalidInput(
+            "issue URL cannot be used as a repository link".to_owned(),
+        ));
+    }
+
+    // If a pull/merge request URL was passed as `repo`, extract its owning repository cleanly.
+    if let Ok(pr) = parse_deep_link_pull_request(trimmed) {
+        return Ok(pr.repository);
+    }
+
+    // Bitbucket Server / Data Center: `/projects/<KEY>/repos/<slug>[/...]`
+    if segments.len() >= 4
+        && segments[0].eq_ignore_ascii_case("projects")
+        && segments[2].eq_ignore_ascii_case("repos")
+    {
+        let slug = strip_git_suffix(&segments[3]);
+        if !slug.is_empty() {
+            let path = format!("projects/{}/repos/{slug}", segments[1]);
+            return Ok(DeepLinkRepository {
+                host,
+                url: format!("https://{host_with_port}/{path}"),
+                path,
+            });
+        }
+    }
+
+    // Azure DevOps: `/<org>/<project>/_git/<repo>[/...]`
+    if segments.len() >= 4 && segments[2] == "_git" {
+        let path = format!("{}/{}/_git/{}", segments[0], segments[1], segments[3]);
+        return Ok(DeepLinkRepository {
+            host,
+            url: format!("https://{host_with_port}/{path}"),
+            path,
+        });
+    }
+
+    // GitLab scoped pages: `/<group...>/<repo>/-/<subpage>`
+    if let Some(dash_idx) = segments.iter().position(|seg| seg == "-")
+        && dash_idx >= 2
+        && let Some(path) = join_repo_path_strip_last_git(&segments[..dash_idx])
+    {
+        return Ok(DeepLinkRepository {
+            host,
+            url: format!("https://{host_with_port}/{path}"),
+            path,
+        });
+    }
+
+    // Standard two-segment repository root (`https://<host>/<owner>/<repo>[.git]`).
+    if segments.len() == 2
+        && let Some(path) = join_repo_path_strip_last_git(&segments)
+    {
+        return Ok(DeepLinkRepository {
+            host,
+            url: format!("https://{host_with_port}/{path}"),
+            path,
+        });
+    }
+
+    // Recognized repository sub-pages on Bitbucket, GitHub, Gitea, Forgejo, and generic Git hosts.
+    if segments.len() >= 3
+        && matches!(
+            segments[2].to_ascii_lowercase().as_str(),
+            "src"
+                | "tree"
+                | "blob"
+                | "commit"
+                | "commits"
+                | "branch"
+                | "branches"
+                | "browse"
+                | "overview"
+                | "releases"
+                | "tags"
+        )
+        && let Some(path) = join_repo_path_strip_last_git(&segments[..2])
+    {
+        return Ok(DeepLinkRepository {
+            host,
+            url: format!("https://{host_with_port}/{path}"),
+            path,
+        });
+    }
+
+    // Nested GitLab groups (`https://gitlab.com/group/sub/repo`) or explicit `.git` clone URLs on
+    // generic self-hosted Git servers (`https://git.corp.example/team/sub/repo.git`).
+    let has_git_suffix = segments.last().is_some_and(|seg| {
+        seg.len() > 4
+            && seg
+                .get(seg.len() - 4..)
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".git"))
+    });
+    if segments.len() >= 3
+        && (host.contains("gitlab") || has_git_suffix)
+        && let Some(path) = join_repo_path_strip_last_git(&segments)
+    {
+        return Ok(DeepLinkRepository {
+            host,
+            url: format!("https://{host_with_port}/{path}"),
+            path,
+        });
+    }
+
+    Err(DesktopError::InvalidInput(format!(
+        "unreadable repository URL `{trimmed}`"
+    )))
+}
+
+/// Pure parser for `romulus://` (primary) and `t3code://` (compatibility fallback) desktop deep links.
 ///
-/// Rejects any non-`romulus` scheme, embedded credentials, control characters, or oversized inputs.
+/// Rejects any other scheme, embedded credentials, control characters, or oversized inputs.
 pub fn parse_romulus_deep_link(raw: &str) -> DesktopResult<RomulusDeepLink> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -168,9 +622,12 @@ pub fn parse_romulus_deep_link(raw: &str) -> DesktopResult<RomulusDeepLink> {
 
     let parsed = Url::parse(trimmed)
         .map_err(|error| DesktopError::InvalidInput(format!("invalid deep link URL: {error}")))?;
-    if parsed.scheme() != "romulus" {
+    if !matches!(
+        parsed.scheme(),
+        PRIMARY_DEEP_LINK_SCHEME | LEGACY_DEEP_LINK_SCHEME
+    ) {
         return Err(DesktopError::InvalidInput(format!(
-            "unsupported deep link scheme `{}`; expected `romulus`",
+            "unsupported deep link scheme `{}`; expected `{PRIMARY_DEEP_LINK_SCHEME}` or `{LEGACY_DEEP_LINK_SCHEME}`",
             parsed.scheme()
         )));
     }
@@ -195,6 +652,65 @@ pub fn parse_romulus_deep_link(raw: &str) -> DesktopResult<RomulusDeepLink> {
     }
 
     match host.as_str() {
+        "new" => {
+            let prompt = query
+                .get("prompt")
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
+            if let Some(ref text) = prompt
+                && text.chars().count() > MAX_DEEP_LINK_PROMPT_CHARS
+            {
+                return Err(DesktopError::InvalidInput(
+                    "deep link `prompt` exceeds maximum allowed length".to_owned(),
+                ));
+            }
+            let provider = query
+                .get("provider")
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
+            let model = if provider.is_some() {
+                query
+                    .get("model")
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty())
+            } else {
+                None
+            };
+            let branch = query
+                .get("branch")
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
+
+            if let Some(pr_raw) = query.get("pr") {
+                let pull_request = parse_deep_link_pull_request(pr_raw)?;
+                return Ok(RomulusDeepLink::NewThread {
+                    prompt,
+                    repository: Some(pull_request.repository.clone()),
+                    pull_request: Some(pull_request),
+                    provider,
+                    model,
+                    branch,
+                });
+            }
+
+            if prompt.is_none() {
+                return Err(DesktopError::InvalidInput(
+                    "new-thread deep link requires a `prompt` or `pr` query parameter".to_owned(),
+                ));
+            }
+            let repository = match query.get("repo") {
+                Some(repo_raw) => Some(parse_deep_link_repository(repo_raw)?),
+                None => None,
+            };
+            Ok(RomulusDeepLink::NewThread {
+                prompt,
+                repository,
+                pull_request: None,
+                provider,
+                model,
+                branch,
+            })
+        }
         "thread" | "threads" => {
             let thread_id = if !path.is_empty() {
                 path
@@ -959,5 +1475,101 @@ pub fn desktop_open_external(app: tauri::AppHandle, url: String) -> DesktopResul
             tracing::warn!(%error, scheme = validated.scheme(), "failed to open external URL");
             Ok(false)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_deep_links_resolve_bitbucket_and_generic_git_hosts_across_romulus_and_legacy_schemes() {
+        // Primary `romulus://new` with Bitbucket Cloud PR URL.
+        let bb_pr = parse_romulus_deep_link(
+            "romulus://new?pr=https%3A%2F%2Fbitbucket.org%2Facme-team%2Fbackend%2Fpull-requests%2F42%2Fdiff&prompt=Review%20this",
+        )
+        .expect("parse Bitbucket Cloud PR link");
+        assert_eq!(
+            bb_pr,
+            RomulusDeepLink::NewThread {
+                prompt: Some("Review this".to_owned()),
+                repository: Some(DeepLinkRepository {
+                    host: "bitbucket.org".to_owned(),
+                    path: "acme-team/backend".to_owned(),
+                    url: "https://bitbucket.org/acme-team/backend".to_owned(),
+                }),
+                pull_request: Some(DeepLinkPullRequest {
+                    repository: DeepLinkRepository {
+                        host: "bitbucket.org".to_owned(),
+                        path: "acme-team/backend".to_owned(),
+                        url: "https://bitbucket.org/acme-team/backend".to_owned(),
+                    },
+                    number: 42,
+                    url: "https://bitbucket.org/acme-team/backend/pull-requests/42".to_owned(),
+                }),
+                provider: None,
+                model: None,
+                branch: None,
+            }
+        );
+
+        // Compatibility fallback `t3code://new` with Bitbucket Server repo URL.
+        let bb_server = parse_romulus_deep_link(
+            "t3code://new?prompt=Audit%20auth&repo=https%3A%2F%2Fgit.corp.example%2Fprojects%2FENG%2Frepos%2Fapi%2Fbrowse",
+        )
+        .expect("parse Bitbucket Server repo link via fallback scheme");
+        match bb_server {
+            RomulusDeepLink::NewThread {
+                repository: Some(repo),
+                pull_request: None,
+                ..
+            } => {
+                assert_eq!(repo.host, "git.corp.example");
+                assert_eq!(repo.path, "projects/ENG/repos/api");
+                assert_eq!(repo.url, "https://git.corp.example/projects/ENG/repos/api");
+                assert_eq!(
+                    prompt_link_repository_name(&repo),
+                    "git.corp.example/projects/ENG/repos/api"
+                );
+            }
+            other => panic!("expected NewThread with Bitbucket Server repo, got {other:?}"),
+        }
+
+        // Generic self-hosted Git / Forgejo / GitLab hosts & GitHub shorthand.
+        let forgejo_pr =
+            parse_deep_link_pull_request("https://codeberg.org/forge/romulus/pulls/99/files")
+                .expect("parse generic /pulls/<n>");
+        assert_eq!(forgejo_pr.repository.host, "codeberg.org");
+        assert_eq!(forgejo_pr.number, 99);
+        assert_eq!(
+            forgejo_pr.url,
+            "https://codeberg.org/forge/romulus/pulls/99"
+        );
+
+        let gitlab_mr = parse_deep_link_pull_request(
+            "https://gitlab.example.com/platform/core/service/-/merge_requests/17",
+        )
+        .expect("parse GitLab nested group MR");
+        assert_eq!(gitlab_mr.repository.path, "platform/core/service");
+        assert_eq!(gitlab_mr.number, 17);
+
+        let generic_repo = parse_deep_link_repository("http://git.internal.test/org/app.git")
+            .expect("parse generic .git repo and upgrade to https");
+        assert_eq!(generic_repo.host, "git.internal.test");
+        assert_eq!(generic_repo.path, "org/app");
+        assert_eq!(generic_repo.url, "https://git.internal.test/org/app");
+
+        let github_short =
+            parse_deep_link_repository("lucasram20/Romulus").expect("parse GitHub short form");
+        assert_eq!(
+            prompt_link_repository_name(&github_short),
+            "lucasram20/Romulus"
+        );
+
+        // Issue URLs and missing prompt/pr are rejected cleanly.
+        assert!(
+            parse_deep_link_repository("https://github.com/lucasram20/Romulus/issues/12").is_err()
+        );
+        assert!(parse_romulus_deep_link("romulus://new").is_err());
     }
 }

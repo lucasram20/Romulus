@@ -370,6 +370,7 @@ impl PeerThreadRelay {
         environment_id: &str,
         now: DateTime<Utc>,
     ) -> RuntimeResult<(PeerLinkRecord, SecretValue)> {
+        self.links.enforce_policy()?;
         let Some(link) = self.links.get(environment_id)? else {
             return Err(RuntimeError::NotFound(format!(
                 "no peer link to `{environment_id}`"
@@ -515,4 +516,46 @@ fn map_refusal(status: u16, code: Option<&str>, label: &str) -> RuntimeError {
     RuntimeError::Http(format!(
         "{label} answered the peer thread read with HTTP {status}"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keyring::MemoryKeyringStore;
+    use crate::peer::{PeerLinkPolicy, UpsertPeerLink};
+    use rom_protocol::AuthMcpClientAccess;
+    use rom_storage::StorageEngine;
+
+    #[tokio::test]
+    async fn relay_blocks_existing_peer_link_when_policy_disables_it() {
+        let storage = StorageEngine::open_in_memory().expect("in-memory sqlite");
+        let secrets = Arc::new(MemoryKeyringStore::new());
+        let links = Arc::new(PeerLinkManager::new(storage, secrets));
+        let now = Utc::now();
+
+        links
+            .upsert(
+                &UpsertPeerLink::new(
+                    "env-peer",
+                    "Peer",
+                    AuthMcpClientAccess::ReadOnly,
+                    vec!["http://127.0.0.1:49999".to_owned()],
+                )
+                .with_credential(SecretValue::new("secret-bearer")),
+                now,
+            )
+            .expect("upsert existing peer link");
+
+        links.set_policy(PeerLinkPolicy::disabled(Some("Romulus Org")));
+
+        let relay = PeerThreadRelay::new(Arc::clone(&links)).expect("build relay");
+        let err = relay
+            .fetch_stream("env-peer", "thread-1", now)
+            .await
+            .expect_err("relay must reject disabled peer links");
+        assert!(matches!(
+            err,
+            RuntimeError::Forbidden(ref msg) if msg.contains("Romulus Org")
+        ));
+    }
 }

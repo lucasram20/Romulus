@@ -26,6 +26,7 @@ use super::process::{
 const OPENCODE_KIND: ProviderDriverKind = ProviderDriverKind::OpenCode;
 const DEFAULT_BASE_URL: &str = "http://127.0.0.1:4096";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const STATUS_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const TURN_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Construction options for the OpenCode driver.
@@ -334,6 +335,50 @@ impl OpencodeDriver {
             protocol_error(OPENCODE_KIND, "opencode session has no server session id")
         })
     }
+
+    async fn abort_remote_session(&self, base_url: &str, external_session_id: &str) {
+        let Some(client) = self.client.as_ref() else {
+            return;
+        };
+        if let Err(error) = client
+            .post(format!("{base_url}/session/{external_session_id}/abort"))
+            .timeout(STATUS_CHECK_TIMEOUT)
+            .send()
+            .await
+        {
+            tracing::debug!(
+                target: "rom_providers::drivers::opencode",
+                "failed to abort opencode session {external_session_id}: {error}"
+            );
+        }
+    }
+
+    /// Probes `/session/status` to determine whether an OpenCode command is still running.
+    async fn check_session_active(
+        &self,
+        base_url: &str,
+        external_session_id: &str,
+    ) -> ProviderResult<bool> {
+        let client = self.client()?;
+        let response = client
+            .get(format!("{base_url}/session/status"))
+            .timeout(STATUS_CHECK_TIMEOUT)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(protocol_error(
+                OPENCODE_KIND,
+                format!(
+                    "opencode status check returned status {}",
+                    response.status().as_u16()
+                ),
+            ));
+        }
+        let body = response.json::<Value>().await?;
+        Ok(body
+            .as_object()
+            .is_some_and(|map| map.contains_key(external_session_id)))
+    }
 }
 
 #[async_trait]
@@ -531,12 +576,31 @@ impl ProviderAdapter for OpencodeDriver {
             let next = tokio::time::timeout_at(deadline, stream.next()).await;
             let chunk = match next {
                 Ok(Some(Ok(chunk))) => chunk,
-                Ok(Some(Err(error))) => return Err(ProviderError::Http(error)),
+                Ok(Some(Err(error))) => {
+                    self.abort_remote_session(&base_url, &external_session_id)
+                        .await;
+                    let _failed = events
+                        .send(ProviderEvent::TurnFailed {
+                            turn_id,
+                            message: format!("opencode event stream failed: {error}"),
+                            recoverable: false,
+                        })
+                        .await;
+                    return Err(ProviderError::Http(error));
+                }
                 Ok(None) => break,
                 Err(_elapsed) => {
-                    return Err(ProviderError::Timeout(format!(
-                        "opencode turn {session_id} exceeded the turn timeout"
-                    )));
+                    self.abort_remote_session(&base_url, &external_session_id)
+                        .await;
+                    let message = format!("opencode turn {session_id} exceeded the turn timeout");
+                    let _failed = events
+                        .send(ProviderEvent::TurnFailed {
+                            turn_id,
+                            message: message.clone(),
+                            recoverable: false,
+                        })
+                        .await;
+                    return Err(ProviderError::Timeout(message));
                 }
             };
             let text = String::from_utf8_lossy(&chunk);
@@ -555,10 +619,30 @@ impl ProviderAdapter for OpencodeDriver {
                 }
             }
         }
+        let failure_message = match self
+            .check_session_active(&base_url, &external_session_id)
+            .await
+        {
+            Ok(false) => "opencode closed the event stream without a terminal event".to_string(),
+            Ok(true) => {
+                self.abort_remote_session(&base_url, &external_session_id)
+                    .await;
+                "opencode closed the event stream while the command was still running".to_string()
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "rom_providers::drivers::opencode",
+                    "could not verify opencode command status after stream close: {error}"
+                );
+                self.abort_remote_session(&base_url, &external_session_id)
+                    .await;
+                "Romulus couldn't confirm how the OpenCode command ended.".to_string()
+            }
+        };
         let _failed = events
             .send(ProviderEvent::TurnFailed {
                 turn_id,
-                message: "opencode closed the event stream without a terminal event".to_string(),
+                message: failure_message,
                 recoverable: false,
             })
             .await;
@@ -690,4 +774,91 @@ pub fn opencode_sse_frames(payload: &str) -> Vec<Value> {
         .iter()
         .filter_map(SseEvent::json)
         .collect::<Vec<Value>>()
+}
+
+#[cfg(test)]
+mod tests {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn opencode_aborts_and_fails_visibly_when_status_check_fails() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "ses_fail" })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/session/ses_fail/message"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(
+                        "data: {\"type\":\"message.part.updated\",\"properties\":{\"part\":{\"type\":\"text\",\"text\":\"working\"}}}\n\n",
+                    ),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/session/status"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/session/ses_fail/abort"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "aborted": true })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let driver = OpencodeDriver::with_config(
+            "opencode:status-fail",
+            OpencodeConfig::default().with_base_url(server.uri()),
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        driver
+            .start_session(
+                SessionStartRequest {
+                    session_id: "s-1".to_string(),
+                    thread_id: "t-1".to_string(),
+                    cwd: PathBuf::from("/workspace"),
+                    model: None,
+                    runtime_mode: RuntimeMode::AutoAcceptEdits,
+                    options: BTreeMap::new(),
+                    env: BTreeMap::new(),
+                    mcp_servers: Vec::new(),
+                    resume_provider_session_id: None,
+                },
+                tx.clone(),
+            )
+            .await
+            .expect("start session");
+        driver
+            .run_turn(
+                TurnRequest {
+                    session_id: "s-1".to_string(),
+                    turn_id: "turn-1".to_string(),
+                    prompt: "run check".to_string(),
+                    model: None,
+                    options: BTreeMap::new(),
+                    attachments: Vec::new(),
+                },
+                tx,
+            )
+            .await
+            .expect("run turn settles");
+
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ProviderEvent::TurnFailed { message, .. }
+                if message.contains("Romulus couldn't confirm how the OpenCode command ended.")
+        )));
+    }
 }

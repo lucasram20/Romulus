@@ -4,6 +4,30 @@ use bytes::Bytes;
 
 /// Default scrollback capacity: 1 MiB of raw terminal output bytes.
 pub const DEFAULT_SCROLLBACK_CAPACITY: usize = 1024 * 1024;
+/// Maximum raw bytes included in a single terminal replay snapshot (64 KiB).
+pub const MAX_REPLAY_BYTES: usize = 64 * 1024;
+
+/// Caps raw replay bytes to at most `max_bytes` from the tail and decodes UTF-8 cleanly
+/// without leaving a leading U+FFFD when a multi-byte character was cut at the boundary.
+#[must_use]
+pub fn cap_replay_utf8(bytes: &[u8], max_bytes: usize) -> String {
+    if bytes.is_empty() || max_bytes == 0 {
+        return String::new();
+    }
+    let tail = if bytes.len() > max_bytes {
+        &bytes[bytes.len() - max_bytes..]
+    } else {
+        bytes
+    };
+    let mut start = 0;
+    while start < tail.len() && (tail[start] & 0b1100_0000) == 0b1000_0000 {
+        start += 1;
+    }
+    if start == tail.len() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&tail[start..]).into_owned()
+}
 
 /// Byte-bounded circular buffer storing raw terminal output.
 ///
@@ -164,18 +188,15 @@ impl ScrollbackRingBuffer {
     #[must_use]
     pub fn snapshot_utf8_lossy(&self) -> String {
         let bytes = self.snapshot_bytes();
-        if bytes.is_empty() {
-            return String::new();
-        }
-        let mut start = 0;
-        while start < bytes.len() && (bytes[start] & 0b1100_0000) == 0b1000_0000 {
-            start += 1;
-        }
-        if start == bytes.len() {
-            // Nothing but a partial character's continuation bytes survived.
-            return String::new();
-        }
-        String::from_utf8_lossy(&bytes[start..]).into_owned()
+        cap_replay_utf8(&bytes, bytes.len())
+    }
+
+    /// Returns at most the trailing `max_bytes` of retained scrollback decoded cleanly on a UTF-8
+    /// character boundary, bounding replay snapshots sent to reconnecting clients.
+    #[must_use]
+    pub fn snapshot_utf8_capped(&self, max_bytes: usize) -> String {
+        let bytes = self.snapshot_bytes();
+        cap_replay_utf8(&bytes, max_bytes)
     }
 
     /// Drops all retained bytes.
@@ -194,5 +215,28 @@ impl ScrollbackRingBuffer {
 impl Default for ScrollbackRingBuffer {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_snapshot_caps_cleanly_on_utf8_boundaries() {
+        let mut ring = ScrollbackRingBuffer::new();
+        let repeated = "caf\u{e9}-\u{1f680}-line\n".repeat(10_000);
+        ring.append(repeated.as_bytes());
+        assert!(ring.len() > MAX_REPLAY_BYTES);
+
+        let replay = ring.snapshot_utf8_capped(MAX_REPLAY_BYTES);
+        assert!(replay.len() <= MAX_REPLAY_BYTES);
+        assert!(!replay.starts_with('\u{fffd}'));
+        assert!(repeated.ends_with(&replay));
+
+        // Cutting directly through a 4-byte emoji drops its partial lead without U+FFFD.
+        let emoji = "a\u{1f680}b".as_bytes();
+        let cut = cap_replay_utf8(emoji, 3);
+        assert_eq!(cut, "b");
     }
 }

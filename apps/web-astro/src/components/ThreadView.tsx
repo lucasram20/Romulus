@@ -1,23 +1,43 @@
-import { useState } from "react";
-import { useStore } from "zustand";
+import { useState, useSyncExternalStore } from "react";
 
 import { DiffPanel } from "~/components/DiffPanel";
 import { PreviewBrowserPanel } from "~/components/PreviewBrowserPanel";
 import { TerminalPanel } from "~/components/TerminalPanel";
+import { RunningSubagentsBadge } from "~/components/WorkspaceView";
 import { useI18n } from "~/i18n/I18nProvider";
+import {
+  isSendAndNextShortcut,
+  planAdvanceToNextThread,
+  sendAndNextShortcutHint,
+} from "~/state/advanceToNextThread";
+import {
+  getThreadActionControls,
+  getThreadGoalControls,
+  type ThreadGoal,
+} from "~/state/threadControls";
+import {
+  setThreadDetailsExpanded,
+  useThreadDetailsExpanded,
+  type ThreadDetailsExpandableSection,
+} from "~/state/threadDetailsExpanded";
+import { getRunningSubagentCount, isThreadWorking } from "~/state/threadStatus";
+import {
+  formatWorktreePathForDisplay,
+  getOrphanedWorktreePathForThread,
+  resolveSafeWorktreeDeletion,
+} from "~/state/worktreeCleanup";
 import {
   workspaceStore,
   type DiffSummary,
   type PermissionDecision,
+  type ThreadLinkedItem,
   type TurnItem,
   type WorkspaceStore,
 } from "~/state/workspaceStore";
 
 /**
- * Full thread surface at `/threads/$threadId`: the turn timeline with live
- * streaming text/thinking/tool cards, the permission approval banner, the
- * composer with model/effort/mode pickers, and the diff / terminal / preview
- * drawers.
+ * Full thread surface at `/threads/$threadId`: turn timeline, goal & status
+ * controls, persistent PR/issue details, composer, and diff/terminal/preview drawers.
  */
 
 const COMPOSER_MODELS = ["mistral-large", "glm-5.3", "claude-sonnet"] as const;
@@ -26,13 +46,16 @@ const RUNTIME_MODES = ["ask", "agent"] as const;
 
 export type DrawerKind = "diffs" | "terminal" | "preview" | null;
 
-export function TurnItemCard({ item, streamingText }: { readonly item: TurnItem; readonly streamingText: string | null }) {
+export function TurnItemCard({
+  item,
+  streamingText,
+}: {
+  readonly item: TurnItem;
+  readonly streamingText: string | null;
+}) {
   const text = streamingText ?? item.text;
   return (
-    <article
-      data-kind={item.kind}
-      className="border-border bg-card rounded-lg border p-3 text-sm"
-    >
+    <article data-kind={item.kind} className="border-border bg-card rounded-lg border p-3 text-sm">
       <header className="text-muted-foreground mb-1 text-xs font-medium tracking-wide uppercase">
         {item.kind.replace("_", " ")}
       </header>
@@ -85,25 +108,166 @@ export function PermissionBanner({
   );
 }
 
+export function ThreadGoalBanner({
+  goal,
+  providerDriver,
+  isWorking,
+  canOperate = true,
+  onResume,
+  onClear,
+}: {
+  readonly goal: ThreadGoal;
+  readonly providerDriver?: string | null | undefined;
+  readonly isWorking: boolean;
+  readonly canOperate?: boolean | undefined;
+  readonly onResume: () => void;
+  readonly onClear: () => void;
+}) {
+  const { t } = useI18n();
+  const controls = getThreadGoalControls({
+    goal,
+    providerDriver,
+    isWorking,
+    canOperate,
+  });
+
+  return (
+    <section
+      data-testid="thread-goal-banner"
+      className="border-border bg-muted/30 flex items-center justify-between gap-3 border-b px-4 py-2 text-xs"
+    >
+      <div className="min-w-0">
+        <div className="flex items-center gap-2">
+          <span className="font-semibold">{t("thread.goal.title")}</span>
+          <span className="border-border rounded border px-1.5 py-0.5 text-[11px] uppercase">
+            {goal.status}
+          </span>
+          {goal.usageSummary !== undefined && goal.usageSummary !== null && (
+            <span className="text-muted-foreground">{goal.usageSummary}</span>
+          )}
+        </div>
+        <p className="text-muted-foreground truncate">{goal.objective}</p>
+      </div>
+      {(controls.canResume || controls.canClear) && (
+        <div className="flex shrink-0 items-center gap-2">
+          {controls.canResume && (
+            <button
+              type="button"
+              data-testid="thread-goal-resume"
+              onClick={onResume}
+              className="bg-primary text-primary-foreground rounded px-2.5 py-1 text-xs font-medium"
+            >
+              {t("thread.goal.resume")}
+            </button>
+          )}
+          {controls.canClear && (
+            <button
+              type="button"
+              data-testid="thread-goal-clear"
+              onClick={onClear}
+              className="border-border hover:bg-accent rounded border px-2.5 py-1 text-xs"
+            >
+              {t("thread.goal.clear")}
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function ThreadDetailsLinkSection({
+  threadId,
+  section,
+  heading,
+  items,
+}: {
+  readonly threadId: string;
+  readonly section: ThreadDetailsExpandableSection;
+  readonly heading: string;
+  readonly items: ReadonlyArray<ThreadLinkedItem>;
+}) {
+  const { t } = useI18n();
+  const expanded = useThreadDetailsExpanded(threadId, section);
+
+  if (items.length === 0) return null;
+
+  const visibleItems = expanded ? items : items.slice(0, 1);
+  const remaining = items.length - visibleItems.length;
+
+  return (
+    <div data-testid={`thread-details-${section}`} className="flex flex-col gap-1">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-muted-foreground text-[11px] font-semibold tracking-wide uppercase">
+          {heading} ({items.length})
+        </span>
+        {items.length > 1 && (
+          <button
+            type="button"
+            data-testid={`thread-details-toggle-${section}`}
+            onClick={() => setThreadDetailsExpanded(threadId, section, !expanded)}
+            className="text-primary text-[11px] hover:underline"
+          >
+            {expanded
+              ? t("thread.details.showLess")
+              : t("thread.details.showMore", { count: remaining })}
+          </button>
+        )}
+      </div>
+      <ul className="flex flex-col gap-1">
+        {visibleItems.map((item) => (
+          <li key={item.id} className="flex items-center justify-between gap-2 text-xs">
+            <a
+              href={item.url}
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary truncate hover:underline"
+            >
+              {item.title}
+            </a>
+            {item.status !== undefined && (
+              <span className="text-muted-foreground shrink-0 text-[11px]">{item.status}</span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function ThreadComposer({
   model,
   effort,
   mode,
+  draft: controlledDraft,
+  platform,
+  onDraftChange,
   onModelChange,
   onEffortChange,
   onModeChange,
   onSubmit,
+  onSubmitAndNext,
 }: {
   readonly model: string;
   readonly effort: string;
   readonly mode: string;
+  readonly draft?: string;
+  readonly platform?: string;
+  readonly onDraftChange?: (draft: string) => void;
   readonly onModelChange: (model: string) => void;
   readonly onEffortChange: (effort: string) => void;
   readonly onModeChange: (mode: string) => void;
   readonly onSubmit: (text: string) => void;
+  readonly onSubmitAndNext?: (text: string) => void;
 }) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState("");
+  const [internalDraft, setInternalDraft] = useState("");
+  const draft = controlledDraft ?? internalDraft;
+  const updateDraft = (next: string) => {
+    if (onDraftChange) onDraftChange(next);
+    else setInternalDraft(next);
+  };
+  const shortcutLabel = sendAndNextShortcutHint(platform);
 
   return (
     <form
@@ -112,7 +276,7 @@ export function ThreadComposer({
         event.preventDefault();
         if (draft.trim() === "") return;
         onSubmit(draft);
-        setDraft("");
+        updateDraft("");
       }}
     >
       <div className="flex flex-wrap gap-2 text-xs">
@@ -163,9 +327,21 @@ export function ThreadComposer({
         value={draft}
         placeholder={t("thread.composerPlaceholder")}
         className="border-border bg-background min-h-20 rounded-md border p-2 text-sm outline-none"
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => updateDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if (onSubmitAndNext && isSendAndNextShortcut(event, platform)) {
+            if (draft.trim() === "") return;
+            event.preventDefault();
+            const submitted = draft;
+            updateDraft("");
+            onSubmitAndNext(submitted);
+          }
+        }}
       />
-      <div className="flex justify-end">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-muted-foreground text-xs">
+          {t("thread.sendAndNextHint", { shortcut: shortcutLabel })}
+        </span>
         <button
           type="submit"
           className="bg-primary text-primary-foreground rounded-md px-4 py-1.5 text-sm font-medium"
@@ -180,39 +356,113 @@ export function ThreadComposer({
 export function ThreadView({
   threadId,
   store = workspaceStore,
+  canOperate = true,
+  onNavigateThread,
+  onRemoveWorktree,
+  loadWorktreeOccupants,
 }: {
   readonly threadId: string;
   readonly store?: WorkspaceStore;
+  readonly canOperate?: boolean;
+  readonly onNavigateThread?: (nextThreadId: string | null) => void;
+  readonly onRemoveWorktree?: (worktreePath: string) => void | Promise<void>;
+  readonly loadWorktreeOccupants?: (worktreePath: string) => Promise<ReadonlyArray<string> | null>;
 }) {
-  const thread = useStore(store, (state) => state.threads.find((candidate) => candidate.id === threadId));
-  const items = useStore(store, (state) => state.turnItems.filter((item) => item.threadId === threadId));
-  const streamingText = useStore(store, (state) => state.streamingText[threadId] ?? null);
-  const streamingThinking = useStore(store, (state) => state.streamingThinking[threadId] ?? null);
-  const prompts = useStore(store, (state) => state.permissionPrompts.filter((p) => p.threadId === threadId));
-  const diff = useStore(store, (state) =>
-    thread ? (state.diffs[thread.projectId] ?? null) : null,
+  const state = useSyncExternalStore(
+    (listener) => store.subscribe(listener),
+    () => store.getState(),
+    () => store.getState(),
   );
-  const openThread = useStore(store, (state) => state.openThread);
-  const resolvePermissionPrompt = useStore(store, (state) => state.resolvePermissionPrompt);
-  const addPermissionPrompt = useStore(store, (state) => state.addPermissionPrompt);
+  const threads = state.threads;
+  const thread = threads.find((candidate) => candidate.id === threadId);
+  const items = state.turnItems.filter((item) => item.threadId === threadId);
+  const streamingText = state.streamingText[threadId] ?? null;
+  const streamingThinking = state.streamingThinking[threadId] ?? null;
+  const prompts = state.permissionPrompts.filter((p) => p.threadId === threadId);
+  const draft = state.composerDrafts[threadId] ?? "";
+  const diff = thread ? (state.diffs[thread.projectId] ?? null) : null;
+  const {
+    openThread,
+    resolvePermissionPrompt,
+    addPermissionPrompt,
+    setComposerDraft,
+    appendFileToDraft,
+    clearComposerDraft,
+    updateThreadGoal,
+    deleteThread,
+  } = state;
   const { t } = useI18n();
   const [drawer, setDrawer] = useState<DrawerKind>(null);
   const [model, setModel] = useState<string>(COMPOSER_MODELS[0]);
   const [effort, setEffort] = useState<string>(EFFORT_LEVELS[1]);
   const [mode, setMode] = useState<string>(RUNTIME_MODES[1]);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleteWorktreeChecked, setDeleteWorktreeChecked] = useState(false);
+
+  const working = thread !== undefined && isThreadWorking(thread.status);
+  const runningSubagents = thread !== undefined ? getRunningSubagentCount(thread) : 0;
+  const orphanedWorktreePath =
+    thread !== undefined ? getOrphanedWorktreePathForThread(threads, threadId) : null;
+  const hasSharedWorktree =
+    thread !== undefined &&
+    (thread.worktreePath?.trim() ?? "") !== "" &&
+    orphanedWorktreePath === null;
+  const actionControls =
+    thread !== undefined ? getThreadActionControls(thread, { canOperate }) : null;
+  const pullRequests = thread?.pullRequests ?? [];
+  const issues = thread?.issues ?? [];
+
+  const submitMessage = (text: string) => {
+    addPermissionPrompt({
+      id: `local-${Date.now()}`,
+      threadId,
+      toolName: "composer",
+      summary: text.slice(0, 80),
+    });
+  };
+
+  const handleConfirmDelete = async () => {
+    const requestedWorktree = deleteWorktreeChecked ? orphanedWorktreePath : null;
+    deleteThread(threadId);
+    setConfirmDeleteOpen(false);
+    setDeleteWorktreeChecked(false);
+    if (requestedWorktree !== null && onRemoveWorktree) {
+      const stillOrphaned = await resolveSafeWorktreeDeletion({
+        threadId,
+        worktreePath: requestedWorktree,
+        getLiveThreads: () => store.getState().threads,
+        loadServerOccupants: loadWorktreeOccupants,
+      });
+      if (stillOrphaned !== null) {
+        await onRemoveWorktree(stillOrphaned);
+      }
+    }
+    onNavigateThread?.(null);
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="border-border flex items-center justify-between gap-3 border-b px-4 py-2">
         <div className="min-w-0">
-          <h1 className="truncate text-sm font-semibold">{thread?.title ?? threadId}</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="truncate text-sm font-semibold">{thread?.title ?? threadId}</h1>
+            {working && (
+              <span
+                data-testid="thread-header-working-badge"
+                className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300"
+              >
+                {t("thread.working")}
+              </span>
+            )}
+            <RunningSubagentsBadge count={runningSubagents} />
+          </div>
           {thread !== undefined && (
             <p className="text-muted-foreground text-xs">
               {thread.projectId} - {thread.status}
             </p>
           )}
         </div>
-        <div className="flex gap-1 text-xs">
+        <div className="flex items-center gap-1 text-xs">
           {(["diffs", "terminal", "preview"] as const).map((candidate) => (
             <button
               key={candidate}
@@ -223,8 +473,106 @@ export function ThreadView({
               {t(`thread.${candidate}`)}
             </button>
           ))}
+          {thread !== undefined && actionControls !== null && canOperate && (
+            <button
+              type="button"
+              data-testid="thread-delete-trigger"
+              onClick={() => {
+                setConfirmDeleteOpen((wasOpen) => !wasOpen);
+                setDeleteWorktreeChecked(false);
+              }}
+              className="text-muted-foreground hover:text-foreground rounded px-2 py-1"
+            >
+              {t("thread.delete")}
+            </button>
+          )}
         </div>
       </header>
+
+      {confirmDeleteOpen && thread !== undefined && (
+        <div
+          role="dialog"
+          aria-label={t("thread.delete")}
+          data-testid="thread-delete-confirm"
+          className="border-rose-500/40 bg-rose-500/10 flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2 text-xs"
+        >
+          <div className="flex flex-col gap-1">
+            <p className="font-medium">{t("thread.deleteConfirm")}</p>
+            {orphanedWorktreePath !== null && (
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={deleteWorktreeChecked}
+                  onChange={(event) => setDeleteWorktreeChecked(event.target.checked)}
+                />
+                <span>
+                  {t("thread.deleteWorktreeOption", {
+                    name: formatWorktreePathForDisplay(orphanedWorktreePath),
+                  })}
+                </span>
+              </label>
+            )}
+            {hasSharedWorktree && (
+              <p className="text-muted-foreground" data-testid="shared-worktree-notice">
+                {t("thread.deleteSharedWorktreeNote")}
+              </p>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteOpen(false)}
+              className="border-border rounded border px-2.5 py-1"
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              type="button"
+              data-testid="thread-delete-confirm-button"
+              onClick={() => {
+                void handleConfirmDelete();
+              }}
+              className="rounded bg-rose-600 px-2.5 py-1 font-medium text-white"
+            >
+              {t("thread.deleteAction")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {thread?.goal !== undefined && thread.goal !== null && (
+        <ThreadGoalBanner
+          goal={thread.goal}
+          providerDriver={thread.providerDriver}
+          isWorking={working}
+          canOperate={canOperate}
+          onResume={() => {
+            if (!thread.goal) return;
+            updateThreadGoal(threadId, { ...thread.goal, status: "active" });
+          }}
+          onClear={() => updateThreadGoal(threadId, null)}
+        />
+      )}
+
+      {(pullRequests.length > 0 || issues.length > 0) && (
+        <section
+          data-testid="thread-details-links"
+          className="border-border bg-muted/20 flex flex-col gap-2 border-b px-4 py-2"
+        >
+          <ThreadDetailsLinkSection
+            threadId={threadId}
+            section="pullRequests"
+            heading={t("thread.details.pullRequests")}
+            items={pullRequests}
+          />
+          <ThreadDetailsLinkSection
+            threadId={threadId}
+            section="issues"
+            heading={t("thread.details.issues")}
+            items={issues}
+          />
+        </section>
+      )}
 
       {prompts.length > 0 && (
         <div className="flex flex-col gap-2 p-3">
@@ -248,13 +596,27 @@ export function ThreadView({
           ))}
           {streamingThinking !== null && (
             <TurnItemCard
-              item={{ id: "stream-thinking", threadId, kind: "thinking", text: "", toolName: null, streaming: true }}
+              item={{
+                id: "stream-thinking",
+                threadId,
+                kind: "thinking",
+                text: "",
+                toolName: null,
+                streaming: true,
+              }}
               streamingText={streamingThinking}
             />
           )}
           {streamingText !== null && (
             <TurnItemCard
-              item={{ id: "stream-text", threadId, kind: "agent_message", text: "", toolName: null, streaming: true }}
+              item={{
+                id: "stream-text",
+                threadId,
+                kind: "agent_message",
+                text: "",
+                toolName: null,
+                streaming: true,
+              }}
               streamingText={streamingText}
             />
           )}
@@ -263,7 +625,10 @@ export function ThreadView({
 
       {drawer === "diffs" && (
         <div className="border-border max-h-72 overflow-y-auto border-t p-3">
-          <DiffPanel diffText={diffTextFromSummary(diff)} />
+          <DiffPanel
+            diffText={diffTextFromSummary(diff)}
+            onAddFileToDraft={(filePath) => appendFileToDraft(threadId, filePath)}
+          />
         </div>
       )}
       {drawer === "terminal" && (
@@ -281,17 +646,22 @@ export function ThreadView({
         model={model}
         effort={effort}
         mode={mode}
+        draft={draft}
+        onDraftChange={(next) => setComposerDraft(threadId, next)}
         onModelChange={setModel}
         onEffortChange={setEffort}
         onModeChange={setMode}
         onSubmit={(text) => {
-          addPermissionPrompt({
-            id: `local-${Date.now()}`,
-            threadId,
-            toolName: "composer",
-            summary: text.slice(0, 80),
-          });
+          submitMessage(text);
+          clearComposerDraft(threadId);
           openThread(threadId);
+        }}
+        onSubmitAndNext={(text) => {
+          const advance = planAdvanceToNextThread(store, threadId);
+          submitMessage(text);
+          clearComposerDraft(threadId);
+          const nextThreadId = advance();
+          onNavigateThread?.(nextThreadId);
         }}
       />
     </div>

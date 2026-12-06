@@ -22,8 +22,8 @@ pub use fence::{
 };
 pub use links::{
     InteractionMode, MODE_LIMIT_HEADER, PEER_CLIENT_PAIRING_TTL_SECONDS, PEER_LINK_SECRET_PREFIX,
-    PeerClientPairing, PeerLinkManager, PeerLinkRecord, UpsertPeerLink, intersect_mode_ceiling,
-    mode_limit_header, namespace_idempotency_key, validate_peer_url,
+    PeerClientPairing, PeerLinkManager, PeerLinkPolicy, PeerLinkRecord, UpsertPeerLink,
+    intersect_mode_ceiling, mode_limit_header, namespace_idempotency_key, validate_peer_url,
 };
 pub use relay::{
     PEER_LINK_THREAD_HISTORY_ROUTE, PEER_LINK_THREAD_ITEM_ROUTE, PEER_LINK_THREAD_STREAM_ROUTE,

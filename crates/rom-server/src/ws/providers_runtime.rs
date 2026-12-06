@@ -17,7 +17,9 @@ use rom_runtime::auth::{
 use rom_runtime::device::DevicePlatform;
 use rom_runtime::keyring::{SecretReference, SecretValue};
 use rom_runtime::peer::{PeerLinkRecord, UpsertPeerLink};
-use rom_runtime::scheduler::{ScheduledTask, TaskSchedule, WebhookDelivery, format_utc_iso};
+use rom_runtime::scheduler::{
+    PROJECT_MISSING_ERROR, ScheduledTask, TaskSchedule, WebhookDelivery, format_utc_iso,
+};
 use rom_runtime::speech::SpeechPlatformCapabilities;
 use rom_runtime::traces::{TraceEvent, TraceReader};
 use rom_runtime::workflows::{WorkflowDefinition, WorkflowRunStatus, WorkflowStep};
@@ -332,6 +334,171 @@ pub(crate) async fn server_get_provider_runtime_mode_limits(
         })
         .collect();
     Ok(json!({ "limits": limits }))
+}
+
+/// Computes the canonical shared endpoint identity for an HTTP usage-quota source.
+///
+/// Only anonymous bare HTTP/HTTPS URLs (no query string and no management key/token) are shared
+/// across environments, because tokens or query parameters can scope the returned dataset and
+/// must never be leaked to clients.
+pub(crate) fn canonical_shared_quota_endpoint(
+    kind: &str,
+    raw_url: Option<&str>,
+    has_management_key: bool,
+) -> Option<String> {
+    if kind != "http" || has_management_key {
+        return None;
+    }
+    let parsed = url::Url::parse(raw_url?.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if parsed.query().is_some() || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let mut endpoint = format!("{}://{}", parsed.scheme(), host);
+    if let Some(port) = parsed.port() {
+        endpoint.push(':');
+        endpoint.push_str(&port.to_string());
+    }
+    endpoint.push_str(parsed.path());
+    Some(endpoint)
+}
+
+/// Deduplicates usage-quota sources shared across multiple environments so each shared source
+/// appears once with its freshest snapshot.
+pub(crate) fn deduplicate_quota_sources(entries: &[Value]) -> Vec<Value> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    struct EntryState {
+        source: Value,
+        checked_at: String,
+        environment_labels: BTreeSet<String>,
+    }
+
+    let mut all_envs: BTreeSet<String> = BTreeSet::new();
+    for entry in entries {
+        if let Some(env_id) = entry.get("environmentId").and_then(Value::as_str) {
+            all_envs.insert(env_id.to_owned());
+        }
+    }
+
+    let mut by_key: BTreeMap<String, EntryState> = BTreeMap::new();
+    for entry in entries {
+        let env_id = entry
+            .get("environmentId")
+            .and_then(Value::as_str)
+            .unwrap_or("local");
+        let env_label = entry
+            .get("environmentLabel")
+            .and_then(Value::as_str)
+            .unwrap_or(env_id);
+        let source_id = entry.get("id").and_then(Value::as_str).unwrap_or("default");
+        let kind = entry.get("kind").and_then(Value::as_str).unwrap_or("http");
+        let has_management_key = entry
+            .get("managementKey")
+            .and_then(Value::as_str)
+            .is_some_and(|key| !key.trim().is_empty());
+        let endpoint = entry
+            .get("endpoint")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                canonical_shared_quota_endpoint(
+                    kind,
+                    entry.get("url").and_then(Value::as_str),
+                    has_management_key,
+                )
+            });
+        let key = endpoint
+            .as_deref()
+            .map(|ep| format!("shared:{kind}:{ep}"))
+            .unwrap_or_else(|| format!("{env_id}:{source_id}"));
+        let checked_at = entry
+            .get("checkedAt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+
+        let mut sanitized = entry.clone();
+        if let Some(obj) = sanitized.as_object_mut() {
+            obj.remove("managementKey");
+            if let Some(ep) = endpoint {
+                obj.insert("endpoint".to_owned(), Value::String(ep));
+            }
+        }
+
+        match by_key.get_mut(&key) {
+            Some(existing) => {
+                existing.environment_labels.insert(env_label.to_owned());
+                if checked_at > existing.checked_at {
+                    existing.checked_at = checked_at;
+                    existing.source = sanitized;
+                }
+            }
+            None => {
+                let mut labels = BTreeSet::new();
+                labels.insert(env_label.to_owned());
+                by_key.insert(
+                    key,
+                    EntryState {
+                        source: sanitized,
+                        checked_at,
+                        environment_labels: labels,
+                    },
+                );
+            }
+        }
+    }
+
+    let multi_env = all_envs.len() > 1;
+    by_key
+        .into_iter()
+        .map(|(key, mut state)| {
+            if let Some(obj) = state.source.as_object_mut() {
+                obj.insert("key".to_owned(), Value::String(key));
+                if multi_env
+                    && state.environment_labels.len() == 1
+                    && let Some(only_env) = state.environment_labels.iter().next()
+                    && let Some(base_label) = obj.get("label").and_then(Value::as_str)
+                {
+                    let prefixed = format!("{only_env} · {base_label}");
+                    obj.insert("label".to_owned(), Value::String(prefixed));
+                }
+            }
+            state.source
+        })
+        .collect()
+}
+
+pub(crate) fn server_get_usage_summary(
+    services: &ServerServices,
+    payload: &Value,
+) -> ServerResult<Value> {
+    let settings = read_settings(services)?;
+    let mut raw_sources: Vec<Value> = payload
+        .get("sources")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(configured) = settings.get("usageLimitSources").and_then(Value::as_array) {
+        for source in configured {
+            let mut item = source.clone();
+            if let Some(obj) = item.as_object_mut() {
+                obj.entry("environmentId".to_owned()).or_insert_with(|| {
+                    Value::String(services.identity.environment_id().to_owned())
+                });
+            }
+            raw_sources.push(item);
+        }
+    }
+    let sources = deduplicate_quota_sources(&raw_sources);
+    Ok(json!({
+        "providers": [],
+        "sources": sources,
+        "updatedAt": iso8601(Utc::now()),
+    }))
 }
 
 pub(crate) fn server_get_host_resources(services: &ServerServices) -> Value {
@@ -749,9 +916,27 @@ pub(crate) fn scheduled_tasks_run_now(
     payload: &Value,
 ) -> ServerResult<Value> {
     let task_id = req_str(payload, &["taskId", "id"], "taskId")?;
+    let Some(task) = services.scheduler.get_task(task_id)? else {
+        return Err(ServerError::NotFound(format!(
+            "scheduled task `{task_id}` not found"
+        )));
+    };
+    let now = Utc::now();
+    if let Err(err) = services
+        .scheduler
+        .ensure_task_project_exists(&task.project_id)
+    {
+        let _ = services.scheduler.record_run_outcome(
+            task_id,
+            "failed",
+            Some(PROJECT_MISSING_ERROR.to_owned()),
+            now,
+        );
+        return Err(err.into());
+    }
     let outcome = services
         .scheduler
-        .record_run_outcome(task_id, "succeeded", None, Utc::now())?;
+        .record_run_outcome(task_id, "succeeded", None, now)?;
     Ok(json!({
         "taskId": task_id,
         "ranAt": outcome.ran_at,
@@ -1010,8 +1195,15 @@ pub(crate) async fn device_detail(
     payload: &Value,
 ) -> ServerResult<Value> {
     let device_id = req_str(payload, &["deviceId", "id"], "deviceId")?;
-    let devices = services.device.list_devices(None).await.unwrap_or_default();
-    let found = devices.into_iter().find(|d| d.id == device_id);
+    let platform = match opt_str(payload, &["platform"]) {
+        Some("android") => Some(DevicePlatform::Android),
+        Some("ios") => Some(DevicePlatform::Ios),
+        _ => None,
+    };
+    let found = services
+        .device
+        .locate_device_live(device_id, platform)
+        .await?;
     Ok(json!({
         "deviceId": device_id,
         "device": found,
@@ -1568,4 +1760,75 @@ fn decode_base64_standard(input: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quota_source_deduplication_merges_shared_anonymous_http_sources() {
+        assert_eq!(
+            canonical_shared_quota_endpoint("http", Some("https://quota.local/v1/limits"), false)
+                .as_deref(),
+            Some("https://quota.local/v1/limits")
+        );
+        // Query parameters and management keys scope the dataset and must not share or leak.
+        assert!(
+            canonical_shared_quota_endpoint("http", Some("https://quota.local/v1?team=a"), false)
+                .is_none()
+        );
+        assert!(
+            canonical_shared_quota_endpoint("http", Some("https://quota.local/v1"), true).is_none()
+        );
+
+        let aggregated = deduplicate_quota_sources(&[
+            json!({
+                "environmentId": "env-a",
+                "environmentLabel": "MacBook",
+                "id": "src-1",
+                "kind": "http",
+                "label": "Team Quota",
+                "url": "https://quota.local/v1/limits",
+                "checkedAt": "2026-12-05T10:00:00Z",
+                "remaining": 40
+            }),
+            json!({
+                "environmentId": "env-b",
+                "environmentLabel": "Linux Box",
+                "id": "src-2",
+                "kind": "http",
+                "label": "Team Quota",
+                "url": "https://quota.local/v1/limits",
+                "checkedAt": "2026-12-05T10:05:00Z",
+                "remaining": 38
+            }),
+            json!({
+                "environmentId": "env-b",
+                "environmentLabel": "Linux Box",
+                "id": "src-private",
+                "kind": "http",
+                "label": "Private Hub",
+                "url": "https://quota.local/v1/private",
+                "managementKey": "secret-token",
+                "checkedAt": "2026-12-05T10:05:00Z",
+                "remaining": 99
+            }),
+        ]);
+
+        assert_eq!(aggregated.len(), 2);
+        let shared = aggregated
+            .iter()
+            .find(|item| item["endpoint"] == "https://quota.local/v1/limits")
+            .expect("shared source present once");
+        assert_eq!(shared["label"], "Team Quota");
+        assert_eq!(shared["remaining"], 38);
+
+        let private = aggregated
+            .iter()
+            .find(|item| item["id"] == "src-private")
+            .expect("private source stays distinct");
+        assert_eq!(private["label"], "Linux Box · Private Hub");
+        assert!(private.get("managementKey").is_none());
+    }
 }

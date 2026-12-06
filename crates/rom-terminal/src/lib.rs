@@ -23,7 +23,10 @@ pub mod ring_buffer;
 pub use error::TerminalError;
 pub use manager::{OpenTerminalRequest, TerminalId, TerminalManager, TerminalManagerConfig};
 pub use protocol::{
-    DecodedChunk, OutputWindow, TerminalDimensions, TerminalEvent, TerminalSnapshot,
-    TerminalStatus, Utf8StreamDecoder, iso8601_from_epoch_ms,
+    DecodedChunk, MAX_TRACE_EVENTS_PER_WINDOW, OutputWindow, TRACE_COALESCE_INTERVAL,
+    TerminalDimensions, TerminalEvent, TerminalSnapshot, TerminalStatus, TerminalTraceDecision,
+    TerminalTraceLimiter, Utf8StreamDecoder, iso8601_from_epoch_ms,
 };
-pub use ring_buffer::{DEFAULT_SCROLLBACK_CAPACITY, ScrollbackRingBuffer};
+pub use ring_buffer::{
+    DEFAULT_SCROLLBACK_CAPACITY, MAX_REPLAY_BYTES, ScrollbackRingBuffer, cap_replay_utf8,
+};

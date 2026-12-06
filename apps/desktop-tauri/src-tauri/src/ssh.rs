@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{SecondsFormat, TimeDelta, Utc};
 use dashmap::DashMap;
@@ -32,6 +32,16 @@ const SSH_HTTP_TIMEOUT_SECS: u64 = 10;
 const SSH_RESOLVE_TIMEOUT_SECS: u64 = 5;
 const DEFAULT_PASSWORD_PROMPT_TIMEOUT_SECS: i64 = 180;
 const SSH_USER_AGENT: &str = concat!("Romulus/", env!("CARGO_PKG_VERSION"));
+
+/// Default per-stage wait for a remote managed server PID to exit during reconnect (5 seconds).
+pub const REMOTE_PID_EXIT_WAIT_MS: u64 = 5_000;
+
+/// Number of PID exit wait stages accounted for in the remote launch lock budget (graceful stop,
+/// pre-existing teardown wait, and post-SIGKILL exit wait).
+pub const REMOTE_PID_EXIT_WAIT_STAGES: u64 = 3;
+
+/// Default timeout for a single SSH loopback HTTP readiness probe (2 seconds).
+pub const SSH_READY_PROBE_TIMEOUT_MS: u64 = 2_000;
 
 const WELL_KNOWN_ENVIRONMENT_PATH: &str = "/.well-known/t3/environment";
 const OAUTH_TOKEN_PATH: &str = "/oauth/token";
@@ -763,6 +773,7 @@ struct ActiveTunnelEntry {
     ws_base_url: String,
     claims: HashSet<String>,
     retained: bool,
+    stopping: bool,
     child: Option<tokio::process::Child>,
     expected_environment_id: Option<String>,
 }
@@ -841,6 +852,15 @@ impl SshManager {
         let mut tunnels = self.tunnels.lock();
         let mut claims_map = self.claim_to_key.lock();
 
+        if tunnels.get(&key).is_some_and(|existing| existing.stopping)
+            && let Some(mut stuck) = tunnels.remove(&key)
+        {
+            for claim in &stuck.claims {
+                claims_map.remove(claim);
+            }
+            terminate_tunnel_child(stuck.child.take());
+        }
+
         if let Some(existing) = tunnels.get_mut(&key) {
             if let Some(ref token) = claim_token {
                 existing.claims.insert(token.clone());
@@ -874,6 +894,7 @@ impl SshManager {
                 ws_base_url: ws_base_url.clone(),
                 claims: claim_set,
                 retained: !claim_tunnel,
+                stopping: false,
                 child,
                 expected_environment_id: None,
             },
@@ -895,6 +916,27 @@ impl SshManager {
     pub fn has_active_tunnel(&self, target: &DesktopSshEnvironmentTarget) -> bool {
         let key = target_connection_key(target);
         self.tunnels.lock().contains_key(&key)
+    }
+
+    /// Marks an existing tunnel as stuck shutting down so the next reconnect replaces it instead
+    /// of reusing it.
+    pub fn mark_tunnel_stopping(&self, target: &DesktopSshEnvironmentTarget) -> bool {
+        let key = target_connection_key(target);
+        if let Some(entry) = self.tunnels.lock().get_mut(&key) {
+            entry.stopping = true;
+            return true;
+        }
+        false
+    }
+
+    /// Returns whether the registered tunnel for `target` is marked as shutting down.
+    #[must_use]
+    pub fn is_tunnel_stopping(&self, target: &DesktopSshEnvironmentTarget) -> bool {
+        let key = target_connection_key(target);
+        self.tunnels
+            .lock()
+            .get(&key)
+            .is_some_and(|entry| entry.stopping)
     }
 
     /// Returns the number of live claims currently held on `target`'s tunnel.
@@ -1029,12 +1071,14 @@ impl SshManager {
             .unwrap_or(false);
         let key = target_connection_key(&target);
 
-        // Reuse live tunnel if still registered and its child process has not exited.
+        // Reuse live tunnel if still registered, not stuck shutting down, and its child has not exited.
         {
             let mut tunnels = self.tunnels.lock();
             let mut expired = false;
             if let Some(existing) = tunnels.get_mut(&key) {
-                if let Some(child) = existing.child.as_mut()
+                if existing.stopping {
+                    expired = true;
+                } else if let Some(child) = existing.child.as_mut()
                     && matches!(child.try_wait(), Ok(Some(_)))
                 {
                     expired = true;
@@ -1120,6 +1164,173 @@ impl SshManager {
         }
 
         self.register_tunnel(target, descriptor, claim_tunnel, Some(child))
+    }
+}
+
+/// Observed lifecycle state of a remote Romulus server process during SSH reconnect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteServerProcessState {
+    /// No managed process is running.
+    NotRunning,
+    /// Process is running normally and healthy.
+    RunningHealthy,
+    /// Process is already tearing down (ignores another `SIGTERM` and may hang without `SIGKILL`).
+    Stopping,
+    /// Process exited cleanly during the wait window.
+    Exited,
+}
+
+/// Reconnect action decided for an existing remote server process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteReconnectAction {
+    /// Reuse the existing healthy remote server without restarting it.
+    ReuseRunning,
+    /// Force-kill the exact stuck managed PID (`kill -9`) and wait for exit before launching a
+    /// replacement server.
+    ForceKillAndReplace {
+        /// Exact remote PID previously started by this launcher.
+        pid: u32,
+    },
+    /// Launch a fresh replacement remote server immediately.
+    LaunchReplacement,
+    /// Abort reconnect because the stuck remote PID remained alive even after `SIGKILL`.
+    FailStillShuttingDown {
+        /// Exact remote PID that refused to exit.
+        pid: u32,
+    },
+}
+
+/// Decides how SSH reconnect handles a remote server process.
+///
+/// A managed server already in teardown ignores another `SIGTERM` and has no exit deadline; when
+/// it is still running after the graceful exit wait, reconnect escalates to `SIGKILL` on that
+/// exact PID and replaces it once gone. External or foreign-launcher servers are never killed.
+#[must_use]
+pub fn decide_remote_reconnect_action(
+    state_after_graceful_wait: RemoteServerProcessState,
+    state_after_force_kill_wait: Option<RemoteServerProcessState>,
+    remote_pid: Option<u32>,
+    started_by_this_launcher: bool,
+) -> RemoteReconnectAction {
+    match state_after_graceful_wait {
+        RemoteServerProcessState::RunningHealthy => RemoteReconnectAction::ReuseRunning,
+        RemoteServerProcessState::NotRunning | RemoteServerProcessState::Exited => {
+            RemoteReconnectAction::LaunchReplacement
+        }
+        RemoteServerProcessState::Stopping => {
+            if !started_by_this_launcher {
+                return RemoteReconnectAction::ReuseRunning;
+            }
+            let Some(pid) = remote_pid.filter(|&pid| pid > 0) else {
+                return RemoteReconnectAction::LaunchReplacement;
+            };
+            match state_after_force_kill_wait {
+                None => RemoteReconnectAction::ForceKillAndReplace { pid },
+                Some(RemoteServerProcessState::NotRunning | RemoteServerProcessState::Exited) => {
+                    RemoteReconnectAction::LaunchReplacement
+                }
+                Some(
+                    RemoteServerProcessState::Stopping | RemoteServerProcessState::RunningHealthy,
+                ) => RemoteReconnectAction::FailStillShuttingDown { pid },
+            }
+        }
+    }
+}
+
+/// Renders the POSIX teardown-escalation snippet for a single managed remote PID that is stuck
+/// shutting down during SSH reconnect.
+#[must_use]
+pub fn render_stopping_server_cleanup_script(pid: u32) -> String {
+    format!(
+        "wait_for_pid_exit \"{pid}\"\n\
+         # A server already in its teardown ignores another SIGTERM and has no exit deadline.\n\
+         if managed_server_running \"{pid}\"; then\n\
+           kill -9 \"{pid}\" 2>/dev/null || true\n\
+           wait_for_pid_exit \"{pid}\"\n\
+         fi\n\
+         if managed_server_running \"{pid}\"; then\n\
+           printf 'The previous remote Romulus server (PID %s) is still shutting down. Retry once it has exited.\\n' \"{pid}\" >&2\n\
+           exit 1\n\
+         fi"
+    )
+}
+
+/// Outcome of a single loopback HTTP readiness probe against a forwarded SSH tunnel port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SshReadinessProbeOutcome {
+    /// Server returned a complete 2xx HTTP response.
+    Ready,
+    /// TCP connection was refused (server not listening yet).
+    Refused,
+    /// Server returned non-2xx, timed out, or closed/interrupted the HTTP response before EOF.
+    NotReady,
+}
+
+/// Probes a loopback SSH-forwarded URL once, classifying interrupted/truncated responses as
+/// [`SshReadinessProbeOutcome::NotReady`] so callers retry cleanly instead of failing permanently.
+pub async fn probe_loopback_http_readiness(
+    client: &reqwest::Client,
+    url: &Url,
+    probe_timeout: Duration,
+) -> SshReadinessProbeOutcome {
+    if !matches!(url.scheme(), "http" | "https") || !is_loopback_host(url.host_str()) {
+        return SshReadinessProbeOutcome::NotReady;
+    }
+
+    let response = match client.get(url.clone()).timeout(probe_timeout).send().await {
+        Ok(resp) => resp,
+        Err(error) => {
+            if error.is_connect() {
+                return SshReadinessProbeOutcome::Refused;
+            }
+            return SshReadinessProbeOutcome::NotReady;
+        }
+    };
+
+    if !response.status().is_success() {
+        return SshReadinessProbeOutcome::NotReady;
+    }
+
+    // Drain the full body so a server dropping the connection mid-response is detected as
+    // `NotReady` and retried rather than falsely accepted or crashing the readiness loop.
+    match tokio::time::timeout(probe_timeout, response.bytes()).await {
+        Ok(Ok(_)) => SshReadinessProbeOutcome::Ready,
+        Ok(Err(_)) | Err(_) => SshReadinessProbeOutcome::NotReady,
+    }
+}
+
+/// Polls a loopback SSH-forwarded origin until [`probe_loopback_http_readiness`] succeeds,
+/// retrying across both connection refusals and interrupted responses until `deadline` elapses.
+pub async fn wait_for_loopback_http_readiness(
+    client: &reqwest::Client,
+    http_base_url: &str,
+    path: &str,
+    deadline: Duration,
+    probe_timeout: Duration,
+    poll_interval: Duration,
+) -> DesktopResult<usize> {
+    let base = resolve_loopback_ssh_http_base_url(http_base_url)?;
+    let target = base.join(path).map_err(|error| {
+        DesktopError::InvalidInput(format!(
+            "invalid SSH readiness probe path `{path}`: {error}"
+        ))
+    })?;
+    let start = Instant::now();
+    let mut attempts = 0usize;
+
+    loop {
+        attempts += 1;
+        let outcome = probe_loopback_http_readiness(client, &target, probe_timeout).await;
+        if outcome == SshReadinessProbeOutcome::Ready {
+            return Ok(attempts);
+        }
+        if start.elapsed() >= deadline {
+            return Err(DesktopError::Unavailable(format!(
+                "SSH remote server at {target} did not become ready after {attempts} attempt(s) (last state: {outcome:?})."
+            )));
+        }
+        let remaining = deadline.saturating_sub(start.elapsed());
+        tokio::time::sleep(poll_interval.min(remaining)).await;
     }
 }
 
@@ -1704,4 +1915,134 @@ pub async fn desktop_resolve_ssh_password_prompt(
     manager.prompts().resolve(&settled_id, password)?;
     let _ = app.emit(events::EVENT_SSH_PASSWORD_PROMPT_SETTLED, settled_id);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    #[test]
+    fn reconnect_replaces_stuck_stopping_managed_server_without_touching_external() {
+        // Managed server stuck in teardown escalates to SIGKILL on that exact PID.
+        assert_eq!(
+            decide_remote_reconnect_action(
+                RemoteServerProcessState::Stopping,
+                None,
+                Some(4242),
+                true,
+            ),
+            RemoteReconnectAction::ForceKillAndReplace { pid: 4242 }
+        );
+
+        // Once SIGKILL terminates the stuck server, reconnect launches a replacement.
+        assert_eq!(
+            decide_remote_reconnect_action(
+                RemoteServerProcessState::Stopping,
+                Some(RemoteServerProcessState::Exited),
+                Some(4242),
+                true,
+            ),
+            RemoteReconnectAction::LaunchReplacement
+        );
+
+        // If still alive even after SIGKILL, fail clearly with that PID.
+        assert_eq!(
+            decide_remote_reconnect_action(
+                RemoteServerProcessState::Stopping,
+                Some(RemoteServerProcessState::Stopping),
+                Some(4242),
+                true,
+            ),
+            RemoteReconnectAction::FailStillShuttingDown { pid: 4242 }
+        );
+
+        // External / foreign-launcher server is NEVER force-killed.
+        assert_eq!(
+            decide_remote_reconnect_action(
+                RemoteServerProcessState::Stopping,
+                None,
+                Some(4242),
+                false,
+            ),
+            RemoteReconnectAction::ReuseRunning
+        );
+
+        let script = render_stopping_server_cleanup_script(4242);
+        assert!(script.contains("kill -9 \"4242\""));
+        assert!(script.contains("remote Romulus server"));
+        assert!(!script.contains("pkill"));
+
+        // Registering a replacement tunnel replaces an existing entry marked as stopping.
+        let manager = SshManager::with_launcher_id("launcher-1");
+        let target = DesktopSshEnvironmentTarget {
+            alias: "devbox".to_owned(),
+            hostname: "10.0.0.5".to_owned(),
+            username: Some("alice".to_owned()),
+            port: Some(22),
+        };
+        let old_desc =
+            build_validated_tunnel_descriptor(&target, 45_101, 3773, true, Some("launcher-1"))
+                .expect("old descriptor");
+        let _ = manager
+            .register_tunnel(target.clone(), old_desc, false, None)
+            .expect("register old tunnel");
+        assert!(manager.mark_tunnel_stopping(&target));
+        assert!(manager.is_tunnel_stopping(&target));
+
+        let new_desc =
+            build_validated_tunnel_descriptor(&target, 45_102, 3773, true, Some("launcher-1"))
+                .expect("new descriptor");
+        let replaced = manager
+            .register_tunnel(target.clone(), new_desc, false, None)
+            .expect("replace stopping tunnel");
+        assert_eq!(replaced.http_base_url, "http://127.0.0.1:45102");
+        assert!(!manager.is_tunnel_stopping(&target));
+    }
+
+    #[tokio::test]
+    async fn readiness_probe_retries_after_interrupted_http_response() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind loopback probe server");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = tokio::spawn(async move {
+            // Attempt 1: send headers claiming 64 bytes, then drop the socket mid-response.
+            let (mut first, _) = listener.accept().await.expect("accept attempt 1");
+            let mut req_buf = [0_u8; 512];
+            let _ = first.read(&mut req_buf).await;
+            let _ = first
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\npartial",
+                )
+                .await;
+            let _ = first.shutdown().await;
+            drop(first);
+
+            // Attempt 2: return a complete 200 OK response.
+            let (mut second, _) = listener.accept().await.expect("accept attempt 2");
+            let _ = second.read(&mut req_buf).await;
+            let _ = second
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+            let _ = second.shutdown().await;
+        });
+
+        let client = build_ssh_http_client().expect("build ssh http client");
+        let origin = format!("http://{addr}");
+        let attempts = wait_for_loopback_http_readiness(
+            &client,
+            &origin,
+            "/api/health",
+            Duration::from_secs(3),
+            Duration::from_millis(500),
+            Duration::from_millis(25),
+        )
+        .await
+        .expect("readiness check must succeed after retrying interrupted response");
+
+        assert_eq!(attempts, 2);
+        server.await.expect("probe server task");
+    }
 }

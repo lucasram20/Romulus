@@ -134,14 +134,15 @@ describe("downloadAndShareAttachment", () => {
   });
 
   it.each([
-    ["../../résumé.pdf", "résumé.pdf"],
-    ["C:\\folder\\clip.mp4", "clip.mp4"],
-    ["..", "attachment"],
-    ["\ud800file\u0000.txt", "_file_.txt"],
-  ])("uses a safe basename for %j", async (name, expected) => {
+    ["../../résumé.pdf", "application/pdf", "résumé.pdf"],
+    ["C:\\folder\\clip.mp4", "video/mp4", "clip.mp4"],
+    ["..", "application/pdf", "attachment.pdf"],
+    ["\ud800file\u0000.txt", "text/plain", "_file_.txt"],
+    ["Generated clip", "video/mp4", "Generated clip.mp4"],
+  ])("uses a safe basename for %j (%s)", async (name, mimeType, expected) => {
     await downloadAndShareAttachment({
       ...input,
-      attachment: { ...input.attachment, name },
+      attachment: { name, mimeType },
       signal: new AbortController().signal,
     });
     const file = mocks.download.mock.calls[0]![1] as { uri: string };

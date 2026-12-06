@@ -22,6 +22,81 @@ pub const EVENT_OVERHEAD: usize = 128;
 pub const OUTPUT_WINDOW: Duration = Duration::from_millis(2);
 /// Hard cap on bytes buffered for one subscriber; beyond it pending output is dropped.
 pub const MAX_QUEUED_OUTPUT: usize = 8 * 1024 * 1024;
+/// Coalescing window for terminal diagnostic trace events so busy terminals cannot flood trace logs.
+pub const TRACE_COALESCE_INTERVAL: Duration = Duration::from_secs(5);
+/// Maximum terminal diagnostic trace events emitted within one [`TRACE_COALESCE_INTERVAL`].
+pub const MAX_TRACE_EVENTS_PER_WINDOW: usize = 4;
+
+/// Decision returned by [`TerminalTraceLimiter::record`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalTraceDecision {
+    /// Emit this trace event, carrying the count/bytes of any suppressed events since last emit.
+    Emit {
+        coalesced_events: u64,
+        coalesced_bytes: u64,
+    },
+    /// Suppress this trace event and roll its count/bytes into the next window summary.
+    Suppress,
+}
+
+/// Bounded coalescing limiter preventing a busy terminal from flooding local trace logs.
+#[derive(Debug, Clone)]
+pub struct TerminalTraceLimiter {
+    window: Duration,
+    max_events_per_window: usize,
+    window_started_at: Option<Instant>,
+    emitted_in_window: usize,
+    suppressed_events: u64,
+    suppressed_bytes: u64,
+}
+
+impl TerminalTraceLimiter {
+    /// Creates a trace limiter with explicit window and per-window event cap.
+    #[must_use]
+    pub fn new(window: Duration, max_events_per_window: usize) -> Self {
+        Self {
+            window,
+            max_events_per_window: max_events_per_window.max(1),
+            window_started_at: None,
+            emitted_in_window: 0,
+            suppressed_events: 0,
+            suppressed_bytes: 0,
+        }
+    }
+
+    /// Creates a limiter using [`TRACE_COALESCE_INTERVAL`] and [`MAX_TRACE_EVENTS_PER_WINDOW`].
+    #[must_use]
+    pub fn default_bounded() -> Self {
+        Self::new(TRACE_COALESCE_INTERVAL, MAX_TRACE_EVENTS_PER_WINDOW)
+    }
+
+    /// Records one candidate trace event at `now` covering `bytes` of output.
+    pub fn record(&mut self, now: Instant, bytes: u64) -> TerminalTraceDecision {
+        let reset = match self.window_started_at {
+            None => true,
+            Some(started) => now.saturating_duration_since(started) >= self.window,
+        };
+        if reset {
+            self.window_started_at = Some(now);
+            self.emitted_in_window = 0;
+        }
+        if self.emitted_in_window < self.max_events_per_window {
+            self.emitted_in_window += 1;
+            let coalesced_events = self.suppressed_events;
+            let coalesced_bytes = self.suppressed_bytes;
+            self.suppressed_events = 0;
+            self.suppressed_bytes = 0;
+            TerminalTraceDecision::Emit {
+                coalesced_events,
+                coalesced_bytes,
+            }
+        } else {
+            self.suppressed_events = self.suppressed_events.saturating_add(1);
+            self.suppressed_bytes = self.suppressed_bytes.saturating_add(bytes);
+            TerminalTraceDecision::Suppress
+        }
+    }
+}
 
 /// Terminal grid dimensions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -454,4 +529,45 @@ pub fn epoch_ms_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_limiter_bounds_and_coalesces_busy_terminal_bursts() {
+        let mut limiter = TerminalTraceLimiter::new(Duration::from_secs(5), 2);
+        let start = Instant::now();
+
+        assert_eq!(
+            limiter.record(start, 100),
+            TerminalTraceDecision::Emit {
+                coalesced_events: 0,
+                coalesced_bytes: 0,
+            }
+        );
+        assert_eq!(
+            limiter.record(start + Duration::from_millis(10), 200),
+            TerminalTraceDecision::Emit {
+                coalesced_events: 0,
+                coalesced_bytes: 0,
+            }
+        );
+        for _ in 0..50 {
+            assert_eq!(
+                limiter.record(start + Duration::from_millis(20), 64),
+                TerminalTraceDecision::Suppress
+            );
+        }
+
+        // After the window rolls over, suppressed events coalesce into the next emitted trace.
+        assert_eq!(
+            limiter.record(start + Duration::from_secs(5), 128),
+            TerminalTraceDecision::Emit {
+                coalesced_events: 50,
+                coalesced_bytes: 50 * 64,
+            }
+        );
+    }
 }

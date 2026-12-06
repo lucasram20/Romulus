@@ -5,11 +5,12 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{SecondsFormat, Utc};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use rom_protocol::scopes::AuthMcpClientAccess;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,6 +23,15 @@ pub const WORKFLOW_HOOK_PREFIX: &str = "wf-";
 
 /// Canonical HTTP path prefix for workflow and scheduled-task webhooks.
 pub const WORKFLOW_WEBHOOK_ROUTE_PREFIX: &str = "/api/hooks";
+
+/// Default maximum number of workflow runs returned in client list/subscribe snapshots.
+pub const DEFAULT_LISTED_RUNS_LIMIT: usize = 500;
+
+/// Maximum serialized JSON byte length of a step output kept verbatim in a workflow list view.
+pub const LISTED_RESULT_MAX_BYTES: usize = 2_000;
+
+/// Maximum character count kept when compacting an oversized result into a single list line.
+pub const LISTED_LINE_MAX_CHARS: usize = 300;
 
 const WORKFLOWS_FILENAME: &str = "workflows.json";
 const RUNS_FILENAME: &str = "runs.json";
@@ -183,6 +193,378 @@ pub struct WorkflowRun {
     pub ended_at: Option<String>,
 }
 
+/// Counts of workflow runs omitted when a list snapshot is bounded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowRunsUnlisted {
+    /// Number of matching runs omitted beyond the list bound.
+    pub runs: usize,
+    /// Number of omitted runs that are still active/waiting (non-terminal).
+    pub questions: usize,
+}
+
+/// Bounded workflow run list payload returned to clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoundedWorkflowRuns {
+    /// Newest matching runs up to the configured limit, with oversized step outputs compacted.
+    pub runs: Vec<WorkflowRun>,
+    /// Omitted run counts, absent when every matching run fits within the bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlisted: Option<WorkflowRunsUnlisted>,
+}
+
+/// Compact step-progress summary computed for one [`WorkflowRun`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowRunProgress {
+    /// Total number of steps in the run.
+    pub total_steps: usize,
+    /// Steps in `Completed` or `Skipped` status.
+    pub completed_steps: usize,
+    /// Steps currently `Running`.
+    pub running_steps: usize,
+    /// Steps in `Failed` status.
+    pub failed_steps: usize,
+    /// Steps still `Pending`.
+    pub pending_steps: usize,
+    /// First currently running step id, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_step_id: Option<String>,
+}
+
+/// Computes a [`WorkflowRunProgress`] summary from a [`WorkflowRun`].
+#[must_use]
+pub fn compute_run_progress(run: &WorkflowRun) -> WorkflowRunProgress {
+    let mut completed_steps = 0usize;
+    let mut running_steps = 0usize;
+    let mut failed_steps = 0usize;
+    let mut pending_steps = 0usize;
+    let mut current_step_id = None;
+
+    for step in &run.steps {
+        match step.status {
+            WorkflowStepStatus::Completed | WorkflowStepStatus::Skipped => completed_steps += 1,
+            WorkflowStepStatus::Running => {
+                running_steps += 1;
+                if current_step_id.is_none() {
+                    current_step_id = Some(step.step_id.clone());
+                }
+            }
+            WorkflowStepStatus::Failed => failed_steps += 1,
+            WorkflowStepStatus::Pending => pending_steps += 1,
+            WorkflowStepStatus::Cancelled => {}
+        }
+    }
+
+    WorkflowRunProgress {
+        total_steps: run.steps.len(),
+        completed_steps,
+        running_steps,
+        failed_steps,
+        pending_steps,
+        current_step_id,
+    }
+}
+
+/// Per-run progress cache that reuses unchanged [`WorkflowRunProgress`] snapshots across refreshes.
+#[derive(Debug, Default)]
+pub struct WorkflowProgressCache {
+    entries: HashMap<String, (String, WorkflowRunProgress)>,
+    dirty: HashSet<String>,
+    recomputations: usize,
+}
+
+impl WorkflowProgressCache {
+    /// Creates an empty progress cache.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Marks `run_id` dirty so its progress is recomputed on the next refresh.
+    pub fn mark_dirty(&mut self, run_id: &str) {
+        self.dirty.insert(run_id.to_owned());
+    }
+
+    /// Total number of per-run progress recomputations performed so far.
+    #[must_use]
+    pub fn recomputations(&self) -> usize {
+        self.recomputations
+    }
+
+    /// Refreshes cached progress for `runs`, reusing unchanged entries and dropping runs that are
+    /// no longer listed.
+    pub fn refresh(&mut self, runs: &[WorkflowRun]) -> HashMap<String, WorkflowRunProgress> {
+        for dirty_id in self.dirty.drain() {
+            self.entries.remove(&dirty_id);
+        }
+        let mut next_entries = HashMap::with_capacity(runs.len());
+        let mut out = HashMap::with_capacity(runs.len());
+        for run in runs {
+            let progress = match self.entries.get(&run.run_id) {
+                Some((cached_updated_at, cached)) if *cached_updated_at == run.updated_at => {
+                    cached.clone()
+                }
+                _ => {
+                    self.recomputations += 1;
+                    compute_run_progress(run)
+                }
+            };
+            next_entries.insert(
+                run.run_id.clone(),
+                (run.updated_at.clone(), progress.clone()),
+            );
+            out.insert(run.run_id.clone(), progress);
+        }
+        self.entries = next_entries;
+        out
+    }
+}
+
+fn listed_first_line(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    let first_line = trimmed.split(['\r', '\n']).next().unwrap_or("").trim();
+    if first_line.chars().count() <= max_chars {
+        return first_line.to_owned();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let prefix: String = first_line.chars().take(keep).collect();
+    format!("{prefix}…")
+}
+
+/// Compacts an oversized JSON value into a single bounded line for workflow list snapshots.
+#[must_use]
+pub fn compact_listed_value(value: &Value) -> Value {
+    let Ok(serialized) = serde_json::to_string(value) else {
+        return value.clone();
+    };
+    if serialized.len() <= LISTED_RESULT_MAX_BYTES {
+        return value.clone();
+    }
+    match value {
+        Value::String(text) => Value::String(listed_first_line(text, LISTED_LINE_MAX_CHARS)),
+        Value::Array(_) => Value::String(listed_first_line(&serialized, LISTED_LINE_MAX_CHARS)),
+        Value::Object(map) => {
+            let Some((label, first_val)) = map.iter().next() else {
+                return value.clone();
+            };
+            let text = match first_val {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            let label_chars = label.chars().count();
+            let has_newline = label.contains('\n') || label.contains('\r');
+            let room = LISTED_LINE_MAX_CHARS.saturating_sub(label_chars.saturating_add(2));
+            if has_newline || room == 0 {
+                Value::String(listed_first_line(
+                    &format!("{label}: {text}"),
+                    LISTED_LINE_MAX_CHARS,
+                ))
+            } else {
+                let mut compact = serde_json::Map::new();
+                compact.insert(label.clone(), Value::String(listed_first_line(&text, room)));
+                Value::Object(compact)
+            }
+        }
+        _ => value.clone(),
+    }
+}
+
+fn compact_run_for_list(mut run: WorkflowRun) -> WorkflowRun {
+    for step in &mut run.steps {
+        if let Some(ref output) = step.output {
+            step.output = Some(compact_listed_value(output));
+        }
+    }
+    run
+}
+
+/// Tracks workflow engine reload state so an engine that failed to boot after a reload is retried
+/// on subsequent ticks without discarding pending definitions or previously known unfinished runs.
+#[derive(Debug, Default, Clone)]
+pub struct WorkflowEngineReloadState {
+    active_definitions: BTreeMap<String, WorkflowDefinition>,
+    pending_definitions: BTreeMap<String, WorkflowDefinition>,
+    held_files: HashSet<String>,
+    unstarted: bool,
+    last_unfinished_run_ids: Vec<String>,
+    last_error: Option<String>,
+}
+
+impl WorkflowEngineReloadState {
+    /// Creates an empty engine reload tracker.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records the latest unfinished run ids observed while an engine was running so a subsequent
+    /// reload check still respects them even if the engine fails to restart.
+    pub fn record_unfinished_runs(&mut self, run_ids: Vec<String>) {
+        self.last_unfinished_run_ids = run_ids;
+    }
+
+    /// Returns the last known unfinished run ids.
+    #[must_use]
+    pub fn unfinished_runs(&self) -> &[String] {
+        &self.last_unfinished_run_ids
+    }
+
+    /// Marks `file_name` as held back by unfinished runs.
+    pub fn hold_file(&mut self, file_name: impl Into<String>) {
+        self.held_files.insert(file_name.into());
+    }
+
+    /// Clears a previously held file once its runs finish.
+    pub fn release_file(&mut self, file_name: &str) {
+        self.held_files.remove(file_name);
+    }
+
+    /// Attempts to boot the engine with `next_definitions`.
+    ///
+    /// On boot failure, `next_definitions` stay pending and `unstarted` becomes `true` so
+    /// [`Self::needs_retry`] triggers a follow-up reload once the failure clears.
+    pub fn apply_reload<F>(
+        &mut self,
+        next_definitions: BTreeMap<String, WorkflowDefinition>,
+        boot: F,
+    ) -> bool
+    where
+        F: FnOnce(&[WorkflowDefinition]) -> Result<(), String>,
+    {
+        let defs: Vec<WorkflowDefinition> = next_definitions.values().cloned().collect();
+        match boot(&defs) {
+            Ok(()) => {
+                self.active_definitions = next_definitions;
+                self.pending_definitions.clear();
+                self.unstarted = false;
+                self.last_error = None;
+                true
+            }
+            Err(error) => {
+                self.pending_definitions = next_definitions;
+                self.unstarted = true;
+                self.last_error = Some(error);
+                false
+            }
+        }
+    }
+
+    /// Retries starting the engine if a previous reload failed or files are held.
+    pub fn retry_if_needed<F>(&mut self, boot: F) -> bool
+    where
+        F: FnOnce(&[WorkflowDefinition]) -> Result<(), String>,
+    {
+        if !self.needs_retry() {
+            return true;
+        }
+        let next = if !self.pending_definitions.is_empty() {
+            self.pending_definitions.clone()
+        } else {
+            self.active_definitions.clone()
+        };
+        self.apply_reload(next, boot)
+    }
+
+    /// Returns `true` when the periodic retry timer should attempt another reload.
+    #[must_use]
+    pub fn needs_retry(&self) -> bool {
+        !self.held_files.is_empty() || self.unstarted
+    }
+
+    /// Returns `true` when the last engine boot attempt failed.
+    #[must_use]
+    pub fn is_unstarted(&self) -> bool {
+        self.unstarted
+    }
+
+    /// Returns the error from the last failed boot attempt, if any.
+    #[must_use]
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    /// Returns the definitions represented by the current files: pending definitions when waiting
+    /// on an unstarted engine, otherwise the active definitions.
+    #[must_use]
+    pub fn effective_definitions(&self) -> &BTreeMap<String, WorkflowDefinition> {
+        if self.unstarted && !self.pending_definitions.is_empty() {
+            &self.pending_definitions
+        } else {
+            &self.active_definitions
+        }
+    }
+}
+
+/// Summary of one workflow maintenance sweep.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkflowSweepReport {
+    /// Cancelled run ids whose cleanup tasks were forked onto independent background tasks.
+    pub spawned_cleanups: Vec<String>,
+    /// Timed-out run ids processed during the sweep without waiting on cancellation cleanups.
+    pub handled_timeouts: Vec<String>,
+}
+
+struct CancellingGuard {
+    run_id: String,
+    active: Arc<Mutex<HashSet<String>>>,
+}
+
+impl Drop for CancellingGuard {
+    fn drop(&mut self) {
+        self.active.lock().remove(&self.run_id);
+    }
+}
+
+/// Runs one workflow sweep: forks cancellation cleanups onto isolated Tokio tasks so a stalled
+/// cleanup never blocks timeout delivery for other workflows.
+pub async fn sweep_workflow_runs<C, CFut, T, TFut>(
+    cancelling: Arc<Mutex<HashSet<String>>>,
+    cancelled_run_ids: Vec<String>,
+    timed_out_run_ids: Vec<String>,
+    mut cleanup: C,
+    mut handle_timeout: T,
+) -> WorkflowSweepReport
+where
+    C: FnMut(String) -> CFut,
+    CFut: Future<Output = RuntimeResult<()>> + Send + 'static,
+    T: FnMut(String) -> TFut,
+    TFut: Future<Output = ()>,
+{
+    let mut report = WorkflowSweepReport::default();
+
+    for run_id in cancelled_run_ids {
+        let should_spawn = cancelling.lock().insert(run_id.clone());
+        if !should_spawn {
+            continue;
+        }
+        let future = cleanup(run_id.clone());
+        let guard = CancellingGuard {
+            run_id: run_id.clone(),
+            active: Arc::clone(&cancelling),
+        };
+        tokio::spawn(async move {
+            if let Err(err) = future.await {
+                tracing::warn!(
+                    run_id = %guard.run_id,
+                    error = %err,
+                    "Could not clean up a cancelled workflow run"
+                );
+            }
+            drop(guard);
+        });
+        report.spawned_cleanups.push(run_id);
+    }
+
+    for run_id in timed_out_run_ids {
+        handle_timeout(run_id.clone()).await;
+        report.handled_timeouts.push(run_id);
+    }
+
+    report
+}
+
 /// Enforces `docs/internals/04_environment-auth.md`: only a caller at the broadest allowed mode
 /// (full access or the administrator's runtime-mode ceiling) may mutate workflows, start/control
 /// runs, or read webhook paths. Narrower callers may still read runs.
@@ -340,6 +722,7 @@ struct WorkflowStoreState {
 pub struct WorkflowStore {
     state_dir: Option<PathBuf>,
     state: RwLock<WorkflowStoreState>,
+    progress_cache: Mutex<WorkflowProgressCache>,
 }
 
 impl WorkflowStore {
@@ -349,6 +732,7 @@ impl WorkflowStore {
         Self {
             state_dir: None,
             state: RwLock::new(WorkflowStoreState::default()),
+            progress_cache: Mutex::new(WorkflowProgressCache::new()),
         }
     }
 
@@ -374,6 +758,7 @@ impl WorkflowStore {
         Ok(Self {
             state_dir: Some(dir),
             state: RwLock::new(WorkflowStoreState { workflows, runs }),
+            progress_cache: Mutex::new(WorkflowProgressCache::new()),
         })
     }
 
@@ -606,6 +991,7 @@ impl WorkflowService {
             state.runs.remove(&run.run_id);
             return Err(err);
         }
+        self.store.progress_cache.lock().mark_dirty(&run.run_id);
         Ok(run)
     }
 
@@ -627,6 +1013,56 @@ impl WorkflowService {
             .filter(|run| workflow_id.is_none_or(|wf| run.workflow_id == wf))
             .cloned()
             .collect()
+    }
+
+    /// Lists at most `limit` newest workflow runs (compacting oversized step outputs for list
+    /// payloads) and reports omitted counts when more matching runs exist.
+    #[must_use]
+    pub fn list_runs_bounded(
+        &self,
+        workflow_id: Option<&str>,
+        limit: usize,
+    ) -> BoundedWorkflowRuns {
+        let mut matching = self.list_runs(workflow_id);
+        matching.sort_by(|left, right| {
+            right
+                .created_at
+                .cmp(&left.created_at)
+                .then_with(|| right.run_id.cmp(&left.run_id))
+        });
+
+        let kept = limit.min(matching.len());
+        let omitted = matching.split_off(kept);
+        let unlisted = if omitted.is_empty() {
+            None
+        } else {
+            let waiting = omitted
+                .iter()
+                .filter(|run| !run.status.is_terminal())
+                .count();
+            Some(WorkflowRunsUnlisted {
+                runs: omitted.len(),
+                questions: waiting,
+            })
+        };
+        let runs = matching.into_iter().map(compact_run_for_list).collect();
+        BoundedWorkflowRuns { runs, unlisted }
+    }
+
+    /// Computes or reuses cached progress snapshots for matching workflow runs.
+    #[must_use]
+    pub fn progress_snapshot(
+        &self,
+        workflow_id: Option<&str>,
+    ) -> HashMap<String, WorkflowRunProgress> {
+        let runs = self.list_runs(workflow_id);
+        self.store.progress_cache.lock().refresh(&runs)
+    }
+
+    /// Returns the total number of per-run progress recomputations performed by this service.
+    #[must_use]
+    pub fn progress_recomputations(&self) -> usize {
+        self.store.progress_cache.lock().recomputations()
     }
 
     /// Updates a run's top-level status.
@@ -673,6 +1109,7 @@ impl WorkflowService {
             }
             return Err(err);
         }
+        self.store.progress_cache.lock().mark_dirty(run_id);
         Ok(updated)
     }
 
@@ -801,6 +1238,7 @@ impl WorkflowService {
             }
             return Err(err);
         }
+        self.store.progress_cache.lock().mark_dirty(run_id);
         Ok(updated)
     }
 
@@ -849,6 +1287,186 @@ impl WorkflowService {
             }
             return Err(err);
         }
+        self.store.progress_cache.lock().mark_dirty(run_id);
         Ok(updated)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_def(id: &str) -> WorkflowDefinition {
+        WorkflowDefinition {
+            id: id.to_owned(),
+            name: format!("Workflow {id}"),
+            version: 1,
+            description: None,
+            steps: vec![
+                WorkflowStep {
+                    id: "step-a".to_owned(),
+                    name: "Step A".to_owned(),
+                    kind: "step".to_owned(),
+                    depends_on: Vec::new(),
+                    prompt: None,
+                    config: None,
+                },
+                WorkflowStep {
+                    id: "step-b".to_owned(),
+                    name: "Step B".to_owned(),
+                    kind: "step".to_owned(),
+                    depends_on: vec!["step-a".to_owned()],
+                    prompt: None,
+                    config: None,
+                },
+            ],
+            webhook_hook_name: None,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn list_runs_bounded_caps_entries_and_compacts_large_outputs() {
+        let service = WorkflowService::in_memory();
+        service
+            .save_definition(sample_def("wf-bound"), true)
+            .expect("save workflow");
+
+        let huge_output = json!({ "summary": "x".repeat(LISTED_RESULT_MAX_BYTES + 500) });
+        for _ in 0..5 {
+            let run = service
+                .create_run("wf-bound", None, true)
+                .expect("create run");
+            service
+                .transition_step(
+                    &run.run_id,
+                    "step-a",
+                    WorkflowStepStatus::Completed,
+                    Some(huge_output.clone()),
+                    None,
+                    true,
+                )
+                .expect("complete step with huge output");
+        }
+
+        let bounded = service.list_runs_bounded(Some("wf-bound"), 2);
+        assert_eq!(bounded.runs.len(), 2);
+        assert_eq!(
+            bounded.unlisted,
+            Some(WorkflowRunsUnlisted {
+                runs: 3,
+                questions: 3,
+            })
+        );
+
+        let compacted = bounded
+            .runs
+            .iter()
+            .flat_map(|run| run.steps.iter())
+            .find_map(|step| step.output.as_ref())
+            .expect("compacted output present");
+        let compacted_json = serde_json::to_string(compacted).expect("serialize compacted");
+        assert!(compacted_json.len() <= LISTED_RESULT_MAX_BYTES);
+    }
+
+    #[test]
+    fn progress_cache_reuses_unchanged_runs_and_recomputes_dirty_ones() {
+        let service = WorkflowService::in_memory();
+        service
+            .save_definition(sample_def("wf-progress"), true)
+            .expect("save workflow");
+
+        let run1 = service
+            .create_run("wf-progress", None, true)
+            .expect("create run1");
+        let run2 = service
+            .create_run("wf-progress", None, true)
+            .expect("create run2");
+
+        let first = service.progress_snapshot(None);
+        assert_eq!(first.len(), 2);
+        assert_eq!(service.progress_recomputations(), 2);
+
+        // Refreshing with no run mutations must reuse both snapshots without recomputing.
+        let second = service.progress_snapshot(None);
+        assert_eq!(second, first);
+        assert_eq!(service.progress_recomputations(), 2);
+
+        // Mutating only run1 must recompute only run1 while reusing run2.
+        service
+            .transition_step(
+                &run1.run_id,
+                "step-a",
+                WorkflowStepStatus::Completed,
+                None,
+                None,
+                true,
+            )
+            .expect("complete step-a on run1");
+        let third = service.progress_snapshot(None);
+        assert_eq!(service.progress_recomputations(), 3);
+        assert_eq!(third[&run1.run_id].completed_steps, 1);
+        assert_eq!(third[&run2.run_id].completed_steps, 0);
+    }
+
+    #[test]
+    fn engine_reload_retries_after_failed_start_and_preserves_unfinished_runs() {
+        let mut state = WorkflowEngineReloadState::new();
+        state.record_unfinished_runs(vec!["run-in-flight".to_owned()]);
+
+        let mut next = BTreeMap::new();
+        next.insert("wf-1".to_owned(), sample_def("wf-1"));
+
+        // First boot fails: engine remains unstarted, pending defs are preserved, retry stays armed.
+        assert!(!state.apply_reload(next.clone(), |_| Err("db busy".to_owned())));
+        assert!(state.is_unstarted());
+        assert!(state.needs_retry());
+        assert_eq!(state.last_error(), Some("db busy"));
+        assert_eq!(state.unfinished_runs(), &["run-in-flight".to_owned()]);
+        assert!(state.effective_definitions().contains_key("wf-1"));
+
+        // Retry succeeds once failure clears.
+        assert!(state.retry_if_needed(|defs| {
+            assert_eq!(defs.len(), 1);
+            Ok(())
+        }));
+        assert!(!state.is_unstarted());
+        assert!(!state.needs_retry());
+        assert!(state.last_error().is_none());
+        assert!(state.effective_definitions().contains_key("wf-1"));
+    }
+
+    #[tokio::test]
+    async fn stalled_cancellation_cleanup_does_not_block_other_workflow_timeouts() {
+        let cancelling = Arc::new(Mutex::new(HashSet::new()));
+        let mut timed_out_handled = Vec::new();
+
+        let report = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            sweep_workflow_runs(
+                Arc::clone(&cancelling),
+                vec!["run-stalled-cancel".to_owned()],
+                vec!["run-timeout-a".to_owned(), "run-timeout-b".to_owned()],
+                |_run_id| async {
+                    std::future::pending::<()>().await;
+                    Ok(())
+                },
+                |run_id| {
+                    timed_out_handled.push(run_id);
+                    async {}
+                },
+            ),
+        )
+        .await
+        .expect("sweep must finish immediately despite stalled cancellation cleanup");
+
+        assert_eq!(report.spawned_cleanups, vec!["run-stalled-cancel"]);
+        assert_eq!(
+            report.handled_timeouts,
+            vec!["run-timeout-a", "run-timeout-b"]
+        );
+        assert_eq!(timed_out_handled, vec!["run-timeout-a", "run-timeout-b"]);
+        assert!(cancelling.lock().contains("run-stalled-cancel"));
     }
 }

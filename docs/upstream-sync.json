@@ -1,0 +1,8 @@
+{
+  "upstreamRepo": "pingdotgg/t3code",
+  "upstreamBranch": "main",
+  "lastReviewedCommit": "73223b1c29486da1318f7cf68b0f993b274576c3",
+  "lastReviewedRelease": "v0.1.15-nightly.20261206.5799",
+  "updatedAt": "2026-12-06T05:32:00Z",
+  "notes": "Baseline tracking ledger for scripts/upstream-check.ts and .github/workflows/upstream-sync-check.yml. Reviewed and ported non-telemetry improvements through pingdotgg/t3code v0.1.14 and v0.1.15-nightly.20261206.5799 into Romulus v0.2.1 (Tauri v2 + Rust + Astro + unchanged React Native mobile, zero telemetry, rom naming)."
+}

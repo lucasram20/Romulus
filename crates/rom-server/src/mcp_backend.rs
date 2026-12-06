@@ -795,11 +795,19 @@ impl ServerMcpBackend {
             // ---- Workflow toolkit ----
             "t3_workflow_list" => {
                 let definitions = services.workflows.list_definitions();
-                let runs = services.workflows.list_runs(None);
-                Ok(McpToolResult::json(json!({
+                let bounded = services
+                    .workflows
+                    .list_runs_bounded(None, rom_runtime::workflows::DEFAULT_LISTED_RUNS_LIMIT);
+                let mut response = json!({
                     "definitions": definitions,
-                    "runs": runs,
-                })))
+                    "runs": bounded.runs,
+                });
+                if let Some(unlisted) = bounded.unlisted
+                    && let Some(obj) = response.as_object_mut()
+                {
+                    obj.insert("unlisted".to_owned(), serde_json::to_value(unlisted)?);
+                }
+                Ok(McpToolResult::json(response))
             }
             "t3_workflow" => {
                 let workflow_id =

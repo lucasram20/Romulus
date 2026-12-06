@@ -6,7 +6,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use rom_protocol::AuthMcpClientAccess;
 use rom_storage::StorageEngine;
 use rom_storage::stores::peer_links::{self as peer_store, PeerLink};
@@ -139,11 +139,59 @@ struct PairingRecord {
     expires_at: DateTime<Utc>,
 }
 
+/// Managed policy governing whether peer links may be created, listed as active, resolved, or
+/// forwarded through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerLinkPolicy {
+    /// Whether linked environments are enabled.
+    pub enabled: bool,
+    /// Optional organization name from managed policy used in refusal copy.
+    pub organization: Option<String>,
+}
+
+impl Default for PeerLinkPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            organization: None,
+        }
+    }
+}
+
+impl PeerLinkPolicy {
+    /// Policy that disables linked environments, optionally naming the enforcing organization.
+    #[must_use]
+    pub fn disabled(organization: Option<impl Into<String>>) -> Self {
+        Self {
+            enabled: false,
+            organization: organization.map(Into::into),
+        }
+    }
+
+    /// Refusal message when policy disables linked environments, or `None` when allowed.
+    #[must_use]
+    pub fn denial_message(&self) -> Option<String> {
+        if self.enabled {
+            return None;
+        }
+        match self
+            .organization
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            Some(org) => Some(format!("Linked environments are disabled by {org} policy.")),
+            None => Some("Linked environments are disabled by policy.".to_owned()),
+        }
+    }
+}
+
 /// The local record of every linked environment.
 pub struct PeerLinkManager {
     storage: StorageEngine,
     secrets: Arc<dyn SecretStore>,
     pairings: Mutex<HashMap<String, PairingRecord>>,
+    policy: RwLock<PeerLinkPolicy>,
 }
 
 impl fmt::Debug for PeerLinkManager {
@@ -151,6 +199,7 @@ impl fmt::Debug for PeerLinkManager {
         formatter
             .debug_struct("PeerLinkManager")
             .field("secrets", &self.secrets)
+            .field("policy", &*self.policy.read())
             .finish_non_exhaustive()
     }
 }
@@ -162,7 +211,41 @@ impl PeerLinkManager {
             storage,
             secrets,
             pairings: Mutex::new(HashMap::new()),
+            policy: RwLock::new(PeerLinkPolicy::default()),
         }
+    }
+
+    /// Configures the initial managed policy for peer links.
+    #[must_use]
+    pub fn with_policy(self, policy: PeerLinkPolicy) -> Self {
+        *self.policy.write() = policy;
+        self
+    }
+
+    /// Updates the active managed policy for peer links, immediately affecting already-stored
+    /// links.
+    pub fn set_policy(&self, policy: PeerLinkPolicy) {
+        *self.policy.write() = policy;
+    }
+
+    /// Returns the currently enforced peer-link policy.
+    #[must_use]
+    pub fn policy(&self) -> PeerLinkPolicy {
+        self.policy.read().clone()
+    }
+
+    /// Returns the policy refusal message when linked environments are disabled.
+    #[must_use]
+    pub fn policy_denial(&self) -> Option<String> {
+        self.policy.read().denial_message()
+    }
+
+    /// Fails with [`RuntimeError::Forbidden`] when managed policy disables linked environments.
+    pub fn enforce_policy(&self) -> RuntimeResult<()> {
+        if let Some(denial) = self.policy_denial() {
+            return Err(RuntimeError::Forbidden(denial));
+        }
+        Ok(())
     }
 
     /// The secret store links keep their bearer tokens in.
@@ -176,6 +259,7 @@ impl PeerLinkManager {
         request: &UpsertPeerLink,
         now: DateTime<Utc>,
     ) -> RuntimeResult<PeerLinkRecord> {
+        self.enforce_policy()?;
         validate_environment_id(&request.environment_id)?;
         let urls = request
             .urls
@@ -232,17 +316,68 @@ impl PeerLinkManager {
     }
 
     /// Every link, newest first.
+    ///
+    /// When managed policy disables linked environments, existing links are returned marked
+    /// unavailable (`fenced = true` if unexpired) with the policy denial recorded in `last_error`.
     pub fn list(&self) -> RuntimeResult<Vec<PeerLinkRecord>> {
+        self.list_at(Utc::now())
+    }
+
+    /// Every link, evaluated against managed policy at `now`.
+    pub fn list_at(&self, now: DateTime<Utc>) -> RuntimeResult<Vec<PeerLinkRecord>> {
         let rows = self.storage.read(peer_store::list_links)?;
-        rows.into_iter().map(PeerLinkRecord::try_from).collect()
+        let mut links: Vec<PeerLinkRecord> = rows
+            .into_iter()
+            .map(PeerLinkRecord::try_from)
+            .collect::<RuntimeResult<_>>()?;
+        if let Some(denial) = self.policy_denial() {
+            for link in &mut links {
+                link.last_error = Some(denial.clone());
+                if link.expires_at > now {
+                    link.fenced = true;
+                }
+            }
+        }
+        Ok(links)
     }
 
     /// The links that are neither fenced nor expired at `now`.
+    ///
+    /// Returns an empty list when managed policy disables linked environments.
     pub fn list_active(&self, now: DateTime<Utc>) -> RuntimeResult<Vec<PeerLinkRecord>> {
+        if self.policy_denial().is_some() {
+            return Ok(Vec::new());
+        }
         let rows = self.storage.read(|connection| {
             peer_store::list_active_links(connection, &crate::auth::iso8601(now))
         })?;
         rows.into_iter().map(PeerLinkRecord::try_from).collect()
+    }
+
+    /// Resolves an active link for forwarding or dispatch, enforcing managed policy even against
+    /// links stored before policy disabled them.
+    pub fn resolve(
+        &self,
+        environment_id: &str,
+        now: DateTime<Utc>,
+    ) -> RuntimeResult<PeerLinkRecord> {
+        self.enforce_policy()?;
+        let Some(link) = self.get(environment_id)? else {
+            return Err(RuntimeError::NotFound(format!(
+                "no peer link to `{environment_id}`"
+            )));
+        };
+        if link.fenced {
+            return Err(RuntimeError::Forbidden(
+                "the peer link is fenced and must be re-established".to_owned(),
+            ));
+        }
+        if link.expires_at <= now {
+            return Err(RuntimeError::Unauthorized(
+                "the peer link has expired".to_owned(),
+            ));
+        }
+        Ok(link)
     }
 
     /// One link.
@@ -255,6 +390,7 @@ impl PeerLinkManager {
 
     /// The peer's bearer token, for the one caller that is about to send it.
     pub fn credential(&self, environment_id: &str) -> RuntimeResult<Option<SecretValue>> {
+        self.enforce_policy()?;
         let Some(link) = self.get(environment_id)? else {
             return Ok(None);
         };
@@ -319,6 +455,7 @@ impl PeerLinkManager {
         environment_id: &str,
         now: DateTime<Utc>,
     ) -> RuntimeResult<PeerClientPairing> {
+        self.enforce_policy()?;
         let Some(link) = self.get(environment_id)? else {
             return Err(RuntimeError::NotFound(format!(
                 "no peer link to `{environment_id}`"
@@ -524,4 +661,81 @@ fn seconds(count: i64) -> RuntimeResult<TimeDelta> {
     TimeDelta::try_seconds(count).ok_or_else(|| {
         RuntimeError::Internal(format!("{count} seconds is not a representable duration"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keyring::MemoryKeyringStore;
+
+    #[test]
+    fn disabled_policy_blocks_existing_peer_links_and_preserves_removal() {
+        let storage = StorageEngine::open_in_memory().expect("in-memory sqlite");
+        let secrets = Arc::new(MemoryKeyringStore::new());
+        let manager = PeerLinkManager::new(storage, secrets);
+        let now = Utc::now();
+
+        let created = manager
+            .upsert(
+                &UpsertPeerLink::new(
+                    "env-remote",
+                    "Remote Workstation",
+                    AuthMcpClientAccess::FullAccess,
+                    vec!["https://remote.example.com".to_owned()],
+                )
+                .with_credential(SecretValue::new("peer-secret-token")),
+                now,
+            )
+            .expect("create peer link while enabled");
+        assert!(created.is_active(now));
+
+        // Disabling policy must block existing links without deleting them.
+        manager.set_policy(PeerLinkPolicy::disabled(Some("Acme Corp")));
+
+        let listed = manager.list_at(now).expect("list with disabled policy");
+        assert_eq!(listed.len(), 1);
+        assert!(!listed[0].is_active(now));
+        assert!(listed[0].fenced);
+        assert_eq!(
+            listed[0].last_error.as_deref(),
+            Some("Linked environments are disabled by Acme Corp policy.")
+        );
+
+        assert!(
+            manager
+                .list_active(now)
+                .expect("list_active with disabled policy")
+                .is_empty()
+        );
+        assert!(matches!(
+            manager.resolve("env-remote", now),
+            Err(RuntimeError::Forbidden(ref msg)) if msg.contains("Acme Corp")
+        ));
+        assert!(matches!(
+            manager.credential("env-remote"),
+            Err(RuntimeError::Forbidden(_))
+        ));
+        assert!(matches!(
+            manager.mint_peer_client_pairing("env-remote", now),
+            Err(RuntimeError::Forbidden(_))
+        ));
+        assert!(matches!(
+            manager.upsert(
+                &UpsertPeerLink::new(
+                    "env-second",
+                    "Second",
+                    AuthMcpClientAccess::ReadOnly,
+                    vec!["https://second.example.com".to_owned()],
+                ),
+                now,
+            ),
+            Err(RuntimeError::Forbidden(_))
+        ));
+
+        // Administrators can still remove an existing link while policy is disabled.
+        manager
+            .remove("env-remote")
+            .expect("remove existing link while policy disabled");
+        assert!(manager.get("env-remote").expect("get removed").is_none());
+    }
 }

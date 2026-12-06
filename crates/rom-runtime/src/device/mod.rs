@@ -61,6 +61,101 @@ pub struct DeviceDescriptor {
     pub is_emulator: bool,
 }
 
+/// Recorded device-listing error for a host/platform so callers can distinguish an absent device
+/// from a failed or incomplete discovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceListingFailure {
+    /// Host or toolchain label where listing failed (e.g. `"android"`, `"ios"`, `"local"`).
+    pub host: String,
+    /// Human-readable error detail returned by the device bridge.
+    pub detail: String,
+    /// Whether Android discovery specifically was incomplete or failed.
+    pub android_incomplete: bool,
+}
+
+/// Combined device inventory and any non-empty platform listing failures.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceListingResult {
+    /// Discovered devices from healthy platforms.
+    pub devices: Vec<DeviceDescriptor>,
+    /// Failures encountered while querying one or more platforms.
+    pub failures: Vec<DeviceListingFailure>,
+}
+
+/// Parses stdout from `adb -s <serial> emu avd name` into the running emulator's AVD name.
+#[must_use]
+pub fn parse_adb_emu_avd_name(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("ok") {
+            continue;
+        }
+        if trimmed.len() >= 3
+            && trimmed
+                .get(..3)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ko:"))
+        {
+            return None;
+        }
+        return Some(trimmed.to_owned());
+    }
+    None
+}
+
+/// Locates a device by exact id, falling back to a unique booted Android emulator matching the
+/// requested AVD name, and surfacing recorded listing failures instead of silently returning
+/// `Ok(None)`.
+pub fn locate_device<'a>(
+    devices: &'a [DeviceDescriptor],
+    device_id: &str,
+    platform: Option<DevicePlatform>,
+    failures: &[DeviceListingFailure],
+) -> RuntimeResult<Option<&'a DeviceDescriptor>> {
+    if let Some(exact) = devices.iter().find(|device| {
+        device.id == device_id && platform.is_none_or(|expected| device.platform == expected)
+    }) {
+        return Ok(Some(exact));
+    }
+
+    let android_allowed = platform.is_none_or(|expected| expected == DevicePlatform::Android);
+    let android_incomplete = failures.iter().any(|failure| failure.android_incomplete);
+    if android_allowed && !android_incomplete {
+        // A shut-down AVD is addressed by its AVD name while a booted emulator reports its adb
+        // serial as `id` and its AVD name in `name`.
+        let avd_matches: Vec<&DeviceDescriptor> = devices
+            .iter()
+            .filter(|device| {
+                device.platform == DevicePlatform::Android
+                    && device.is_emulator
+                    && matches!(device.state, DeviceState::Online | DeviceState::Booted)
+                    && device.name == device_id
+            })
+            .collect();
+        if avd_matches.len() == 1 {
+            return Ok(Some(avd_matches[0]));
+        }
+        if avd_matches.len() > 1 {
+            // Several running emulators share one AVD name: refuse ambiguity.
+            return Ok(None);
+        }
+    }
+
+    if !failures.is_empty() {
+        let summary = failures
+            .iter()
+            .map(|failure| format!("{} ({})", failure.host, failure.detail))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(RuntimeError::Unavailable(format!(
+            "Device {device_id} is not in the last device list, and listing devices failed on {summary}. Call device_list to retry."
+        )));
+    }
+
+    Ok(None)
+}
+
 /// Validates a device identifier before passing it as an argument to `adb` or `xcrun`.
 ///
 /// Rejects empty ids, ids longer than 256 bytes, leading `-` (option injection), path traversal
@@ -313,10 +408,11 @@ impl DeviceBridge {
             .map_err(|err| RuntimeError::Unavailable(format!("xcrun not found on PATH: {err}")))
     }
 
-    /// Lists Android devices by executing `adb devices -l` directly without a shell.
+    /// Lists Android devices by executing `adb devices -l` directly without a shell and resolves
+    /// booted emulator AVD names when available.
     pub async fn list_android_devices(&self) -> RuntimeResult<Vec<DeviceDescriptor>> {
         let adb = self.resolve_adb()?;
-        let output = Command::new(adb).args(["devices", "-l"]).output().await?;
+        let output = Command::new(&adb).args(["devices", "-l"]).output().await?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(RuntimeError::Internal(format!(
@@ -326,7 +422,16 @@ impl DeviceBridge {
             )));
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(parse_adb_devices_output(&stdout))
+        let mut devices = parse_adb_devices_output(&stdout);
+        for device in &mut devices {
+            if device.is_emulator
+                && device.state == DeviceState::Online
+                && let Some(avd_name) = resolve_android_avd_name(&adb, &device.id).await
+            {
+                device.name = avd_name;
+            }
+        }
+        Ok(devices)
     }
 
     /// Lists iOS simulators by executing `xcrun simctl list devices -j` directly without a shell.
@@ -391,6 +496,52 @@ impl DeviceBridge {
         }
     }
 
+    /// Lists devices while recording per-platform discovery failures instead of silently dropping
+    /// them.
+    pub async fn list_devices_with_failures(
+        &self,
+        platform: Option<DevicePlatform>,
+    ) -> DeviceListingResult {
+        let mut result = DeviceListingResult::default();
+        let query_android = platform.is_none_or(|p| p == DevicePlatform::Android);
+        let query_ios = platform.is_none_or(|p| p == DevicePlatform::Ios);
+
+        if query_android {
+            match self.list_android_devices().await {
+                Ok(android) => result.devices.extend(android),
+                Err(err) => result.failures.push(DeviceListingFailure {
+                    host: "android".to_owned(),
+                    detail: err.to_string(),
+                    android_incomplete: true,
+                }),
+            }
+        }
+
+        if query_ios {
+            match self.list_ios_devices().await {
+                Ok(ios) => result.devices.extend(ios),
+                Err(err) => result.failures.push(DeviceListingFailure {
+                    host: "ios".to_owned(),
+                    detail: err.to_string(),
+                    android_incomplete: false,
+                }),
+            }
+        }
+
+        result
+    }
+
+    /// Queries local device bridges and locates `device_id`, resolving booted Android emulators by
+    /// AVD name and surfacing failed listings when the device is absent.
+    pub async fn locate_device_live(
+        &self,
+        device_id: &str,
+        platform: Option<DevicePlatform>,
+    ) -> RuntimeResult<Option<DeviceDescriptor>> {
+        let listing = self.list_devices_with_failures(platform).await;
+        locate_device(&listing.devices, device_id, platform, &listing.failures).map(|d| d.cloned())
+    }
+
     /// Captures a PNG screenshot from `device_id` using argv-only process execution.
     ///
     /// Always validates `device_id` before resolving binaries or spawning processes.
@@ -427,5 +578,92 @@ impl DeviceBridge {
         }
 
         Ok(output.stdout)
+    }
+}
+
+async fn resolve_android_avd_name(adb: &std::path::Path, serial: &str) -> Option<String> {
+    let valid_serial = validate_device_id(serial).ok()?;
+    let output = Command::new(adb)
+        .args(["-s", valid_serial, "emu", "avd", "name"])
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_adb_emu_avd_name(&stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn android_emulator(id: &str, avd_name: &str, state: DeviceState) -> DeviceDescriptor {
+        DeviceDescriptor {
+            id: id.to_owned(),
+            platform: DevicePlatform::Android,
+            name: avd_name.to_owned(),
+            state,
+            model: Some("sdk_gphone64".to_owned()),
+            os_version: None,
+            is_emulator: true,
+        }
+    }
+
+    #[test]
+    fn resolves_booted_android_emulator_by_avd_name_and_surfaces_failed_listings() {
+        assert_eq!(
+            parse_adb_emu_avd_name("Pixel_8_API_35\r\nOK\r\n"),
+            Some("Pixel_8_API_35".to_owned())
+        );
+        assert_eq!(parse_adb_emu_avd_name("KO: unknown command\n"), None);
+
+        let devices = vec![android_emulator(
+            "emulator-5554",
+            "Pixel_8_API_35",
+            DeviceState::Online,
+        )];
+
+        // Exact serial still wins directly.
+        let by_serial = locate_device(&devices, "emulator-5554", None, &[])
+            .expect("lookup by serial")
+            .expect("emulator found");
+        assert_eq!(by_serial.id, "emulator-5554");
+
+        // AVD name resolves the lone booted Android emulator.
+        let by_avd = locate_device(
+            &devices,
+            "Pixel_8_API_35",
+            Some(DevicePlatform::Android),
+            &[],
+        )
+        .expect("lookup by AVD name")
+        .expect("booted emulator resolved by AVD name");
+        assert_eq!(by_avd.id, "emulator-5554");
+
+        // Multiple booted emulators sharing one AVD name must not pick one arbitrarily.
+        let duplicate_avds = vec![
+            android_emulator("emulator-5554", "Pixel_8_API_35", DeviceState::Online),
+            android_emulator("emulator-5556", "Pixel_8_API_35", DeviceState::Online),
+        ];
+        assert_eq!(
+            locate_device(&duplicate_avds, "Pixel_8_API_35", None, &[]).expect("ambiguous lookup"),
+            None
+        );
+
+        // Incomplete Android discovery refuses AVD fallback and surfaces the listing failure.
+        let failure = vec![DeviceListingFailure {
+            host: "android".to_owned(),
+            detail: "adb daemon unreachable".to_owned(),
+            android_incomplete: true,
+        }];
+        let err = locate_device(&devices, "Pixel_8_API_35", None, &failure)
+            .expect_err("incomplete listing must surface error");
+        assert!(matches!(
+            err,
+            RuntimeError::Unavailable(ref msg)
+                if msg.contains("adb daemon unreachable") && msg.contains("device_list")
+        ));
     }
 }

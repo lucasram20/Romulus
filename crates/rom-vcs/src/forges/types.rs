@@ -371,3 +371,313 @@ pub fn encode_segment(value: &str) -> String {
     }
     encoded
 }
+
+struct PendingHeredoc {
+    tag: String,
+    strip_tabs: bool,
+}
+
+fn next_char_end(script: &str, idx: usize) -> usize {
+    match script.get(idx..).and_then(|s| s.chars().next()) {
+        Some(ch) => idx + ch.len_utf8(),
+        None => script.len(),
+    }
+}
+
+fn parse_heredoc_opener(script: &str, index: usize) -> Option<(PendingHeredoc, usize)> {
+    let rest = script.get(index..)?;
+    if !rest.starts_with("<<") || rest.starts_with("<<<") {
+        return None;
+    }
+    let mut cursor = index + 2;
+    if script.get(cursor..).is_some_and(|s| s.starts_with('-')) {
+        cursor += 1;
+    }
+    let strip_tabs = cursor > index + 2;
+    while let Some(ch) = script.get(cursor..).and_then(|s| s.chars().next()) {
+        if ch == ' ' || ch == '\t' {
+            cursor += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let mut tag = String::new();
+    let mut quote: Option<char> = None;
+    while let Some(ch) = script.get(cursor..).and_then(|s| s.chars().next()) {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+                cursor += ch.len_utf8();
+            } else {
+                tag.push(ch);
+                cursor += ch.len_utf8();
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => {
+                quote = Some(ch);
+                cursor += ch.len_utf8();
+            }
+            '\\' => {
+                cursor += 1;
+                if let Some(escaped) = script.get(cursor..).and_then(|s| s.chars().next()) {
+                    tag.push(escaped);
+                    cursor += escaped.len_utf8();
+                }
+            }
+            ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>' => break,
+            other => {
+                tag.push(other);
+                cursor += other.len_utf8();
+            }
+        }
+    }
+    if tag.is_empty() || quote.is_some() {
+        return None;
+    }
+    Some((PendingHeredoc { tag, strip_tabs }, cursor))
+}
+
+fn skip_heredoc_body(script: &str, mut index: usize, heredoc: &PendingHeredoc) -> usize {
+    if script.as_bytes().get(index) == Some(&b'\n') {
+        index += 1;
+    }
+    while index < script.len() {
+        let line_end = script[index..]
+            .find('\n')
+            .map_or(script.len(), |rel| index + rel);
+        let raw_line = script[index..line_end]
+            .strip_suffix('\r')
+            .unwrap_or(&script[index..line_end]);
+        let candidate = if heredoc.strip_tabs {
+            raw_line.trim_start_matches('\t')
+        } else {
+            raw_line
+        };
+        index = if line_end < script.len() {
+            line_end + 1
+        } else {
+            script.len()
+        };
+        if candidate == heredoc.tag {
+            return index;
+        }
+    }
+    script.len()
+}
+
+/// Strips shell quoted strings, comments, and heredoc bodies while treating `<<<` here-strings
+/// as ordinary redirection tokens so commands following a here-string are never swallowed.
+#[must_use]
+pub fn shell_code_without_carried_text(script: &str) -> String {
+    let bytes = script.as_bytes();
+    let mut out = String::with_capacity(script.len());
+    let mut pending: Vec<PendingHeredoc> = Vec::new();
+    let mut word_start = true;
+    let mut index = 0usize;
+
+    while index < bytes.len() {
+        let b = bytes[index];
+        if b == b'\n' && !pending.is_empty() {
+            out.push('\n');
+            for heredoc in pending.drain(..) {
+                if index >= bytes.len() {
+                    break;
+                }
+                index = skip_heredoc_body(script, index, &heredoc);
+            }
+            word_start = true;
+            continue;
+        }
+        if b == b'\\' {
+            let next_idx = next_char_end(script, index + 1);
+            if let Some(chunk) = script.get(index..next_idx) {
+                out.push_str(chunk);
+            }
+            index = next_idx;
+            word_start = false;
+            continue;
+        }
+        if script[index..].starts_with("$'") {
+            let mut end = index + 2;
+            while end < bytes.len() && bytes[end] != b'\'' {
+                end = if bytes[end] == b'\\' {
+                    next_char_end(script, end + 1)
+                } else {
+                    next_char_end(script, end)
+                };
+            }
+            index = (end + 1).min(bytes.len());
+            out.push_str("''");
+            word_start = false;
+            continue;
+        }
+        if b == b'\'' {
+            let close = script[index + 1..]
+                .find('\'')
+                .map_or(bytes.len(), |rel| index + 1 + rel + 1);
+            index = close;
+            out.push_str("''");
+            word_start = false;
+            continue;
+        }
+        if b == b'"' {
+            let mut end = index + 1;
+            while end < bytes.len() && bytes[end] != b'"' {
+                end = if bytes[end] == b'\\' {
+                    next_char_end(script, end + 1)
+                } else {
+                    next_char_end(script, end)
+                };
+            }
+            index = (end + 1).min(bytes.len());
+            out.push_str("''");
+            word_start = false;
+            continue;
+        }
+        if b == b'#' && word_start {
+            let line_end = script[index..]
+                .find('\n')
+                .map_or(bytes.len(), |rel| index + rel);
+            index = line_end;
+            word_start = false;
+            continue;
+        }
+        if script[index..].starts_with("<<<") {
+            // A here-string, not a heredoc whose delimiter starts after `<<`.
+            out.push_str("<<<");
+            index += 3;
+            word_start = false;
+            continue;
+        }
+        if b == b'<'
+            && let Some((heredoc, next_idx)) = parse_heredoc_opener(script, index)
+        {
+            out.push_str(&script[index..next_idx]);
+            pending.push(heredoc);
+            index = next_idx;
+            word_start = false;
+            continue;
+        }
+        let ch = script[index..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        word_start = ch.is_whitespace() || matches!(ch, ';' | '&' | '|' | '(');
+        index += ch.len_utf8();
+    }
+    out
+}
+
+fn contains_pr_create_command(code: &str) -> bool {
+    let tokens: Vec<&str> = code
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
+        .filter(|tok| !tok.is_empty())
+        .collect();
+    tokens.windows(3).any(|w| {
+        matches!(
+            w,
+            ["gh", "pr", "create"]
+                | ["glab", "mr", "create"]
+                | ["tea", "pr", "create"]
+                | ["bb", "pr", "create"]
+        )
+    }) || tokens
+        .windows(4)
+        .any(|w| w == ["az", "repos", "pr", "create"])
+}
+
+fn is_change_request_url(candidate: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(candidate) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let segments: Vec<&str> = parsed
+        .path_segments()
+        .map(|segs| segs.filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    if segments.len() >= 4
+        && matches!(segments[2], "pull" | "pulls" | "pull-requests")
+        && segments[3].parse::<u64>().is_ok_and(|n| n > 0)
+    {
+        return true;
+    }
+    if let Some(dash) = segments.iter().position(|&s| s == "-")
+        && dash >= 2
+        && segments.get(dash + 1) == Some(&"merge_requests")
+        && segments
+            .get(dash + 2)
+            .and_then(|n| n.parse::<u64>().ok())
+            .is_some_and(|n| n > 0)
+    {
+        return true;
+    }
+    if let Some(pr_idx) = segments.iter().position(|&s| s == "pullrequest")
+        && pr_idx >= 2
+        && segments
+            .get(pr_idx + 1)
+            .and_then(|n| n.parse::<u64>().ok())
+            .is_some_and(|n| n > 0)
+    {
+        return true;
+    }
+    false
+}
+
+/// Extracts pull/merge request URLs created by a shell command (`gh pr create`, `glab mr create`,
+/// etc.) from its stdout/stderr output, handling commands preceded by shell here-strings (`<<<`)
+/// and heredocs (`<<'EOF' ... EOF`).
+#[must_use]
+pub fn extract_created_pr_urls(command: &str, output: &str) -> Vec<String> {
+    let code = shell_code_without_carried_text(command);
+    if !contains_pr_create_command(&code) {
+        return Vec::new();
+    }
+    let mut urls = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+            && !trimmed.chars().any(char::is_whitespace)
+            && is_change_request_url(trimmed)
+            && !urls.iter().any(|existing| existing == trimmed)
+        {
+            urls.push(trimmed.to_owned());
+        }
+    }
+    urls
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_pr_url_created_after_shell_here_string_and_heredoc() {
+        let command = r#"grep -q fix <<< "fix branch" && gh pr create --title "Fix" --body-file - <<'EOF'
+Summary body with <<< and details
+EOF"#;
+        let output = "Creating pull request...\nhttps://github.com/lucasram20/Romulus/pull/123\n";
+        let urls = extract_created_pr_urls(command, output);
+        assert_eq!(
+            urls,
+            vec!["https://github.com/lucasram20/Romulus/pull/123".to_owned()]
+        );
+
+        let after_herestring_only = "cat <<< 'hello'\nglab mr create --title 'MR'";
+        let mr_output = "https://gitlab.com/org/sub/app/-/merge_requests/77\n";
+        assert_eq!(
+            extract_created_pr_urls(after_herestring_only, mr_output),
+            vec!["https://gitlab.com/org/sub/app/-/merge_requests/77".to_owned()]
+        );
+
+        // Quoted `gh pr create` inside echo does not count as creating a PR.
+        assert!(
+            extract_created_pr_urls(
+                "echo 'gh pr create'",
+                "https://github.com/lucasram20/Romulus/pull/123\n"
+            )
+            .is_empty()
+        );
+    }
+}

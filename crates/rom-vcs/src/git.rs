@@ -1,9 +1,10 @@
 //! Async Git execution: one non-interactive process runner plus the operations Romulus needs.
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitStatus;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -14,6 +15,129 @@ use crate::error::GitError;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// How much of one stream is kept before the rest is drained and dropped.
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
+/// Minimum interval between background fetch repack checks for one repository (1 hour).
+pub const FETCHED_OBJECTS_REPACK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// Cooldown after a failed background repack, matching Git's `gc.logExpiry` (1 day).
+pub const FETCHED_OBJECTS_REPACK_FAILURE_COOLDOWN: Duration = Duration::from_secs(24 * 60 * 60);
+/// Upper bound for one geometric repack or `git gc --auto` hygiene run (5 minutes).
+pub const FETCHED_OBJECTS_REPACK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Packfile count threshold matching Git's default `gc.autoPackLimit`.
+pub const FETCHED_OBJECTS_PACK_LIMIT: u64 = 50;
+/// Loose object count threshold matching Git's default `gc.auto`.
+pub const FETCHED_OBJECTS_LOOSE_LIMIT: u64 = 6_700;
+/// Maximum tracked repositories in [`FetchMaintenanceScheduler`].
+pub const FETCH_MAINTENANCE_CACHE_CAPACITY: usize = 256;
+
+/// Parsed object-store counters from `git count-objects -v`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GitObjectCounts {
+    pub packs: u64,
+    pub loose: u64,
+}
+
+impl GitObjectCounts {
+    /// Parses `git count-objects -v` stdout into pack and loose-object counts.
+    #[must_use]
+    pub fn parse(stdout: &str) -> Self {
+        let mut counts = Self::default();
+        for line in stdout.lines() {
+            if let Some(raw) = line.strip_prefix("packs:")
+                && let Ok(val) = raw.trim().parse::<u64>()
+            {
+                counts.packs = val;
+            } else if let Some(raw) = line.strip_prefix("count:")
+                && let Ok(val) = raw.trim().parse::<u64>()
+            {
+                counts.loose = val;
+            }
+        }
+        counts
+    }
+
+    /// True when either packfiles or loose objects exceed Git's auto-hygiene limits.
+    #[must_use]
+    pub const fn needs_repack(self) -> bool {
+        self.packs > FETCHED_OBJECTS_PACK_LIMIT || self.loose > FETCHED_OBJECTS_LOOSE_LIMIT
+    }
+}
+
+/// Parses `git --version` output into `(major, minor)`.
+#[must_use]
+pub fn parse_git_version(stdout: &str) -> Option<(u32, u32)> {
+    let token = stdout
+        .split_whitespace()
+        .find(|part| part.chars().next().is_some_and(|c| c.is_ascii_digit()))?;
+    let mut parts = token.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts
+        .next()?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>()
+        .parse::<u32>()
+        .ok()?;
+    Some((major, minor))
+}
+
+/// Bounded per-repository cooldown tracker for background fetch object hygiene.
+#[derive(Debug, Default)]
+pub struct FetchMaintenanceScheduler {
+    not_before: HashMap<PathBuf, Instant>,
+    capacity: usize,
+}
+
+impl FetchMaintenanceScheduler {
+    /// Creates a scheduler with [`FETCH_MAINTENANCE_CACHE_CAPACITY`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_capacity(FETCH_MAINTENANCE_CACHE_CAPACITY)
+    }
+
+    /// Creates a scheduler with an explicit cache capacity.
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            not_before: HashMap::new(),
+            capacity: capacity.max(1),
+        }
+    }
+
+    /// Claims a hygiene slot for `git_common_dir` when due, deferring the next check by
+    /// [`FETCHED_OBJECTS_REPACK_INTERVAL`].
+    pub fn claim_due(&mut self, git_common_dir: &Path, now: Instant) -> bool {
+        if let Some(&deadline) = self.not_before.get(git_common_dir)
+            && now < deadline
+        {
+            return false;
+        }
+        self.defer(git_common_dir, now, FETCHED_OBJECTS_REPACK_INTERVAL);
+        true
+    }
+
+    /// Backs off after a failed repack so repeated polls do not leave broken temporary packs.
+    pub fn record_failure(&mut self, git_common_dir: &Path, now: Instant) {
+        self.defer(git_common_dir, now, FETCHED_OBJECTS_REPACK_FAILURE_COOLDOWN);
+    }
+
+    fn defer(&mut self, git_common_dir: &Path, now: Instant, delay: Duration) {
+        self.not_before
+            .insert(git_common_dir.to_path_buf(), now + delay);
+        while self.not_before.len() > self.capacity {
+            let oldest = self
+                .not_before
+                .iter()
+                .min_by_key(|(_, &deadline)| deadline)
+                .map(|(key, _)| key.clone());
+            match oldest {
+                Some(key) => {
+                    self.not_before.remove(&key);
+                }
+                None => break,
+            }
+        }
+    }
+}
+
 /// Identity on checkpoint commits, so capture never depends on the user's Git config.
 pub(crate) const CHECKPOINT_IDENTITY_NAME: &str = "Romulus";
 /// See [`CHECKPOINT_IDENTITY_NAME`].
@@ -403,6 +527,76 @@ impl GitClient {
             }
         }
         self.invoke(cwd, "pull", &invocation).await
+    }
+
+    /// Counts packfiles and loose objects in the repository holding `cwd`.
+    pub async fn count_objects(&self, cwd: &Path) -> Result<GitObjectCounts, GitError> {
+        let output = self
+            .run(cwd, "count_objects", &["count-objects", "-v"])
+            .await?;
+        Ok(GitObjectCounts::parse(&output.stdout))
+    }
+
+    /// Reads the installed Git `(major, minor)` version.
+    pub async fn git_version(&self, cwd: &Path) -> Result<Option<(u32, u32)>, GitError> {
+        let output = self.run(cwd, "git_version", &["--version"]).await?;
+        Ok(parse_git_version(&output.stdout))
+    }
+
+    /// Runs bounded geometric repack (Git >= 2.41) or `git gc --auto` when fetched packs or loose
+    /// objects exceed Git's auto thresholds, returning `true` when maintenance executed.
+    pub async fn maintain_fetched_objects(&self, cwd: &Path) -> Result<bool, GitError> {
+        let counts = self.count_objects(cwd).await?;
+        if !counts.needs_repack() {
+            return Ok(false);
+        }
+        let version = self.git_version(cwd).await.ok().flatten();
+        let client = self.clone().with_timeout(FETCHED_OBJECTS_REPACK_TIMEOUT);
+        if version.is_some_and(|(major, minor)| major > 2 || (major == 2 && minor >= 41)) {
+            client
+                .run(
+                    cwd,
+                    "repack_fetched_objects",
+                    &["repack", "-d", "-l", "-q", "--geometric=2"],
+                )
+                .await?;
+        } else {
+            client
+                .run(cwd, "gc_auto_fetched_objects", &["gc", "--auto", "--quiet"])
+                .await?;
+        }
+        Ok(true)
+    }
+
+    /// Performs a non-interactive background fetch followed by bounded object hygiene when due.
+    pub async fn background_fetch_with_hygiene(
+        &self,
+        cwd: &Path,
+        remote: Option<&str>,
+        scheduler: &mut FetchMaintenanceScheduler,
+    ) -> Result<bool, GitError> {
+        let mut invocation = GitInvocation::new(["fetch", "--no-auto-maintenance", "--prune"]);
+        if let Some(remote) = remote {
+            invocation = invocation.arg(remote);
+        }
+        self.invoke(cwd, "background_fetch", &invocation).await?;
+        let git_dir = self.git_dir(cwd).await?;
+        let now = Instant::now();
+        if !scheduler.claim_due(&git_dir, now) {
+            return Ok(false);
+        }
+        match self.maintain_fetched_objects(cwd).await {
+            Ok(ran) => Ok(ran),
+            Err(error) => {
+                scheduler.record_failure(&git_dir, Instant::now());
+                tracing::warn!(
+                    target: "rom_vcs::git",
+                    path = %git_dir.display(),
+                    "background fetch object hygiene failed: {error}"
+                );
+                Ok(false)
+            }
+        }
     }
 
     /// Stages every change in the working tree, including deletions and new files.
@@ -1377,4 +1571,49 @@ fn parse_commits(stdout: &str) -> Vec<GitCommit> {
         });
     }
     commits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn object_counts_and_maintenance_scheduler_enforce_bounds_and_cooldowns() {
+        let healthy = GitObjectCounts::parse("count: 12\nsize: 48\nin-pack: 500\npacks: 3\n");
+        assert_eq!(healthy.loose, 12);
+        assert_eq!(healthy.packs, 3);
+        assert!(!healthy.needs_repack());
+
+        let too_many_packs = GitObjectCounts::parse("count: 10\npacks: 51\n");
+        assert!(too_many_packs.needs_repack());
+
+        let too_many_loose = GitObjectCounts::parse("count: 6701\npacks: 1\n");
+        assert!(too_many_loose.needs_repack());
+
+        assert_eq!(
+            parse_git_version("git version 2.45.2.windows.1"),
+            Some((2, 45))
+        );
+        assert_eq!(
+            parse_git_version("git version 2.39.3 (Apple Git-146)"),
+            Some((2, 39))
+        );
+
+        let mut scheduler = FetchMaintenanceScheduler::with_capacity(2);
+        let repo = Path::new("/tmp/repo/.git");
+        let start = Instant::now();
+        assert!(scheduler.claim_due(repo, start));
+        assert!(!scheduler.claim_due(repo, start + Duration::from_secs(60)));
+        assert!(scheduler.claim_due(repo, start + FETCHED_OBJECTS_REPACK_INTERVAL));
+
+        scheduler.record_failure(repo, start + FETCHED_OBJECTS_REPACK_INTERVAL);
+        assert!(
+            !scheduler.claim_due(repo, start + FETCHED_OBJECTS_REPACK_INTERVAL * 2),
+            "failure cooldown must wait a full day before retrying"
+        );
+        assert!(scheduler.claim_due(
+            repo,
+            start + FETCHED_OBJECTS_REPACK_INTERVAL + FETCHED_OBJECTS_REPACK_FAILURE_COOLDOWN
+        ));
+    }
 }

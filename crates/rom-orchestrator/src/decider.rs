@@ -1570,3 +1570,105 @@ fn stop_workflow_run(
     );
     Ok(())
 }
+
+/// Error message surfaced when file restore cannot proceed on a shared workspace.
+pub const SHARED_WORKSPACE_RESTORE_MESSAGE: &str = "File restore requires an isolated worktree. This workspace may contain changes from another thread or a side chat. Rewind the conversation without restoring files instead, or delete side chats you no longer need.";
+
+/// Returns `true` for terminal subagent statuses safe to ignore during checkpoint file restore.
+///
+/// `failed` is intentionally excluded because errored sessions may still leave unsettled work
+/// writing into the worktree.
+#[must_use]
+pub fn is_stopped_subagent_status(status: &str) -> bool {
+    matches!(status, "completed" | "interrupted" | "cancelled")
+}
+
+/// Peer thread/subagent sharing a workspace checked before restoring checkpoint files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentRestorePeer {
+    pub thread_id: String,
+    pub worktree_path: Option<String>,
+    pub thread_status: String,
+    pub active_run_id: Option<String>,
+    pub is_native_subagent: bool,
+    pub has_runs: bool,
+    pub task_status: Option<String>,
+    pub has_unsettled_work: bool,
+}
+
+/// Returns `true` when checkpoint file restore is safe for `target_worktree_path`.
+///
+/// Stopped/completed subagents (`completed`, `interrupted`, `cancelled`) with no active run
+/// and no unsettled work no longer block checkpoint file restore, while running, failed, or
+/// unrelated sibling threads sharing the same worktree continue to block restore.
+#[must_use]
+pub fn is_checkpoint_restore_isolated(
+    target_worktree_path: Option<&str>,
+    peers: &[SubagentRestorePeer],
+) -> bool {
+    let Some(worktree_path) = target_worktree_path.filter(|path| !path.trim().is_empty()) else {
+        return false;
+    };
+    for peer in peers {
+        if peer.worktree_path.as_deref() != Some(worktree_path) {
+            continue;
+        }
+        if peer.active_run_id.is_some() || peer.has_unsettled_work {
+            return false;
+        }
+        let thread_stopped = is_stopped_subagent_status(&peer.thread_status)
+            || (peer.is_native_subagent && peer.thread_status == "idle" && !peer.has_runs);
+        let task_stopped = peer
+            .task_status
+            .as_deref()
+            .is_some_and(is_stopped_subagent_status);
+        if !(thread_stopped && task_stopped) {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn subagent_peer(thread_status: &str, task_status: Option<&str>) -> SubagentRestorePeer {
+        SubagentRestorePeer {
+            thread_id: "sub-1".to_owned(),
+            worktree_path: Some("/repo/wt-1".to_owned()),
+            thread_status: thread_status.to_owned(),
+            active_run_id: None,
+            is_native_subagent: false,
+            has_runs: true,
+            task_status: task_status.map(str::to_owned),
+            has_unsettled_work: false,
+        }
+    }
+
+    #[test]
+    fn stopped_and_completed_subagents_do_not_block_checkpoint_file_restore() {
+        for status in ["completed", "interrupted", "cancelled"] {
+            assert!(
+                is_checkpoint_restore_isolated(
+                    Some("/repo/wt-1"),
+                    &[subagent_peer(status, Some(status))],
+                ),
+                "subagent with status `{status}` must not block file restore"
+            );
+        }
+
+        // Failed or running subagents, or subagents with unsettled tool work, still block restore.
+        assert!(!is_checkpoint_restore_isolated(
+            Some("/repo/wt-1"),
+            &[subagent_peer("failed", Some("failed"))],
+        ));
+        let mut unsettled = subagent_peer("interrupted", Some("interrupted"));
+        unsettled.has_unsettled_work = true;
+        assert!(!is_checkpoint_restore_isolated(
+            Some("/repo/wt-1"),
+            &[unsettled],
+        ));
+        assert!(!is_checkpoint_restore_isolated(None, &[]));
+    }
+}

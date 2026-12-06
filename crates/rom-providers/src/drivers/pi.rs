@@ -339,6 +339,10 @@ impl StdioProtocol for PiProtocol {
     fn parser(&self) -> Box<dyn FrameParser> {
         Box::new(PiStreamParser::new())
     }
+
+    fn can_resume_after_restart(&self) -> bool {
+        true
+    }
 }
 
 /// Direct native Pi driver.

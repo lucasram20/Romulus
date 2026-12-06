@@ -698,6 +698,10 @@ pub enum ServiceCommand {
         /// Configure the service to listen on LAN interfaces (`0.0.0.0`).
         #[arg(long, default_value_t = false)]
         lan: bool,
+
+        /// Allow reinstalling an older version over a currently installed newer service.
+        #[arg(long = "allow-downgrade", default_value_t = false)]
+        allow_downgrade: bool,
     },
 
     /// Remove local `service.env` configuration and print service removal steps.

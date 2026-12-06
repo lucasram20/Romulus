@@ -1,15 +1,16 @@
 //! Antigravity driver: drives the `antigravity` CLI in its `acp` mode over the
 //! ACP JSON-RPC stdio transport.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::adapter::{
     PermissionDecision, ProviderCapabilities, ProviderDriverKind, ProviderEvent, ProviderModelInfo,
     RuntimeMode, SessionStartRequest, TurnRequest,
 };
-use crate::error::ProviderResult;
+use crate::error::{ProviderError, ProviderResult};
 
 use super::process::{
     AcpLiteParser, BinaryResolver, FrameContext, FrameParser, SpawnSpec, StdioDriver,
@@ -18,6 +19,9 @@ use super::process::{
 };
 
 const ANTIGRAVITY_KIND: ProviderDriverKind = ProviderDriverKind::Antigravity;
+
+/// Driver option key carrying added workspace folders (JSON array or newline-separated paths).
+pub const OPTION_EXTRA_WORKSPACE_FOLDERS: &str = "extraWorkspaceFolders";
 
 /// Construction options for the Antigravity driver.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -28,6 +32,8 @@ pub struct AntigravityConfig {
     pub launch_args: Vec<String>,
     /// Optional `--app-data-dir` profile directory.
     pub app_data_dir: Option<PathBuf>,
+    /// Additional workspace folders the session is allowed to read.
+    pub extra_workspace_folders: Vec<PathBuf>,
 }
 
 impl AntigravityConfig {
@@ -48,6 +54,132 @@ impl AntigravityConfig {
         self.app_data_dir = Some(dir);
         self
     }
+
+    /// Sets additional workspace folders granted to Antigravity sessions.
+    pub fn with_extra_workspace_folders(mut self, folders: Vec<PathBuf>) -> Self {
+        self.extra_workspace_folders = folders;
+        self
+    }
+}
+
+/// Parses added workspace folder paths from `SessionStartRequest::options`.
+pub fn parse_extra_workspace_folders(options: &BTreeMap<String, String>) -> Vec<PathBuf> {
+    let Some(raw) = options.get(OPTION_EXTRA_WORKSPACE_FOLDERS) else {
+        return Vec::new();
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with('[')
+        && let Ok(parsed) = serde_json::from_str::<Vec<String>>(trimmed)
+    {
+        return parsed
+            .into_iter()
+            .map(|entry| entry.trim().to_string())
+            .filter(|entry| !entry.is_empty())
+            .map(PathBuf::from)
+            .collect();
+    }
+    trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// Computes the ordered, deduplicated file-read roots granted to Antigravity:
+/// primary `cwd`, any added workspace folders, and the attachments directory.
+pub fn antigravity_client_file_roots(
+    cwd: Option<&Path>,
+    extra_roots: &[PathBuf],
+    attachments_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut push_unique = |candidate: PathBuf| {
+        if !candidate.as_os_str().is_empty() && !roots.contains(&candidate) {
+            roots.push(candidate);
+        }
+    };
+    if let Some(cwd) = cwd {
+        push_unique(cwd.to_path_buf());
+    }
+    for extra in extra_roots {
+        push_unique(extra.clone());
+    }
+    if let Some(attachments) = attachments_dir {
+        push_unique(attachments.to_path_buf());
+    }
+    roots
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn canonical_or_lexical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| normalize_lexical(path))
+}
+
+/// Resolves and verifies that a client read target stays inside `allowed_roots`.
+pub fn resolve_antigravity_client_read_path(
+    requested: &Path,
+    cwd: Option<&Path>,
+    allowed_roots: &[PathBuf],
+) -> ProviderResult<PathBuf> {
+    let joined = if requested.is_absolute() {
+        requested.to_path_buf()
+    } else if let Some(cwd) = cwd {
+        cwd.join(requested)
+    } else {
+        return Err(ProviderError::PermissionDenied {
+            provider: ANTIGRAVITY_KIND.as_str().to_string(),
+            message: format!(
+                "relative path {} requires a session working directory",
+                requested.display()
+            ),
+        });
+    };
+    let resolved = canonical_or_lexical(&joined);
+    let allowed = allowed_roots
+        .iter()
+        .any(|root| resolved.starts_with(canonical_or_lexical(root)));
+    if !allowed {
+        return Err(ProviderError::PermissionDenied {
+            provider: ANTIGRAVITY_KIND.as_str().to_string(),
+            message: format!(
+                "path {} is outside the allowed workspace folders",
+                requested.display()
+            ),
+        });
+    }
+    Ok(resolved)
+}
+
+/// Reads a UTF-8 text file for Antigravity if it stays inside `cwd`, added workspace folders,
+/// or the attachments directory.
+pub fn read_antigravity_client_text_file(
+    requested: &Path,
+    cwd: Option<&Path>,
+    extra_roots: &[PathBuf],
+    attachments_dir: Option<&Path>,
+) -> ProviderResult<String> {
+    let allowed_roots = antigravity_client_file_roots(cwd, extra_roots, attachments_dir);
+    let resolved = resolve_antigravity_client_read_path(requested, cwd, &allowed_roots)?;
+    Ok(std::fs::read_to_string(resolved)?)
 }
 
 /// Builds the `antigravity acp` argument list for one session.
@@ -148,7 +280,23 @@ impl StdioProtocol for AntigravityProtocol {
     }
 
     fn prelude_frames(&self, request: &SessionStartRequest) -> ProviderResult<Vec<Value>> {
-        acp_prelude_frames(request)
+        let mut frames = acp_prelude_frames(request)?;
+        let mut extra_folders = self.config.extra_workspace_folders.clone();
+        extra_folders.extend(parse_extra_workspace_folders(&request.options));
+        let roots = antigravity_client_file_roots(Some(&request.cwd), &extra_folders, None);
+        if roots.len() > 1
+            && let Some(session_frame) = frames.get_mut(1)
+            && let Some(params) = session_frame
+                .get_mut("params")
+                .and_then(Value::as_object_mut)
+        {
+            let folder_values = roots
+                .iter()
+                .map(|root| json!(root.to_string_lossy()))
+                .collect::<Vec<Value>>();
+            params.insert("workspaceFolders".to_string(), Value::Array(folder_values));
+        }
+        Ok(frames)
     }
 
     fn needs_handshake(&self) -> bool {
@@ -228,4 +376,78 @@ pub fn parse_antigravity_frame(frame: &Value, turn_id: &str) -> ProviderResult<V
             turn_id,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn antigravity_reads_files_in_added_workspace_folders_and_rejects_outside_paths() {
+        let primary = tempdir().expect("primary workspace");
+        let added = tempdir().expect("added workspace");
+        let outside = tempdir().expect("outside dir");
+        let added_file = added.path().join("notes.txt");
+        let outside_file = outside.path().join("secret.txt");
+        std::fs::write(&added_file, "from added folder").expect("write added");
+        std::fs::write(&outside_file, "forbidden").expect("write outside");
+
+        let extra_roots = vec![added.path().to_path_buf()];
+        let contents = read_antigravity_client_text_file(
+            &added_file,
+            Some(primary.path()),
+            &extra_roots,
+            None,
+        )
+        .expect("read added workspace file");
+        assert_eq!(contents, "from added folder");
+
+        let denied = read_antigravity_client_text_file(
+            &outside_file,
+            Some(primary.path()),
+            &extra_roots,
+            None,
+        );
+        assert!(matches!(
+            denied,
+            Err(ProviderError::PermissionDenied { .. })
+        ));
+    }
+
+    #[test]
+    fn antigravity_prelude_passes_added_workspace_folders() {
+        let protocol = AntigravityProtocol::new(AntigravityConfig::default());
+        let mut options = BTreeMap::new();
+        options.insert(
+            OPTION_EXTRA_WORKSPACE_FOLDERS.to_string(),
+            json!(["/workspace/extra-a", "/workspace/extra-b"]).to_string(),
+        );
+        let request = SessionStartRequest {
+            session_id: "s-1".to_string(),
+            thread_id: "t-1".to_string(),
+            cwd: PathBuf::from("/workspace/main"),
+            model: None,
+            runtime_mode: RuntimeMode::AutoAcceptEdits,
+            options,
+            env: BTreeMap::new(),
+            mcp_servers: Vec::new(),
+            resume_provider_session_id: None,
+        };
+        let frames = protocol.prelude_frames(&request).expect("prelude frames");
+        let folders = frames[1]
+            .get("params")
+            .and_then(|p| p.get("workspaceFolders"))
+            .and_then(Value::as_array)
+            .expect("workspaceFolders array");
+        assert_eq!(
+            folders,
+            &vec![
+                json!("/workspace/main"),
+                json!("/workspace/extra-a"),
+                json!("/workspace/extra-b"),
+            ]
+        );
+    }
 }

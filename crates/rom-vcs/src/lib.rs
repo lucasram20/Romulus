@@ -29,13 +29,16 @@ pub use forges::{
     IssueStateCategory, IssueSummary, IssueTrackerClient, JiraClient, JiraProject, Label,
     LinearClient, LinearTeam, ListIssuesQuery, ListPullRequestsQuery, PullRequestComment,
     PullRequestListState, PullRequestState, PullRequestSummary, RepoSlug, ReviewVerdict,
-    SubmitReview, UpdateIssue,
+    SubmitReview, UpdateIssue, extract_created_pr_urls, shell_code_without_carried_text,
 };
 pub use git::{
-    CommitInput, CommitOutcome, CreateRefRequest, GitClient, GitCommit, GitOutput, GitRef,
-    GitStatus, LogInput, PullInput, PushInput, RefKind, RemoteEntry, RemoteLocation,
-    RepositoryIdentity, Signature, SwitchRefRequest, canonicalize, reject_git_internals_path,
-    reject_overlapping_paths, validate_ref_name,
+    CommitInput, CommitOutcome, CreateRefRequest, FETCH_MAINTENANCE_CACHE_CAPACITY,
+    FETCHED_OBJECTS_LOOSE_LIMIT, FETCHED_OBJECTS_PACK_LIMIT,
+    FETCHED_OBJECTS_REPACK_FAILURE_COOLDOWN, FETCHED_OBJECTS_REPACK_INTERVAL,
+    FETCHED_OBJECTS_REPACK_TIMEOUT, FetchMaintenanceScheduler, GitClient, GitCommit,
+    GitObjectCounts, GitOutput, GitRef, GitStatus, LogInput, PullInput, PushInput, RefKind,
+    RemoteEntry, RemoteLocation, RepositoryIdentity, Signature, SwitchRefRequest, canonicalize,
+    parse_git_version, reject_git_internals_path, reject_overlapping_paths, validate_ref_name,
 };
 pub use project_config::{
     LoadedProjectFile, PROJECT_FILE_COMMAND_MAX_LENGTH, PROJECT_FILE_MAX_SCRIPTS,
@@ -44,7 +47,8 @@ pub use project_config::{
     WorktreeLayout, WorktreeSubmodules, load_project_file,
 };
 pub use worktree::{
-    CreateWorktreeRequest, CreatedWorktree, LayoutEnvironment, Worktree, WorktreeLayoutApproval,
-    WorktreeLayoutCommand, WorktreeLayoutPhase, create_worktree, list_worktrees, parse_worktrees,
-    prune_worktrees, remove_worktree,
+    CreateWorktreeRequest, CreatedWorktree, LayoutEnvironment, ThreadMovePlan, ThreadMoveRequest,
+    Worktree, WorktreeLayoutApproval, WorktreeLayoutCommand, WorktreeLayoutPhase, create_worktree,
+    list_worktrees, move_thread_worktree, parse_worktrees, prune_worktrees, remove_worktree,
+    validate_thread_move,
 };

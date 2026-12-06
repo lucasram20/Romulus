@@ -951,12 +951,9 @@ fn dispatch_unary_boxed<'a>(
         WsRpcMethod::ServerReportClientActivity => ready_rpc(Ok(
             providers_runtime::server_report_client_activity(services, &payload),
         )),
-        WsRpcMethod::ServerGetUsageSummary | WsRpcMethod::ServerRefreshUsageRates => {
-            ready_rpc(Ok(json!({
-                "providers": [],
-                "updatedAt": iso8601(Utc::now()),
-            })))
-        }
+        WsRpcMethod::ServerGetUsageSummary | WsRpcMethod::ServerRefreshUsageRates => ready_rpc(
+            providers_runtime::server_get_usage_summary(services, &payload),
+        ),
         WsRpcMethod::ServerGetNpmRelease
         | WsRpcMethod::ServerUpdateServer
         | WsRpcMethod::ServerCommitDesktopUpdate => ready_rpc(Ok(json!({

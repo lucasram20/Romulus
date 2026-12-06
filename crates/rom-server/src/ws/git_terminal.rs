@@ -814,6 +814,44 @@ pub(crate) async fn issues_query(
             prefs.insert("issueTrackers".to_owned(), Value::Array(list));
             Ok(json!({ "ok": true, "tracker": entry }))
         }
+        "link_issue" => {
+            if let Some(thread_id) = opt_str(payload, &["threadId"])
+                && let Some(thread) = services
+                    .storage
+                    .read(|conn| rom_storage::stores::projections::get_v2_thread(conn, thread_id))?
+            {
+                let requested_project = opt_str(payload, &["projectId"]);
+                let target_project = opt_str(payload, &["trackerProjectId"])
+                    .or(requested_project)
+                    .unwrap_or(&thread.project_id);
+                let target = rom_mcp::toolkits::issues::ResolvedIssueLinkTarget {
+                    project_id: target_project.to_owned(),
+                    writable: opt_bool(payload, &["writable"]).unwrap_or(false),
+                    host: opt_str(payload, &["host"])
+                        .unwrap_or("github.com")
+                        .to_owned(),
+                    scope: opt_str(payload, &["scope", "repository", "key"])
+                        .unwrap_or("unknown")
+                        .to_owned(),
+                };
+                let project_id = rom_mcp::toolkits::issues::validate_link_issue_project_scope(
+                    &thread.project_id,
+                    requested_project,
+                    &target,
+                )
+                .map_err(|err| ServerError::Forbidden(err.to_string()))?;
+                return Ok(json!({
+                    "ok": true,
+                    "operation": operation,
+                    "threadId": thread_id,
+                    "projectId": project_id,
+                }));
+            }
+            Ok(json!({
+                "ok": true,
+                "operation": operation,
+            }))
+        }
         "list" | "candidates" | "comments" | "templates" | "linkedThreads" => Ok(json!({
             "issues": [],
             "items": [],

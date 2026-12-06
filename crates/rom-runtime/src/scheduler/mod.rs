@@ -8,7 +8,7 @@ use chrono::{DateTime, Datelike, FixedOffset, SecondsFormat, TimeDelta, Utc};
 use cron::Schedule;
 use hmac::{Hmac, Mac};
 use rom_storage::StorageEngine;
-use rom_storage::stores::scheduled_tasks;
+use rom_storage::stores::{projections, scheduled_tasks};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
@@ -26,6 +26,121 @@ const MAX_STORED_WEBHOOK_BODY_BYTES: usize = 64 * 1024;
 
 /// Default replay-key retention window (7 days), matching Milestone 1's `webhookDedupe.ts`.
 pub const DEFAULT_WEBHOOK_REPLAY_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
+
+/// User-facing error reported when a scheduled task's owning project has been deleted or is missing.
+pub const PROJECT_MISSING_ERROR: &str = "Project no longer exists.";
+
+/// User-facing error recorded when a scheduled task was interrupted by a server restart.
+pub const INTERRUPTED_RUN_ERROR: &str = "Run was interrupted by a server restart.";
+
+/// User-facing error surfaced when a prior occurrence is still held waiting on approval.
+pub const HELD_OCCURRENCE_ERROR: &str =
+    "Skipped scheduled run because the previous occurrence is still waiting on approval.";
+
+/// Grace window during which a fixed-time scheduled slot is still considered on time (10 minutes).
+pub const MISSED_FIXED_TIME_GRACE_SECONDS: i64 = 10 * 60;
+
+/// Returns a concise, user-facing dispatch error message, preserving explicit launch causes such
+/// as [`PROJECT_MISSING_ERROR`] instead of falling back to generic thread-launch text.
+#[must_use]
+pub fn format_dispatch_error(explicit_cause: Option<&str>, fallback: &str) -> String {
+    match explicit_cause.map(str::trim).filter(|msg| !msg.is_empty()) {
+        Some(cause) => cause.to_owned(),
+        None => fallback.to_owned(),
+    }
+}
+
+/// Returns `true` when `thread_mode` starts a fresh provider session per scheduled occurrence.
+#[must_use]
+pub fn is_fresh_session_mode(thread_mode: &str) -> bool {
+    thread_mode == "fresh_session"
+}
+
+/// Status of a scheduled task's previous occurrence when deciding whether to dispatch or defer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviousOccurrenceStatus {
+    /// Previous occurrence is finished and not holding completion.
+    Clear,
+    /// Previous occurrence still has a queued run waiting to execute.
+    Queued,
+    /// Previous occurrence's queued run is explicitly held waiting on approval.
+    Held,
+    /// Previous fresh-session occurrence is still awaiting background work.
+    AwaitingBackgroundWork,
+}
+
+/// Inputs describing whether a scheduled task's prior occurrence is still unfinished.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OccurrenceReadinessInput {
+    /// Whether the task runs in `fresh_session` mode.
+    pub fresh_session: bool,
+    /// Whether a previous occurrence still has a queued run on the task's thread.
+    pub has_queued_run: bool,
+    /// Whether a queued run on the task's thread is held awaiting approval.
+    pub has_held_run: bool,
+    /// Whether a previous occurrence still has pending background work holding completion.
+    pub has_awaited_background_work: bool,
+}
+
+/// Decision for whether a due scheduled-task occurrence should dispatch now or defer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OccurrenceDispatchDecision {
+    /// Dispatch the due occurrence now.
+    Dispatch,
+    /// Defer the occurrence until the next scheduled slot.
+    Defer {
+        /// Prior-occurrence state that deferred this fire.
+        status: PreviousOccurrenceStatus,
+        /// Structured reason describing why the fire was deferred.
+        reason: &'static str,
+        /// Optional error string to surface on the task record.
+        error: Option<&'static str>,
+    },
+}
+
+/// Evaluates whether a due scheduled occurrence may dispatch or must wait for a previous
+/// occurrence.
+///
+/// In `fresh_session` mode, a previous occurrence still awaiting background work (such as an
+/// active subagent or awaited monitor) defers the next fire so two occurrences do not run side by
+/// side.
+#[must_use]
+pub fn evaluate_occurrence_readiness(
+    input: &OccurrenceReadinessInput,
+) -> OccurrenceDispatchDecision {
+    if input.has_held_run {
+        return OccurrenceDispatchDecision::Defer {
+            status: PreviousOccurrenceStatus::Held,
+            reason: "previous occurrence still queued",
+            error: Some(HELD_OCCURRENCE_ERROR),
+        };
+    }
+    if input.has_queued_run {
+        return OccurrenceDispatchDecision::Defer {
+            status: PreviousOccurrenceStatus::Queued,
+            reason: "previous occurrence still queued",
+            error: None,
+        };
+    }
+    if input.fresh_session && input.has_awaited_background_work {
+        return OccurrenceDispatchDecision::Defer {
+            status: PreviousOccurrenceStatus::AwaitingBackgroundWork,
+            reason: "previous occurrence still awaiting background work",
+            error: None,
+        };
+    }
+    OccurrenceDispatchDecision::Dispatch
+}
+
+/// Result of recovering a scheduled task that was still marked `"running"` across a restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterruptedRunRecovery {
+    /// Next fire timestamp (`Some(slot)` when retrying an undispatched slot).
+    pub next_run_at: Option<DateTime<Utc>>,
+    /// `true` when the interrupted run never recorded an accepted dispatch receipt and will retry
+    /// the interrupted slot without incrementing `run_count`.
+    pub retry_slot: bool,
+}
 
 /// Schedule configuration stored in `scheduled_tasks.schedule_json`.
 ///
@@ -486,6 +601,83 @@ pub fn compute_next_run_at(
     }
 }
 
+/// Returns the fixed-time slot that `now` is no more than [`MISSED_FIXED_TIME_GRACE_SECONDS`]
+/// past, if any.
+pub fn current_fixed_time_slot(
+    schedule: &TaskSchedule,
+    now: DateTime<Utc>,
+) -> RuntimeResult<Option<DateTime<Utc>>> {
+    if !matches!(schedule, TaskSchedule::FixedTime { .. }) {
+        return Ok(None);
+    }
+    let window_start = now
+        .checked_sub_signed(
+            TimeDelta::seconds(MISSED_FIXED_TIME_GRACE_SECONDS) + TimeDelta::milliseconds(1),
+        )
+        .ok_or_else(|| {
+            RuntimeError::InvalidInput("fixed_time grace window underflows timestamp".to_owned())
+        })?;
+    let slot = compute_next_run_at(schedule, window_start)?;
+    Ok(slot.filter(|candidate| *candidate <= now))
+}
+
+fn parse_utc_opt(raw: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(raw.trim())
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+/// Plans recovery for a scheduled task left in `"running"` status after a server restart.
+///
+/// A one-time run, or a fixed-time slot still inside its grace window whose run started for that
+/// slot (`started_at >= slot` and `scheduled_next <= slot`), retries the slot when no accepted
+/// dispatch receipt was recorded before the interruption.
+pub fn plan_interrupted_run_recovery(
+    task: &ScheduledTask,
+    schedule: &TaskSchedule,
+    now: DateTime<Utc>,
+    has_accepted_dispatch_receipt: bool,
+) -> RuntimeResult<InterruptedRunRecovery> {
+    let slot = if task.enabled {
+        current_fixed_time_slot(schedule, now)?
+    } else {
+        None
+    };
+    let started_at = task.last_run_at.as_deref().and_then(parse_utc_opt);
+    let scheduled_next = task.next_run_at.as_deref().and_then(parse_utc_opt);
+
+    let next = if let (Some(slot_time), Some(started)) = (slot, started_at)
+        && started < slot_time
+    {
+        Some(slot_time)
+    } else if task.enabled {
+        compute_next_run_at(schedule, now)?
+    } else {
+        None
+    };
+
+    let retry_at = if next.is_none()
+        && task.enabled
+        && let TaskSchedule::Once { run_at } = schedule
+    {
+        parse_utc_opt(run_at)
+    } else if let (Some(slot_time), Some(started), Some(prev_next)) =
+        (slot, started_at, scheduled_next)
+        && started >= slot_time
+        && prev_next <= slot_time
+    {
+        Some(slot_time)
+    } else {
+        None
+    };
+
+    let retry_slot = retry_at.is_some() && started_at.is_some() && !has_accepted_dispatch_receipt;
+    Ok(InterruptedRunRecovery {
+        next_run_at: if retry_slot { retry_at } else { next },
+        retry_slot,
+    })
+}
+
 /// Computes the lowercase hex HMAC-SHA256 digest for a webhook payload.
 pub fn sign_webhook_body(secret: &str, body: &[u8]) -> RuntimeResult<String> {
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
@@ -709,6 +901,105 @@ impl ScheduledTaskService {
         Ok(tasks)
     }
 
+    /// Verifies that `project_id` still exists and has not been soft-deleted, returning
+    /// [`PROJECT_MISSING_ERROR`] instead of a generic thread-launch failure when the project is
+    /// gone.
+    pub fn ensure_task_project_exists(&self, project_id: &str) -> RuntimeResult<()> {
+        let project = self
+            .storage
+            .read(|conn| projections::get_project(conn, project_id))?;
+        match project {
+            Some(found) if found.deleted_at.is_none() => Ok(()),
+            _ => Err(RuntimeError::NotFound(PROJECT_MISSING_ERROR.to_owned())),
+        }
+    }
+
+    /// Reschedules a deferred due occurrence to the next future slot without incrementing
+    /// `run_count`.
+    pub fn defer_missed_run(
+        &self,
+        task_id: &str,
+        now: DateTime<Utc>,
+        error: Option<String>,
+    ) -> RuntimeResult<Option<String>> {
+        let result: RuntimeResult<Option<String>> = self.storage.with_write_tx(|conn| {
+            let Some(mut task) = scheduled_tasks::find_task(conn, task_id)? else {
+                return Ok(Err(RuntimeError::NotFound(format!(
+                    "scheduled task '{task_id}' not found"
+                ))));
+            };
+            let schedule: TaskSchedule = match serde_json::from_str(&task.schedule_json) {
+                Ok(parsed) => parsed,
+                Err(err) => return Ok(Err(RuntimeError::Json(err))),
+            };
+            let next_run_at = if task.enabled {
+                match compute_next_run_at(&schedule, now) {
+                    Ok(next) => next.map(format_utc_iso),
+                    Err(err) => return Ok(Err(err)),
+                }
+            } else {
+                None
+            };
+            task.next_run_at = next_run_at.clone();
+            task.updated_at = format_utc_iso(now);
+            if let Some(err_msg) = error {
+                task.last_run_error = Some(err_msg);
+            }
+            scheduled_tasks::upsert_task(conn, &task)?;
+            Ok(Ok(next_run_at))
+        })?;
+        result
+    }
+
+    /// Recovers a task that was still marked `"running"` when the server restarted.
+    ///
+    /// If the interrupted fixed-time or one-time slot never recorded an accepted dispatch receipt
+    /// and is still inside its grace window, the slot is scheduled for retry without incrementing
+    /// `run_count`.
+    pub fn recover_interrupted_run(
+        &self,
+        task_id: &str,
+        now: DateTime<Utc>,
+        has_accepted_dispatch_receipt: bool,
+    ) -> RuntimeResult<InterruptedRunRecovery> {
+        let result: RuntimeResult<InterruptedRunRecovery> = self.storage.with_write_tx(|conn| {
+            let Some(mut task) = scheduled_tasks::find_task(conn, task_id)? else {
+                return Ok(Err(RuntimeError::NotFound(format!(
+                    "scheduled task '{task_id}' not found"
+                ))));
+            };
+            if task.last_run_status != "running" {
+                return Ok(Ok(InterruptedRunRecovery {
+                    next_run_at: task.next_run_at.as_deref().and_then(parse_utc_opt),
+                    retry_slot: false,
+                }));
+            }
+            let schedule: TaskSchedule = match serde_json::from_str(&task.schedule_json) {
+                Ok(parsed) => parsed,
+                Err(err) => return Ok(Err(RuntimeError::Json(err))),
+            };
+            let plan = match plan_interrupted_run_recovery(
+                &task,
+                &schedule,
+                now,
+                has_accepted_dispatch_receipt,
+            ) {
+                Ok(plan) => plan,
+                Err(err) => return Ok(Err(err)),
+            };
+            task.last_run_status = "failed".to_owned();
+            task.last_run_error = Some(INTERRUPTED_RUN_ERROR.to_owned());
+            task.next_run_at = plan.next_run_at.map(format_utc_iso);
+            task.updated_at = format_utc_iso(now);
+            if !plan.retry_slot {
+                task.run_count += 1;
+            }
+            scheduled_tasks::upsert_task(conn, &task)?;
+            Ok(Ok(plan))
+        })?;
+        result
+    }
+
     /// Records the outcome of a task run and recomputes `next_run_at` from the stored schedule.
     pub fn record_run_outcome(
         &self,
@@ -897,4 +1188,191 @@ fn truncate_utf8(bytes: &[u8], max_bytes: usize) -> (String, bool) {
         end -= 1;
     }
     (text[..end].to_owned(), true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rom_storage::stores::projections::Project;
+
+    fn utc(rfc3339: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(rfc3339)
+            .expect("valid test timestamp")
+            .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn missing_or_deleted_project_reports_explicit_error_message() {
+        let storage = Arc::new(StorageEngine::open_in_memory().expect("in-memory sqlite"));
+        let service = ScheduledTaskService::new(Arc::clone(&storage));
+
+        // Missing project reports explicit message rather than generic launch failure.
+        let err = service
+            .ensure_task_project_exists("proj-gone")
+            .expect_err("missing project must fail");
+        assert!(matches!(
+            err,
+            RuntimeError::NotFound(ref msg) if msg == PROJECT_MISSING_ERROR
+        ));
+        assert_eq!(
+            format_dispatch_error(Some(PROJECT_MISSING_ERROR), "Thread launch cmd-1 failed"),
+            PROJECT_MISSING_ERROR
+        );
+
+        // Active project passes.
+        let active = Project {
+            project_id: "proj-live".to_owned(),
+            title: "Live".to_owned(),
+            workspace_root: "/workspace/live".to_owned(),
+            scripts_json: "[]".to_owned(),
+            created_at: "2026-12-05T00:00:00.000Z".to_owned(),
+            updated_at: "2026-12-05T00:00:00.000Z".to_owned(),
+            deleted_at: None,
+            ..Project::default()
+        };
+        storage
+            .write(|conn| projections::upsert_project(conn, &active))
+            .expect("insert live project");
+        service
+            .ensure_task_project_exists("proj-live")
+            .expect("live project exists");
+
+        // Soft-deleted project reports the same explicit missing-project error.
+        storage
+            .write(|conn| {
+                projections::soft_delete_project(conn, "proj-live", "2026-12-05T01:00:00.000Z")
+            })
+            .expect("soft-delete project");
+        let deleted_err = service
+            .ensure_task_project_exists("proj-live")
+            .expect_err("soft-deleted project must fail");
+        assert!(matches!(
+            deleted_err,
+            RuntimeError::NotFound(ref msg) if msg == PROJECT_MISSING_ERROR
+        ));
+    }
+
+    #[test]
+    fn fresh_session_task_defers_while_previous_occurrence_awaits_background_work() {
+        let waiting = OccurrenceReadinessInput {
+            fresh_session: is_fresh_session_mode("fresh_session"),
+            has_queued_run: false,
+            has_held_run: false,
+            has_awaited_background_work: true,
+        };
+        assert_eq!(
+            evaluate_occurrence_readiness(&waiting),
+            OccurrenceDispatchDecision::Defer {
+                status: PreviousOccurrenceStatus::AwaitingBackgroundWork,
+                reason: "previous occurrence still awaiting background work",
+                error: None,
+            }
+        );
+
+        // Non-fresh-session tasks do not block on awaited background work alone.
+        let reused_session = OccurrenceReadinessInput {
+            fresh_session: is_fresh_session_mode("new_thread"),
+            has_queued_run: false,
+            has_held_run: false,
+            has_awaited_background_work: true,
+        };
+        assert_eq!(
+            evaluate_occurrence_readiness(&reused_session),
+            OccurrenceDispatchDecision::Dispatch
+        );
+
+        // Held queued occurrences still surface the explicit held error.
+        let held = OccurrenceReadinessInput {
+            fresh_session: true,
+            has_queued_run: true,
+            has_held_run: true,
+            has_awaited_background_work: true,
+        };
+        assert_eq!(
+            evaluate_occurrence_readiness(&held),
+            OccurrenceDispatchDecision::Defer {
+                status: PreviousOccurrenceStatus::Held,
+                reason: "previous occurrence still queued",
+                error: Some(HELD_OCCURRENCE_ERROR),
+            }
+        );
+    }
+
+    #[test]
+    fn interrupted_fixed_time_slot_retries_when_no_dispatch_receipt_was_committed() {
+        let storage = Arc::new(StorageEngine::open_in_memory().expect("in-memory sqlite"));
+        let service = ScheduledTaskService::new(storage);
+        let schedule_json = serde_json::to_string(&TaskSchedule::FixedTime {
+            time_of_day: "09:00".to_owned(),
+            weekdays: None,
+        })
+        .expect("serialize fixed_time schedule");
+
+        // Task started for the 09:00 UTC slot and was interrupted 2 minutes later before dispatch.
+        let mut task = ScheduledTask {
+            task_id: "task-fixed-retry".to_owned(),
+            title: "Morning check".to_owned(),
+            prompt: "Run daily report".to_owned(),
+            enabled: true,
+            schedule_json,
+            project_id: "proj-1".to_owned(),
+            workspace_strategy_json: "{}".to_owned(),
+            model_selection_json: "{}".to_owned(),
+            runtime_mode: "full-access".to_owned(),
+            interaction_mode: "default".to_owned(),
+            created_by: "user".to_owned(),
+            creation_source: "settings".to_owned(),
+            next_run_at: Some("2026-12-06T09:00:00.000Z".to_owned()),
+            last_run_at: Some("2026-12-06T09:00:01.000Z".to_owned()),
+            last_run_status: "running".to_owned(),
+            run_count: 3,
+            ..ScheduledTask::default()
+        };
+        service
+            .create_task(task.clone(), utc("2026-12-06T08:00:00Z"))
+            .expect("create interrupted task");
+
+        let recovered_retry = service
+            .recover_interrupted_run("task-fixed-retry", utc("2026-12-06T09:02:00Z"), false)
+            .expect("recover without dispatch receipt");
+        assert!(recovered_retry.retry_slot);
+        assert_eq!(
+            recovered_retry.next_run_at,
+            Some(utc("2026-12-06T09:00:00Z"))
+        );
+
+        let after_retry = service
+            .get_task("task-fixed-retry")
+            .expect("read task")
+            .expect("task present");
+        assert_eq!(after_retry.run_count, 3);
+        assert_eq!(
+            after_retry.next_run_at.as_deref(),
+            Some("2026-12-06T09:00:00.000Z")
+        );
+        assert_eq!(after_retry.last_run_status, "failed");
+        assert_eq!(
+            after_retry.last_run_error.as_deref(),
+            Some(INTERRUPTED_RUN_ERROR)
+        );
+
+        // When a dispatch receipt WAS committed, recovery advances to tomorrow's slot and counts it.
+        task.task_id = "task-fixed-committed".to_owned();
+        service
+            .create_task(task, utc("2026-12-06T08:00:00Z"))
+            .expect("create committed task");
+        let recovered_done = service
+            .recover_interrupted_run("task-fixed-committed", utc("2026-12-06T09:02:00Z"), true)
+            .expect("recover with dispatch receipt");
+        assert!(!recovered_done.retry_slot);
+        assert_eq!(
+            recovered_done.next_run_at,
+            Some(utc("2026-12-07T09:00:00Z"))
+        );
+        let after_done = service
+            .get_task("task-fixed-committed")
+            .expect("read committed task")
+            .expect("committed task present");
+        assert_eq!(after_done.run_count, 4);
+    }
 }

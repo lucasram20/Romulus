@@ -26,7 +26,19 @@ const WorkspaceRoute = () => <WorkspaceView />;
 
 const ThreadRoute = () => {
   const { threadId } = threadRoute.useParams();
-  return <ThreadView threadId={threadId} />;
+  const navigate = useNavigate();
+  return (
+    <ThreadView
+      threadId={threadId}
+      onNavigateThread={(nextThreadId) => {
+        if (nextThreadId === null) {
+          void navigate({ to: "/" });
+        } else {
+          void navigate({ to: "/threads/$threadId", params: { threadId: nextThreadId } });
+        }
+      }}
+    />
+  );
 };
 
 const SettingsRoute = () => <SettingsView />;
@@ -50,7 +62,10 @@ function RootShell({ children }: { readonly children?: ReactNode }) {
         <a className="text-muted-foreground hover:text-foreground rounded px-2 py-1" href="/">
           {t("nav.workspace")}
         </a>
-        <a className="text-muted-foreground hover:text-foreground rounded px-2 py-1" href="/settings">
+        <a
+          className="text-muted-foreground hover:text-foreground rounded px-2 py-1"
+          href="/settings"
+        >
           {t("nav.settings")}
         </a>
       </nav>
@@ -128,9 +143,7 @@ function defaultHistory() {
   if (protocol !== "http:" && protocol !== "https:") {
     const location = typeof window === "undefined" ? null : window.location;
     const initial =
-      location === null
-        ? "/"
-        : `${location.pathname}${location.search}${location.hash}`;
+      location === null ? "/" : `${location.pathname}${location.search}${location.hash}`;
     return createMemoryHistory({ initialEntries: [initial] });
   }
   return createBrowserHistory();

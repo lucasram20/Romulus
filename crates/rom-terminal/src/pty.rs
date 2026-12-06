@@ -12,9 +12,10 @@ use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
 
 use crate::error::TerminalError;
 use crate::protocol::{
-    OutputWindow, TerminalEvent, TerminalSnapshot, TerminalStatus, Utf8StreamDecoder, epoch_ms_now,
+    OutputWindow, TerminalEvent, TerminalSnapshot, TerminalStatus, TerminalTraceDecision,
+    TerminalTraceLimiter, Utf8StreamDecoder, epoch_ms_now,
 };
-use crate::ring_buffer::ScrollbackRingBuffer;
+use crate::ring_buffer::{MAX_REPLAY_BYTES, ScrollbackRingBuffer};
 
 /// Environment variables inherited from the server process that must not leak
 /// into terminal shells (multiplexer panes and in-process ports).
@@ -149,7 +150,7 @@ impl SessionCore {
         let (history, byte_offset, dropped_bytes) = {
             let ring = self.ring.lock();
             (
-                ring.snapshot_utf8_lossy(),
+                ring.snapshot_utf8_capped(MAX_REPLAY_BYTES),
                 ring.end_offset(),
                 ring.dropped_bytes(),
             )
@@ -503,6 +504,7 @@ struct PendingExit {
 fn pump_loop(receiver: std::sync::mpsc::Receiver<PumpItem>, core: std::sync::Arc<SessionCore>) {
     let mut window = OutputWindow::new();
     let mut decoder = Utf8StreamDecoder::new();
+    let mut trace_limiter = TerminalTraceLimiter::default_bounded();
     let mut reader_eof = false;
     let mut pending_exit: Option<PendingExit> = None;
 
@@ -522,6 +524,7 @@ fn pump_loop(receiver: std::sync::mpsc::Receiver<PumpItem>, core: std::sync::Arc
                         if handle_pump_item(
                             &mut window,
                             &mut decoder,
+                            &mut trace_limiter,
                             &core,
                             item,
                             &mut reader_eof,
@@ -569,6 +572,7 @@ fn pump_loop(receiver: std::sync::mpsc::Receiver<PumpItem>, core: std::sync::Arc
                 if handle_pump_item(
                     &mut window,
                     &mut decoder,
+                    &mut trace_limiter,
                     &core,
                     item,
                     &mut reader_eof,
@@ -591,6 +595,7 @@ fn pump_loop(receiver: std::sync::mpsc::Receiver<PumpItem>, core: std::sync::Arc
 fn handle_pump_item(
     window: &mut OutputWindow,
     decoder: &mut Utf8StreamDecoder,
+    trace_limiter: &mut TerminalTraceLimiter,
     core: &SessionCore,
     item: PumpItem,
     reader_eof: &mut bool,
@@ -619,6 +624,18 @@ fn handle_pump_item(
         }
         PumpItem::Error(message) => {
             flush_window(window, core);
+            if let TerminalTraceDecision::Emit {
+                coalesced_events,
+                coalesced_bytes,
+            } = trace_limiter.record(Instant::now(), message.len() as u64)
+            {
+                tracing::debug!(
+                    terminal_id = %core.id.terminal_id,
+                    coalesced_events,
+                    coalesced_bytes,
+                    "terminal pump error: {message}"
+                );
+            }
             core.broadcast(TerminalEvent::Error { message });
             false
         }
