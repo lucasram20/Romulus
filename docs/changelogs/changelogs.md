@@ -4,6 +4,16 @@ All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/
 
 ## Romulus `v0.2.2` — Desktop Clean-Room Prism Theme Studio, 13 Provider Pixel Pets, Dynamic 1M Context Vial & `/usage` Monitoring Vials
 
+### Published Release: [`v0.2.2`](https://github.com/lucasram20/Romulus/releases/tag/v0.2.2)
+
+- **GitHub Actions CI Run:** [#47624563361](https://github.com/lucasram20/Romulus/actions/runs/47624563361) (**7/7 green** across Linux, macOS, Windows, Web Astro, Typecheck, Mobile Contracts, and Privacy Audit with `0` violations across 3,779 files).
+- **GitHub Actions Release Run:** [#47625117440](https://github.com/lucasram20/Romulus/actions/runs/47625117440) (**7/7 green**, `SHA256SUMS` verified across all 10 published artifacts):
+  - **Windows (x64):** `Romulus-Setup-0.2.2-x64.exe` (**5.91 MB**, branded NSIS), `rom-0.2.2-win32-x64.zip` (**5.70 MB**)
+  - **macOS (arm64):** `Romulus-0.2.2-arm64.dmg` (**7.83 MB**, branded DMG), `Romulus-0.2.2-arm64.zip` (**7.75 MB**), `rom-0.2.2-darwin-arm64.tar.gz` (**5.24 MB**)
+  - **Linux (x64):** `Romulus-0.2.2-amd64.deb` (**10.11 MB**), `Romulus-0.2.2-x86_64.AppImage` (**18.89 MB**), `rom-0.2.2-linux-x64.tar.gz` (**6.06 MB**)
+  - **Android (arm64):** `Romulus-0.2.2-android-arm64.apk` (**103.05 MB**)
+  - **iOS (arm64 unsigned IPA):** `Romulus-0.2.2-ios-unsigned.ipa` (**44.64 MB**)
+
 - **Desktop-Only Scope (`apps/web-astro`, `apps/desktop-tauri`, `crates/*`, `packages/{contracts,shared,client-runtime}`):** Zero changes to `apps/mobile` (iOS & Android React Native / Expo app remains untouched and 100% wire-compatible). Every feature is 100% clean-room MIT, zero-telemetry (`0` violations in `audit:privacy`), and passes strict no-continuous-repaint guardrails (`0` CSS `@keyframes`/`animation:`, `0` `requestAnimationFrame`, `0` `setInterval`).
 - **Clean-Room Romulus Prism Theme Studio & Static Backdrop (`apps/web-astro`):**
   - Preserves **`rom-default` ("Romulus Default")** as the initial default appearance while adding selectable **`rom-prism` ("Romulus Prism")** plus 5 original OKLCH palettes (`rom-midnight`, `rom-warm-carbon`, `rom-slate-emerald`, `rom-frost`, `rom-parchment`), 5 OKLCH accent tones, 3 corner-radius scales (`sharp | balanced | soft`), 3 surface styles (`solid | faceted | glass`, with `glass` automatically forced solid under `prefers-reduced-transparency`), local font/density controls, and sanitized JSON export/import backup in Settings → Appearance & Command Palette.
