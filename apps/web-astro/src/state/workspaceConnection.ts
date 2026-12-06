@@ -34,13 +34,13 @@ export interface ShellSnapshotLike {
     readonly id: string;
     readonly projectId: string;
     readonly title: string;
-    readonly status: string;
+    readonly status?: string | null;
     readonly pinnedAt?: string | null;
     readonly archivedAt?: string | null;
     readonly settledAt?: string | null;
     readonly snoozedUntil?: string | null;
     readonly updatedAt: string;
-    readonly itemCount: number;
+    readonly itemCount?: number | null;
     readonly unread?: boolean;
     readonly runningSubagentCount?: number;
     readonly pendingBackgroundTasks?: ReadonlyArray<PendingBackgroundTaskLike>;
@@ -114,13 +114,13 @@ export async function hydrateWorkspaceFromServer(
         id: thread.id,
         projectId: thread.projectId,
         title: thread.title,
-        status: thread.status,
+        status: thread.status ?? "idle",
         pinnedAt: thread.pinnedAt ?? null,
         archivedAt: thread.archivedAt ?? null,
         settledAt: thread.settledAt ?? null,
         snoozedUntil: thread.snoozedUntil ?? null,
         updatedAt: thread.updatedAt,
-        itemCount: thread.itemCount,
+        itemCount: thread.itemCount ?? 0,
         ...(thread.unread !== undefined ? { unread: thread.unread } : {}),
         ...(thread.runningSubagentCount !== undefined
           ? { runningSubagentCount: thread.runningSubagentCount }
@@ -202,6 +202,26 @@ export async function hydrateWorkspaceFromServer(
   store.getState().setConnectionStatus("open");
 }
 
+interface WarmableDesktopBridge extends DesktopBridge {
+  readonly warmup?: () => Promise<void>;
+}
+
+function selectPrimaryBootstrapToken(
+  bootstraps: readonly {
+    readonly id: string;
+    readonly httpBaseUrl: string | null;
+    readonly wsBaseUrl: string | null;
+    readonly bootstrapToken?: string;
+  }[],
+): string | null {
+  const primary =
+    bootstraps.find(
+      (b) => (b.id === "primary" || b.id === "wsl:default") && b.httpBaseUrl && b.wsBaseUrl,
+    ) ?? bootstraps.find((b) => b.httpBaseUrl && b.wsBaseUrl);
+  const token = primary?.bootstrapToken;
+  return typeof token === "string" && token.length > 0 ? token : null;
+}
+
 export function createWorkspaceConnection(
   store: typeof workspaceStore = workspaceStore,
 ): WorkspaceConnection {
@@ -211,49 +231,73 @@ export function createWorkspaceConnection(
     client: () => client,
     start: (bridge) => {
       client?.close();
-      const bootstraps =
-        bridge !== null && isTauriRuntime() ? bridge.getLocalEnvironmentBootstraps() : undefined;
-      const endpoints =
-        bootstraps === undefined ? resolveRpcEndpoints() : resolveRpcEndpoints({ bootstraps });
-      if (endpoints === null) {
-        store.getState().setConnectionStatus("closed", "No serving origin");
-        return () => undefined;
+      client = null;
+      let disposed = false;
+      let activeRpc: RomRpcClient | null = null;
+
+      const connectWith = (endpoints: RpcEndpoints | null, bearerToken: string | null): void => {
+        if (disposed) return;
+        if (endpoints === null) {
+          store.getState().setConnectionStatus("closed", "No serving origin");
+          return;
+        }
+        const rpc = new RomRpcClient(
+          { endpoints, bearerToken },
+          {
+            onStateChange: (state: ConnectionState) => {
+              store.getState().setConnectionStatus(state);
+            },
+            onNotification: (tag, payload) => {
+              const record: Record<string, unknown> =
+                typeof payload === "object" && payload !== null
+                  ? (payload as Record<string, unknown>)
+                  : {};
+              const threadId = record["threadId"];
+              if (tag === "orchestration.subscribeThread" && typeof threadId === "string") {
+                store.getState().openThread(threadId);
+              }
+            },
+            onDefect: (defect) => {
+              const message = defect["message"];
+              store
+                .getState()
+                .setConnectionStatus("reconnecting", typeof message === "string" ? message : null);
+            },
+          },
+        );
+        activeRpc = rpc;
+        client = rpc;
+        rpc.connect();
+        void hydrateWorkspaceFromServer(endpoints, store, bearerToken).catch((cause: unknown) => {
+          if (disposed) return;
+          const message = cause instanceof Error ? cause.message : String(cause);
+          store.getState().setConnectionStatus("failed", message);
+        });
+      };
+
+      if (bridge !== null && isTauriRuntime()) {
+        store.getState().setConnectionStatus("connecting");
+        const warmable = bridge as WarmableDesktopBridge;
+        void (async () => {
+          if (typeof warmable.warmup === "function") {
+            await warmable.warmup().catch(() => undefined);
+          }
+          if (disposed) return;
+          const bootstraps = bridge.getLocalEnvironmentBootstraps();
+          const endpoints = resolveRpcEndpoints({ bootstraps, tauriRuntime: true });
+          const bearerToken =
+            selectPrimaryBootstrapToken(bootstraps) ??
+            (await bridge.getLocalEnvironmentBearerToken().catch(() => null));
+          connectWith(endpoints, bearerToken);
+        })();
+      } else {
+        connectWith(resolveRpcEndpoints(), null);
       }
 
-      const rpc = new RomRpcClient(
-        { endpoints, bearerToken: null },
-        {
-          onStateChange: (state: ConnectionState) => {
-            store.getState().setConnectionStatus(state);
-          },
-          onNotification: (tag, payload) => {
-            const record: Record<string, unknown> =
-              typeof payload === "object" && payload !== null
-                ? (payload as Record<string, unknown>)
-                : {};
-            const threadId = record["threadId"];
-            if (tag === "orchestration.subscribeThread" && typeof threadId === "string") {
-              store.getState().openThread(threadId);
-            }
-          },
-          onDefect: (defect) => {
-            const message = defect["message"];
-            store
-              .getState()
-              .setConnectionStatus("reconnecting", typeof message === "string" ? message : null);
-          },
-        },
-      );
-      client = rpc;
-      rpc.connect();
-      void hydrateWorkspaceFromServer(endpoints, store).catch((cause: unknown) => {
-        const message = cause instanceof Error ? cause.message : String(cause);
-        store.getState().setConnectionStatus("failed", message);
-      });
-
       return () => {
-        rpc.close();
-        if (client === rpc) client = null;
+        disposed = true;
+        activeRpc?.close();
+        if (activeRpc !== null && client === activeRpc) client = null;
       };
     },
   };

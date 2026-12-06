@@ -735,6 +735,12 @@ fn packaging_upgrade_hooks_preserve_userdata_and_forbid_pattern_kills() -> TestR
     let nsis_hook_path = manifest_dir.join("nsis").join("hooks.nsh");
     let nsis_text = std::fs::read_to_string(&nsis_hook_path)?;
     assert!(nsis_text.contains("!define MUI_CUSTOMFUNCTION_GUIINIT RomulusOnGuiInit"));
+    assert!(nsis_text.contains("9cb37c8b-a11a-5d10-b604-9f273f5a3a04"));
+    assert!(nsis_text.contains("StrCpy $5 $2 8"));
+    assert!(nsis_text.contains("Software\\$1"));
+    assert!(nsis_text.contains("DeleteRegKey HKCU \"Software\\${ROMULUS_ELECTRON_GUID}\""));
+    assert!(nsis_text.contains("dxcompiler.dll"));
+    assert!(nsis_text.contains("resource-monitor"));
     assert!(nsis_text.contains("EnumRegKey"));
     assert!(nsis_text.contains("MessageBox MB_YESNO"));
     assert!(nsis_text.contains("!macro NSIS_HOOK_PREFINISHPAGE"));
@@ -744,12 +750,29 @@ fn packaging_upgrade_hooks_preserve_userdata_and_forbid_pattern_kills() -> TestR
     assert!(nsis_text.contains("$PROFILE\\.rom\\userdata\\statev2.sqlite"));
     assert!(!nsis_text.to_ascii_lowercase().contains("taskkill"));
 
-    // Verify branded installer artwork & Linux metainfo referenced by tauri.conf.json exist.
+    // Verify desktop shell startup config: main window starts visible, unused tauri-plugin-updater
+    // (which requires a tauri.conf.json pubkey and crashes startup when absent) is NOT registered,
+    // and single-instance is registered before other plugins.
     let tauri_conf = std::fs::read_to_string(manifest_dir.join("tauri.conf.json"))?;
+    assert!(tauri_conf.contains("\"visible\": true"));
+    assert!(!tauri_conf.contains("\"visible\": false"));
     assert!(tauri_conf.contains("\"installerIcon\": \"./icons/icon.ico\""));
     assert!(tauri_conf.contains("\"sidebarImage\": \"./nsis/sidebar.bmp\""));
     assert!(tauri_conf.contains("\"headerImage\": \"./nsis/header.bmp\""));
     assert!(tauri_conf.contains("\"background\": \"./dmg/dmg-background.png\""));
+    let lib_rs = std::fs::read_to_string(manifest_dir.join("src").join("lib.rs"))?;
+    assert!(!lib_rs.contains("tauri_plugin_updater"));
+    let single_idx = lib_rs
+        .find("tauri_plugin_single_instance::init")
+        .ok_or("expected single-instance plugin registration")?;
+    let dialog_idx = lib_rs
+        .find("tauri_plugin_dialog::init")
+        .ok_or("expected dialog plugin registration")?;
+    assert!(
+        single_idx < dialog_idx,
+        "single-instance plugin must be registered before other plugins"
+    );
+    assert!(!lib_rs.contains("StateFlags::VISIBLE"));
     assert!(manifest_dir.join("nsis").join("sidebar.bmp").is_file());
     assert!(manifest_dir.join("nsis").join("header.bmp").is_file());
     assert!(

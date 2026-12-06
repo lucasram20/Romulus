@@ -292,10 +292,7 @@ export const TAURI_BRIDGE_COMMAND_NAMES: readonly string[] = Object.freeze(
 );
 
 /** Injectable Tauri IPC surface, structurally matching `@tauri-apps/api`. */
-export type TauriInvoke = <T>(
-  command: string,
-  args?: Record<string, unknown>,
-) => Promise<T>;
+export type TauriInvoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 export type TauriListen = <T>(
   event: string,
@@ -494,7 +491,11 @@ function createTauriPreviewBridge(deps: TauriBridgeDeps): DesktopPreviewBridge {
     sharesLoopback: (environmentId) =>
       invokeCommand<boolean>(deps, TAURI_BRIDGE_COMMANDS.preview.sharesLoopback, { environmentId }),
     onPortForwards: (listener) =>
-      subscribe<readonly DesktopPortForward[]>(deps, TAURI_BRIDGE_EVENTS.preview.portForwards, listener),
+      subscribe<readonly DesktopPortForward[]>(
+        deps,
+        TAURI_BRIDGE_EVENTS.preview.portForwards,
+        listener,
+      ),
     listBrowserImportSources: () =>
       invokeCommand<readonly BrowserImportSource[]>(
         deps,
@@ -583,15 +584,27 @@ function createTauriPreviewBridge(deps: TauriBridgeDeps): DesktopPreviewBridge {
       },
     },
     onStateChange: (listener) =>
-      subscribe<PreviewTabStateEventPayload>(deps, TAURI_BRIDGE_EVENTS.preview.stateChange, (payload) => {
-        listener(payload.tabId, payload.state);
-      }),
+      subscribe<PreviewTabStateEventPayload>(
+        deps,
+        TAURI_BRIDGE_EVENTS.preview.stateChange,
+        (payload) => {
+          listener(payload.tabId, payload.state);
+        },
+      ),
     onPointerEvent: (listener) =>
-      subscribe<DesktopPreviewPointerEvent>(deps, TAURI_BRIDGE_EVENTS.preview.pointerEvent, listener),
+      subscribe<DesktopPreviewPointerEvent>(
+        deps,
+        TAURI_BRIDGE_EVENTS.preview.pointerEvent,
+        listener,
+      ),
     onOpenLink: (listener) =>
       subscribe<DesktopPreviewOpenLinkEvent>(deps, TAURI_BRIDGE_EVENTS.preview.openLink, listener),
     onFindResult: (listener) =>
-      subscribe<DesktopPreviewFindResultEvent>(deps, TAURI_BRIDGE_EVENTS.preview.findResult, listener),
+      subscribe<DesktopPreviewFindResultEvent>(
+        deps,
+        TAURI_BRIDGE_EVENTS.preview.findResult,
+        listener,
+      ),
   };
 }
 
@@ -608,6 +621,7 @@ export function createTauriDesktopBridge(deps: TauriBridgeDeps): TauriDesktopBri
     windowFullscreen: false,
     windowZoomFactor: 1,
   };
+  let inFlightWarmup: Promise<void> | null = null;
 
   const bridge: TauriDesktopBridge = {
     getAppBranding: () => ROMULUS_APP_BRANDING,
@@ -659,7 +673,10 @@ export function createTauriDesktopBridge(deps: TauriBridgeDeps): TauriDesktopBri
         ...(sshTunnelClaim !== undefined ? { sshTunnelClaim } : {}),
       }),
     discoverSshHosts: () =>
-      invokeCommand<readonly DesktopDiscoveredSshHost[]>(deps, TAURI_BRIDGE_COMMANDS.ssh.discoverHosts),
+      invokeCommand<readonly DesktopDiscoveredSshHost[]>(
+        deps,
+        TAURI_BRIDGE_COMMANDS.ssh.discoverHosts,
+      ),
     resolveSshHost: (alias) =>
       invokeCommand<DesktopSshEnvironmentTarget>(deps, TAURI_BRIDGE_COMMANDS.ssh.resolveHost, {
         alias,
@@ -700,11 +717,18 @@ export function createTauriDesktopBridge(deps: TauriBridgeDeps): TauriDesktopBri
       invokeCommand(deps, TAURI_BRIDGE_COMMANDS.snapShot.dismissAnimation, { id }),
     acknowledgeSnapShot: (id) =>
       invokeCommand(deps, TAURI_BRIDGE_COMMANDS.snapShot.acknowledge, { id }),
-    ensureSshEnvironment: (target: DesktopSshEnvironmentTarget, options?: DesktopSshEnvironmentEnsureOptions) =>
-      invokeCommand<DesktopSshEnvironmentBootstrap>(deps, TAURI_BRIDGE_COMMANDS.ssh.ensureEnvironment, {
-        target,
-        ...(options ? { options } : {}),
-      }),
+    ensureSshEnvironment: (
+      target: DesktopSshEnvironmentTarget,
+      options?: DesktopSshEnvironmentEnsureOptions,
+    ) =>
+      invokeCommand<DesktopSshEnvironmentBootstrap>(
+        deps,
+        TAURI_BRIDGE_COMMANDS.ssh.ensureEnvironment,
+        {
+          target,
+          ...(options ? { options } : {}),
+        },
+      ),
     releaseSshTunnelClaim: (claim) =>
       invokeCommand(deps, TAURI_BRIDGE_COMMANDS.ssh.releaseTunnelClaim, { claim }),
     disconnectSshEnvironment: (target: DesktopSshEnvironmentTarget) =>
@@ -726,17 +750,28 @@ export function createTauriDesktopBridge(deps: TauriBridgeDeps): TauriDesktopBri
         bearerToken,
       }),
     onSshPasswordPrompt: (listener) =>
-      subscribe<DesktopSshPasswordPromptRequest>(deps, TAURI_BRIDGE_EVENTS.sshPasswordPrompt, listener),
+      subscribe<DesktopSshPasswordPromptRequest>(
+        deps,
+        TAURI_BRIDGE_EVENTS.sshPasswordPrompt,
+        listener,
+      ),
     onSshPasswordPromptSettled: (listener) =>
       subscribe<string>(deps, TAURI_BRIDGE_EVENTS.sshPasswordPromptSettled, listener),
     resolveSshPasswordPrompt: (requestId, password) =>
       invokeCommand(deps, TAURI_BRIDGE_COMMANDS.ssh.resolvePasswordPrompt, { requestId, password }),
     getServerExposureState: () =>
-      invokeCommand<DesktopServerExposureState>(deps, TAURI_BRIDGE_COMMANDS.serverExposure.getState),
+      invokeCommand<DesktopServerExposureState>(
+        deps,
+        TAURI_BRIDGE_COMMANDS.serverExposure.getState,
+      ),
     setServerExposureMode: (mode: DesktopServerExposureMode) =>
-      invokeCommand<DesktopServerExposureState>(deps, TAURI_BRIDGE_COMMANDS.serverExposure.setMode, {
-        mode,
-      }),
+      invokeCommand<DesktopServerExposureState>(
+        deps,
+        TAURI_BRIDGE_COMMANDS.serverExposure.setMode,
+        {
+          mode,
+        },
+      ),
     setTailscaleServeEnabled: (input) =>
       invokeCommand<DesktopServerExposureState>(
         deps,
@@ -750,7 +785,9 @@ export function createTauriDesktopBridge(deps: TauriBridgeDeps): TauriDesktopBri
       ),
     getWslState: () => invokeCommand<DesktopWslState>(deps, TAURI_BRIDGE_COMMANDS.wsl.getState),
     setWslBackendEnabled: (enabled) =>
-      invokeCommand<DesktopWslState>(deps, TAURI_BRIDGE_COMMANDS.wsl.setBackendEnabled, { enabled }),
+      invokeCommand<DesktopWslState>(deps, TAURI_BRIDGE_COMMANDS.wsl.setBackendEnabled, {
+        enabled,
+      }),
     setWslDistro: (distro) =>
       invokeCommand<DesktopWslState>(deps, TAURI_BRIDGE_COMMANDS.wsl.setDistro, { distro }),
     setWslOnly: (enabled) =>
@@ -768,11 +805,16 @@ export function createTauriDesktopBridge(deps: TauriBridgeDeps): TauriDesktopBri
         windowsPath,
       }),
     pickProjectFavicon: (initialPath?: string) =>
-      invokeCommand<string | null>(deps, TAURI_BRIDGE_COMMANDS.dialogs.pickProjectFavicon, {
-        ...(initialPath !== undefined ? { initialPath } : {}),
-      }),
+      invokeCommand<string | null>(
+        deps,
+        TAURI_BRIDGE_COMMANDS.dialogs.pickProjectFavicon,
+        initialPath !== undefined ? { initialPath } : {},
+      ),
     pickThemeFiles: () =>
-      invokeCommand<readonly PickedThemeFile[] | null>(deps, TAURI_BRIDGE_COMMANDS.dialogs.pickThemeFiles),
+      invokeCommand<readonly PickedThemeFile[] | null>(
+        deps,
+        TAURI_BRIDGE_COMMANDS.dialogs.pickThemeFiles,
+      ),
     setTheme: (theme: DesktopTheme) =>
       invokeCommand(deps, TAURI_BRIDGE_COMMANDS.window.setTheme, { theme }),
     showContextMenu: async <T extends string>(
@@ -780,11 +822,15 @@ export function createTauriDesktopBridge(deps: TauriBridgeDeps): TauriDesktopBri
       position?: { x: number; y: number },
       source?: ContextMenuSource,
     ) => {
-      const selected = await invokeCommand<T | null>(deps, TAURI_BRIDGE_COMMANDS.menus.showContextMenu, {
-        items,
-        ...(position ? { position } : {}),
-        ...(source !== undefined ? { source } : {}),
-      });
+      const selected = await invokeCommand<T | null>(
+        deps,
+        TAURI_BRIDGE_COMMANDS.menus.showContextMenu,
+        {
+          items,
+          ...(position ? { position } : {}),
+          ...(source !== undefined ? { source } : {}),
+        },
+      );
       return selected;
     },
     receiveProviderAuthCallback: (authorizationUrl) =>
@@ -811,7 +857,9 @@ export function createTauriDesktopBridge(deps: TauriBridgeDeps): TauriDesktopBri
     openSystemSettings: (pane: SystemSettingsPane) =>
       invokeCommand<boolean>(deps, TAURI_BRIDGE_COMMANDS.permissions.openSystemSettings, { pane }),
     checkSystemPermission: (pane: SystemSettingsPane) =>
-      invokeCommand<boolean>(deps, TAURI_BRIDGE_COMMANDS.permissions.checkSystemPermission, { pane }),
+      invokeCommand<boolean>(deps, TAURI_BRIDGE_COMMANDS.permissions.checkSystemPermission, {
+        pane,
+      }),
     probeRemoteEditors: () =>
       invokeCommand<readonly EditorId[]>(deps, TAURI_BRIDGE_COMMANDS.editors.probeRemote),
     pasteAsText: () => invokeCommand(deps, TAURI_BRIDGE_COMMANDS.menus.pasteAsText),
@@ -839,9 +887,11 @@ export function createTauriDesktopBridge(deps: TauriBridgeDeps): TauriDesktopBri
     downloadUpdate: () =>
       invokeCommand<DesktopUpdateActionResult>(deps, TAURI_BRIDGE_COMMANDS.updates.download),
     installUpdate: (expectedVersion?: string) =>
-      invokeCommand<DesktopUpdateActionResult>(deps, TAURI_BRIDGE_COMMANDS.updates.install, {
-        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
-      }),
+      invokeCommand<DesktopUpdateActionResult>(
+        deps,
+        TAURI_BRIDGE_COMMANDS.updates.install,
+        expectedVersion !== undefined ? { expectedVersion } : {},
+      ),
     onUpdateState: (listener) =>
       subscribe<DesktopUpdateState>(deps, TAURI_BRIDGE_EVENTS.updateState, listener),
     cliCommand: {
@@ -855,8 +905,7 @@ export function createTauriDesktopBridge(deps: TauriBridgeDeps): TauriDesktopBri
         invokeCommand<DesktopCliCommandState>(deps, TAURI_BRIDGE_COMMANDS.cliCommand.addToPath),
     },
     webLinks: {
-      setReady: (ready) =>
-        invokeCommand(deps, TAURI_BRIDGE_COMMANDS.webLinks.setReady, { ready }),
+      setReady: (ready) => invokeCommand(deps, TAURI_BRIDGE_COMMANDS.webLinks.setReady, { ready }),
       onOpen: (listener) => subscribe<string>(deps, TAURI_BRIDGE_EVENTS.webLinksOpen, listener),
     },
     appActivation: {
@@ -865,7 +914,11 @@ export function createTauriDesktopBridge(deps: TauriBridgeDeps): TauriDesktopBri
       complete: (response: DesktopAppActivationResponse) =>
         invokeCommand(deps, TAURI_BRIDGE_COMMANDS.appActivation.complete, { response }),
       onRequest: (listener) =>
-        subscribe<DesktopAppActivationRequest>(deps, TAURI_BRIDGE_EVENTS.appActivationRequest, listener),
+        subscribe<DesktopAppActivationRequest>(
+          deps,
+          TAURI_BRIDGE_EVENTS.appActivationRequest,
+          listener,
+        ),
     },
     preview: createTauriPreviewBridge(deps),
     appleSpeech: {
@@ -876,29 +929,40 @@ export function createTauriDesktopBridge(deps: TauriBridgeDeps): TauriDesktopBri
           locale,
         }),
       transcribe: (input) =>
-        invokeCommand<DesktopAppleSpeechResult>(deps, TAURI_BRIDGE_COMMANDS.appleSpeech.transcribe, {
-          locale: input.locale,
-          pcm: Array.from(input.pcm),
-        }),
-    },
-    warmup: async () => {
-      const [bootstraps, enabled, fullscreen, zoomFactor] = await Promise.all([
-        invokeCommand<readonly DesktopEnvironmentBootstrap[]>(
+        invokeCommand<DesktopAppleSpeechResult>(
           deps,
-          TAURI_BRIDGE_COMMANDS.environments.getLocalBootstraps,
-        ).catch(() => EMPTY_BOOTSTRAPS),
-        invokeCommand<boolean>(deps, TAURI_BRIDGE_COMMANDS.environments.getLocalEnabled).catch(
-          () => false,
+          TAURI_BRIDGE_COMMANDS.appleSpeech.transcribe,
+          {
+            locale: input.locale,
+            pcm: Array.from(input.pcm),
+          },
         ),
-        invokeCommand<boolean>(deps, TAURI_BRIDGE_COMMANDS.window.getFullscreenState).catch(
-          () => false,
-        ),
-        invokeCommand<number>(deps, TAURI_BRIDGE_COMMANDS.window.getZoomFactor).catch(() => 1),
-      ]);
-      cache.localEnvironmentBootstraps = bootstraps;
-      cache.localEnvironmentEnabled = enabled;
-      cache.windowFullscreen = fullscreen;
-      cache.windowZoomFactor = zoomFactor;
+    },
+    warmup: () => {
+      if (inFlightWarmup !== null) return inFlightWarmup;
+      const run = (async () => {
+        const [bootstraps, enabled, fullscreen, zoomFactor] = await Promise.all([
+          invokeCommand<readonly DesktopEnvironmentBootstrap[]>(
+            deps,
+            TAURI_BRIDGE_COMMANDS.environments.getLocalBootstraps,
+          ).catch(() => EMPTY_BOOTSTRAPS),
+          invokeCommand<boolean>(deps, TAURI_BRIDGE_COMMANDS.environments.getLocalEnabled).catch(
+            () => false,
+          ),
+          invokeCommand<boolean>(deps, TAURI_BRIDGE_COMMANDS.window.getFullscreenState).catch(
+            () => false,
+          ),
+          invokeCommand<number>(deps, TAURI_BRIDGE_COMMANDS.window.getZoomFactor).catch(() => 1),
+        ]);
+        cache.localEnvironmentBootstraps = bootstraps;
+        cache.localEnvironmentEnabled = enabled;
+        cache.windowFullscreen = fullscreen;
+        cache.windowZoomFactor = zoomFactor;
+      })().finally(() => {
+        inFlightWarmup = null;
+      });
+      inFlightWarmup = run;
+      return run;
     },
   };
 

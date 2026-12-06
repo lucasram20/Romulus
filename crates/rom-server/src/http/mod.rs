@@ -53,7 +53,7 @@ pub const LOCAL_OBSERVABILITY_TRACES_PATH: &str = "/api/observability/v1/traces"
 
 const CORS_ALLOWED_METHODS: &str = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const CORS_ALLOWED_HEADERS: &str =
-    "authorization, b3, traceparent, content-type, dpop, x-t3-orchestration-protocol";
+    "authorization, b3, traceparent, content-type, dpop, x-rom-client, x-t3-orchestration-protocol";
 const DESKTOP_RENDERER_ORIGINS: &[&str] = &[
     "t3code://app",
     "t3code-dev://app",

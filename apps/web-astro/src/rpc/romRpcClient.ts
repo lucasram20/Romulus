@@ -1,13 +1,8 @@
 import { REQUEST_ID_HEADER, type RpcEndpoints, httpApiUrl, rpcSocketUrl } from "./endpoints";
 
 /**
- * Self-contained Effect-RPC JSON client: the exact `RpcSerialization.layerJson`
- * framing `crates/rom-protocol` golden fixtures pin (single frame or JSON-array
- * batch, `_tag`-discriminated), a reconnecting WebSocket transport, and typed
- * request/stream helpers for the workspace store.
- *
- * Zero dependencies on `effect` itself — the wire is JSON, and keeping this
- * module plain keeps the workspace island small.
+ * Self-contained Effect-RPC JSON client matching `crates/rom-protocol` framing
+ * (`RpcSerialization.layerJson`) with zero `effect` runtime dependency.
  */
 
 /** A caller-chosen request id: a string, or Effect's default numeric counter. */
@@ -96,9 +91,7 @@ function requestIdOf(frame: Record<string, unknown>, key: "id" | "requestId"): R
 
 function decodeDirection(tag: string, allowed: ReadonlyArray<string>, peer: string): void {
   if (!allowed.includes(tag)) {
-    throw new RpcFrameError(
-      `Unknown ${peer}-to-client frame tag: ${tag}`,
-    );
+    throw new RpcFrameError(`Unknown ${peer}-to-client frame tag: ${tag}`);
   }
 }
 
@@ -258,6 +251,10 @@ export function encodeClientBatch(frames: ReadonlyArray<ClientFrame>): string {
 /** The client header every workspace request carries. */
 export const CLIENT_HEADER_NAME = "x-rom-client";
 export const CLIENT_HEADER_VALUE = "web-astro";
+export const ORCHESTRATION_PROTOCOL_HEADER = "x-t3-orchestration-protocol";
+export const ORCHESTRATION_PROTOCOL_VERSION = "2";
+const WS_TICKET_PATH = "/api/auth/websocket-ticket";
+export const WS_TICKET_QUERY_PARAM = "wsTicket";
 
 export function clientHeaders(): RpcHeaders {
   return [[CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE]];
@@ -294,12 +291,14 @@ export interface RomSocket {
 
 export interface RpcWebSocketOptions {
   readonly endpoints: RpcEndpoints;
-  /** Bearer token for HTTP calls; the WebSocket rides a session cookie. */
+  /** Bearer token for HTTP calls and single-use WS ticket exchange in desktop/cross-origin mode. */
   readonly bearerToken?: string | null;
   readonly pingIntervalMs?: number;
   readonly pingTimeoutMs?: number;
   /** Test seam: builds the socket; defaults to the browser WebSocket. */
   readonly socketFactory?: (url: string) => RomSocket;
+  /** Test seam: exchanges a bearer token for a single-use WS upgrade ticket. */
+  readonly ticketFactory?: (endpoints: RpcEndpoints, bearerToken: string) => Promise<string | null>;
 }
 
 export interface RpcRequestOptions {
@@ -327,7 +326,9 @@ function describeCause(cause: ReadonlyArray<RpcCauseItem>): string {
   if (first._tag === "Fail") {
     const error = first.error;
     const message = error["message"];
-    return typeof message === "string" ? message : `Request failed: ${first.error["_tag"] ?? "Fail"}`;
+    return typeof message === "string"
+      ? message
+      : `Request failed: ${first.error["_tag"] ?? "Fail"}`;
   }
   if (first._tag === "Die") {
     const defect = first.defect;
@@ -355,6 +356,8 @@ export class RomRpcClient {
   private nextRequestId = 1;
   private pending = new Map<string, PendingRequest>();
   private socket: RomSocket | null = null;
+  private opening = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private state: ConnectionState = "closed";
   private attempt = 0;
   private pingTimer: ReturnType<typeof setTimeout> | null = null;
@@ -382,9 +385,35 @@ export class RomRpcClient {
   }
 
   connect(): void {
-    if (this.disposed || this.socket !== null) return;
+    if (this.disposed || this.socket !== null || this.opening) return;
+    this.clearReconnect();
     this.setState(this.attempt === 0 ? "connecting" : "reconnecting");
-    const url = rpcSocketUrl(this.options.endpoints);
+    const bearerToken = this.options.bearerToken ?? null;
+    if (bearerToken === null) {
+      this.openSocket(rpcSocketUrl(this.options.endpoints));
+      return;
+    }
+    this.opening = true;
+    const mint = this.options.ticketFactory ?? mintWebSocketTicket;
+    void mint(this.options.endpoints, bearerToken)
+      .then((ticket) => {
+        this.opening = false;
+        if (this.disposed || this.socket !== null) return;
+        const target = new URL(rpcSocketUrl(this.options.endpoints));
+        if (ticket) target.searchParams.set(WS_TICKET_QUERY_PARAM, ticket);
+        this.openSocket(target.toString());
+      })
+      .catch(() => {
+        this.opening = false;
+        if (this.disposed) {
+          this.setState("closed");
+          return;
+        }
+        this.scheduleReconnect();
+      });
+  }
+
+  private openSocket(url: string): void {
     const socket = (this.options.socketFactory ?? defaultSocketFactory)(url);
     this.socket = socket;
 
@@ -405,11 +434,26 @@ export class RomRpcClient {
         this.setState("closed");
         return;
       }
-      const delay = reconnectDelayMs(this.attempt);
-      this.attempt += 1;
-      this.setState("reconnecting");
-      setTimeout(() => this.connect(), delay);
+      this.scheduleReconnect();
     };
+  }
+
+  private scheduleReconnect(): void {
+    this.clearReconnect();
+    const delay = reconnectDelayMs(this.attempt);
+    this.attempt += 1;
+    this.setState("reconnecting");
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, delay);
+  }
+
+  private clearReconnect(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
   }
 
   /** Sends a frame immediately; a closed socket drops it, reconnect resends. */
@@ -528,6 +572,8 @@ export class RomRpcClient {
 
   close(): void {
     this.disposed = true;
+    this.opening = false;
+    this.clearReconnect();
     this.clearPing();
     this.failAllPending(new RpcFrameError("Client disposed"));
     this.socket?.close();
@@ -549,6 +595,31 @@ export interface FetchJsonOptions {
 }
 
 /**
+ * Exchanges a desktop/environment bearer token for a single-use WebSocket
+ * upgrade ticket via `POST /api/auth/websocket-ticket`.
+ */
+async function mintWebSocketTicket(
+  endpoints: RpcEndpoints,
+  bearerToken: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const response = await fetch(httpApiUrl(endpoints, WS_TICKET_PATH), {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${bearerToken}`,
+      [CLIENT_HEADER_NAME]: CLIENT_HEADER_VALUE,
+    },
+    credentials: "omit",
+    ...(signal !== undefined ? { signal } : {}),
+  });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} for ${WS_TICKET_PATH}`);
+  }
+  const body = (await response.json()) as { readonly ticket?: unknown };
+  return typeof body.ticket === "string" && body.ticket.length > 0 ? body.ticket : null;
+}
+
+/**
  * Single-origin HTTP API GET returning decoded JSON, or `null` on a 404.
  * Auth rides the `Authorization` header when the desktop bridge supplied a
  * token, otherwise the browser session cookie authenticates the call.
@@ -560,9 +631,11 @@ export async function fetchEnvironmentJson<T>(
 ): Promise<T | null> {
   const response = await fetch(httpApiUrl(endpoints, path), {
     method: "GET",
-    headers: options.bearerToken
-      ? { authorization: `Bearer ${options.bearerToken}`, [CLIENT_HEADER_NAME]: CLIENT_HEADER_VALUE }
-      : { [CLIENT_HEADER_NAME]: CLIENT_HEADER_VALUE },
+    headers: {
+      [CLIENT_HEADER_NAME]: CLIENT_HEADER_VALUE,
+      [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION,
+      ...(options.bearerToken ? { authorization: `Bearer ${options.bearerToken}` } : {}),
+    },
     credentials: options.bearerToken ? "omit" : "same-origin",
     ...(options.signal !== undefined ? { signal: options.signal } : {}),
   });
@@ -574,7 +647,9 @@ export async function fetchEnvironmentJson<T>(
 }
 
 /** Reads the server-assigned request id from an HTTP response, when present. */
-export function responseRequestId(response: { readonly headers: { get(name: string): string | null } }): string | null {
+export function responseRequestId(response: {
+  readonly headers: { get(name: string): string | null };
+}): string | null {
   return response.headers.get(REQUEST_ID_HEADER);
 }
 

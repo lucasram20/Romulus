@@ -24,6 +24,7 @@ export default function RomulusApp() {
   useEffect(() => {
     themeController();
     romThemeStudioStore();
+    void bridge?.revealWindow().catch(() => undefined);
     return workspaceConnection.start(bridge);
   }, [bridge]);
 

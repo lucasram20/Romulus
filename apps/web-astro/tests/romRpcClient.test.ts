@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  ORCHESTRATION_PROTOCOL_HEADER,
+  ORCHESTRATION_PROTOCOL_VERSION,
   RomRpcClient,
   RpcFrameError,
   RpcRequestError,
+  WS_TICKET_QUERY_PARAM,
   decodeClientMessage,
+  fetchEnvironmentJson,
   type ClientFrame,
   type ConnectionState,
   type RomSocket,
@@ -27,6 +31,7 @@ const ENDPOINTS: RpcEndpoints = {
 class FakeSocket implements RomSocket {
   readonly sent: Array<string> = [];
   closed = false;
+  onSend: ((data: string) => void) | null = null;
   onopen: ((event: unknown) => void) | null = null;
   onclose: ((event: unknown) => void) | null = null;
   onerror: ((event: unknown) => void) | null = null;
@@ -34,6 +39,7 @@ class FakeSocket implements RomSocket {
 
   send(data: string): void {
     this.sent.push(data);
+    this.onSend?.(data);
   }
 
   close(): void {
@@ -199,9 +205,22 @@ describe("connection lifecycle", () => {
   test("pings the server on the configured interval", async () => {
     const h = harness(5);
     open(h);
-    const before = h.socket().frames().filter((frame) => frame._tag === "Ping").length;
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    const after = h.socket().frames().filter((frame) => frame._tag === "Ping").length;
+    const before = h
+      .socket()
+      .frames()
+      .filter((frame) => frame._tag === "Ping").length;
+    await new Promise<void>((resolve) => {
+      h.socket().onSend = (data) => {
+        if (decodeClientMessage(data).some((frame) => frame._tag === "Ping")) {
+          h.socket().onSend = null;
+          resolve();
+        }
+      };
+    });
+    const after = h
+      .socket()
+      .frames()
+      .filter((frame) => frame._tag === "Ping").length;
     expect(after).toBeGreaterThan(before);
     h.client.close();
   });
@@ -211,7 +230,9 @@ describe("unary requests", () => {
   test("sends a framed request with the client header", () => {
     const h = harness();
     open(h);
-    const pending = h.client.request("orchestration.v2.getShellSnapshot", { includeArchived: false });
+    const pending = h.client.request("orchestration.v2.getShellSnapshot", {
+      includeArchived: false,
+    });
 
     const frame = h.lastFrame();
     expect(frame._tag).toBe("Request");
@@ -222,7 +243,11 @@ describe("unary requests", () => {
     expect(frame.headers).toEqual([["x-rom-client", "web-astro"]]);
     expect(frame.isNotification).toBeUndefined();
 
-    h.socket().deliver({ _tag: "Exit", requestId: 1, exit: { _tag: "Success", value: { ok: true } } });
+    h.socket().deliver({
+      _tag: "Exit",
+      requestId: 1,
+      exit: { _tag: "Success", value: { ok: true } },
+    });
     void pending.then(() => h.client.close());
     return pending.then((value) => {
       expect(value).toEqual({ ok: true });
@@ -233,7 +258,11 @@ describe("unary requests", () => {
   test("ids increment and custom headers append after the client header", () => {
     const h = harness();
     open(h);
-    const first = h.client.request("a", {}, { headers: [["x-trace", "1"]], traceId: "trace-1", spanId: "span-1" });
+    const first = h.client.request(
+      "a",
+      {},
+      { headers: [["x-trace", "1"]], traceId: "trace-1", spanId: "span-1" },
+    );
     const second = h.client.request("b");
     // Closing rejects both; the assertions below only inspect what went on the wire.
     first.catch(() => undefined);
@@ -310,7 +339,12 @@ describe("unary requests", () => {
     void h.client.request("server.getConfig", {}, { signal: controller.signal });
     h.socket().deliver({ _tag: "Exit", requestId: 1, exit: { _tag: "Success", value: 1 } });
     controller.abort();
-    expect(h.socket().frames().filter((frame) => frame._tag === "Interrupt")).toHaveLength(0);
+    expect(
+      h
+        .socket()
+        .frames()
+        .filter((frame) => frame._tag === "Interrupt"),
+    ).toHaveLength(0);
     h.client.close();
   });
 });
@@ -320,14 +354,21 @@ describe("streaming requests", () => {
     const h = harness();
     open(h);
     const seen: Array<ReadonlyArray<unknown>> = [];
-    const pending = h.client.request("orchestration.subscribeThread", {}, {
-      onChunk: (values) => seen.push(values),
-    });
+    const pending = h.client.request(
+      "orchestration.subscribeThread",
+      {},
+      {
+        onChunk: (values) => seen.push(values),
+      },
+    );
 
     h.socket().deliver({ _tag: "Chunk", requestId: 1, values: [{ delta: "he" }] });
     h.socket().deliver({ _tag: "Chunk", requestId: 1, values: [{ delta: "llo" }] });
 
-    const acks = h.socket().frames().filter((frame) => frame._tag === "Ack");
+    const acks = h
+      .socket()
+      .frames()
+      .filter((frame) => frame._tag === "Ack");
     expect(acks).toEqual([
       { _tag: "Ack", requestId: 1 },
       { _tag: "Ack", requestId: 1 },
@@ -345,7 +386,12 @@ describe("streaming requests", () => {
     const pending = h.client.request("stream.turn");
     pending.catch(() => undefined);
     h.socket().deliver({ _tag: "Chunk", requestId: 404, values: [{ delta: "x" }] });
-    expect(h.socket().frames().filter((frame) => frame._tag === "Ack")).toHaveLength(0);
+    expect(
+      h
+        .socket()
+        .frames()
+        .filter((frame) => frame._tag === "Ack"),
+    ).toHaveLength(0);
     h.client.close();
   });
 });
@@ -392,7 +438,13 @@ describe("notifications and defects", () => {
   test("a non-notification server request is not surfaced", () => {
     const h = harness();
     open(h);
-    h.socket().deliver({ _tag: "Request", id: "srv-2", tag: "server.ping", payload: {}, headers: [] });
+    h.socket().deliver({
+      _tag: "Request",
+      id: "srv-2",
+      tag: "server.ping",
+      payload: {},
+      headers: [],
+    });
     expect(h.notifications).toEqual([]);
     h.client.close();
   });
@@ -400,7 +452,10 @@ describe("notifications and defects", () => {
   test("defect frames reach the defect hook", () => {
     const h = harness();
     open(h);
-    h.socket().deliver({ _tag: "Defect", defect: { name: "ProtocolDefect", message: "Malformed" } });
+    h.socket().deliver({
+      _tag: "Defect",
+      defect: { name: "ProtocolDefect", message: "Malformed" },
+    });
     expect(h.defects).toEqual([{ name: "ProtocolDefect", message: "Malformed" }]);
     h.client.close();
   });
@@ -428,8 +483,80 @@ describe("notifications and defects", () => {
         { _tag: "Exit", requestId: 1, exit: { _tag: "Success", value: "batch" } },
       ]),
     );
-    expect(h.socket().frames().filter((frame) => frame._tag === "Ack")).toHaveLength(1);
+    expect(
+      h
+        .socket()
+        .frames()
+        .filter((frame) => frame._tag === "Ack"),
+    ).toHaveLength(1);
     expect(await pending).toBe("batch");
     h.client.close();
+  });
+});
+
+describe("desktop bearer auth and orchestration protocol headers", () => {
+  test("mints a single-use wsTicket and attaches it to the WebSocket URL when bearerToken is set", async () => {
+    const urls: Array<string> = [];
+    const mintedFor: Array<string> = [];
+    const sockets: Array<FakeSocket> = [];
+    let resolveSocket!: (url: string) => void;
+    const socketCreated = new Promise<string>((resolve) => {
+      resolveSocket = resolve;
+    });
+
+    const client = new RomRpcClient({
+      endpoints: ENDPOINTS,
+      bearerToken: "desktop-secret-token",
+      ticketFactory: async (_endpoints, token) => {
+        mintedFor.push(token);
+        return "ticket-abc-123";
+      },
+      socketFactory: (url) => {
+        urls.push(url);
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        resolveSocket(url);
+        return socket;
+      },
+    });
+
+    client.connect();
+    await socketCreated;
+
+    expect(mintedFor).toEqual(["desktop-secret-token"]);
+    expect(urls).toHaveLength(1);
+    const parsed = new URL(urls[0] ?? "");
+    expect(parsed.searchParams.get(WS_TICKET_QUERY_PARAM)).toBe("ticket-abc-123");
+    expect(parsed.searchParams.get("orchestrationProtocol")).toBe("2");
+
+    sockets[0]?.open();
+    expect(client.getState()).toBe("open");
+    client.close();
+  });
+
+  test("fetchEnvironmentJson sends x-rom-client, x-t3-orchestration-protocol: 2, and Bearer auth", async () => {
+    const seenHeaders: Array<Record<string, string>> = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seenHeaders.push((init?.headers ?? {}) as Record<string, string>);
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    try {
+      const payload = await fetchEnvironmentJson<{ ok: boolean }>(
+        ENDPOINTS,
+        "/api/orchestration/shell",
+        { bearerToken: "tok-42" },
+      );
+      expect(payload).toEqual({ ok: true });
+      expect(seenHeaders).toHaveLength(1);
+      expect(seenHeaders[0]?.[ORCHESTRATION_PROTOCOL_HEADER]).toBe(ORCHESTRATION_PROTOCOL_VERSION);
+      expect(seenHeaders[0]?.["x-rom-client"]).toBe("web-astro");
+      expect(seenHeaders[0]?.["authorization"]).toBe("Bearer tok-42");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

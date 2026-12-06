@@ -173,23 +173,62 @@ pub const ALL_REGISTERED_COMMANDS: &[&str] = &[
 pub fn run() -> DesktopResult<()> {
     let state = DesktopState::new(DesktopState::default_state_dir(), cfg!(debug_assertions));
 
-    #[allow(unused_mut)]
-    let mut builder = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+
+    // Tauri v2 requires `single-instance` to be registered first so a secondary launch hands off
+    // to the running instance before any other plugins initialize.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+
+    // Exclude `VISIBLE` from persisted window state so a previously hidden or crashed window can
+    // never leave Romulus invisible on subsequent launches.
+    let window_state_flags = tauri_plugin_window_state::StateFlags::SIZE
+        | tauri_plugin_window_state::StateFlags::POSITION
+        | tauri_plugin_window_state::StateFlags::MAXIMIZED
+        | tauri_plugin_window_state::StateFlags::DECORATIONS
+        | tauri_plugin_window_state::StateFlags::FULLSCREEN;
+
+    builder = builder
         .manage(state)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_window_state::Builder::new().build())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(window_state_flags)
+                .build(),
+        )
         .setup(|app| {
             let desktop_state = app.state::<DesktopState>().inner().clone();
-            let _ = server::ensure_managed_server(app.handle(), &desktop_state);
+            let server_manager = server::ensure_managed_server(app.handle(), &desktop_state);
             let _ = lifecycle::ensure_managed_lifecycle(app.handle());
             let _ = preview::ensure_preview_manager(app.handle());
             if let Ok(menu) = menus::build_app_menu(app.handle()) {
                 let _ = app.set_menu(menu);
+            }
+            if desktop_state.local_environment_enabled() {
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = server_manager.start().await {
+                        tracing::error!(error = %error, "failed to warm up embedded rom-server");
+                    }
+                });
+            }
+            if let Some(window) = app.get_webview_window("main") {
+                if window.is_minimized().unwrap_or(false) {
+                    let _ = window.unminimize();
+                }
+                let _ = window.show();
+                let _ = window.set_focus();
             }
             Ok(())
         })
@@ -329,17 +368,6 @@ pub fn run() -> DesktopResult<()> {
             speech::commands::desktop_apple_speech_transcribe,
             speech::commands::desktop_restart_audio_service,
         ]);
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-        }));
-    }
 
     builder.run(tauri::generate_context!())?;
     Ok(())

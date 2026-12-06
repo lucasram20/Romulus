@@ -570,10 +570,28 @@ fn load_thread_detail(state: &ServerState, thread_id: &str) -> HttpResult<Thread
 
 fn v2_thread_to_json(thread: &projections::V2Thread) -> Value {
     let payload: Value = serde_json::from_str(&thread.payload_json).unwrap_or_else(|_| json!({}));
+    let status = payload
+        .get("status")
+        .or_else(|| payload.get("activity"))
+        .and_then(Value::as_str)
+        .unwrap_or("idle");
+    let item_count = payload
+        .get("itemCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     json!({
         "id": thread.thread_id,
         "projectId": thread.project_id,
         "title": thread.title,
+        "status": status,
+        "itemCount": item_count,
+        "pinnedAt": payload.get("pinnedAt").cloned().unwrap_or(Value::Null),
+        "settledAt": payload.get("settledAt").cloned().unwrap_or(Value::Null),
+        "snoozedUntil": payload.get("snoozedUntil").cloned().unwrap_or(Value::Null),
+        "worktreePath": payload.get("worktreePath").cloned().unwrap_or(Value::Null),
+        "model": payload.get("model").cloned().unwrap_or(Value::Null),
+        "contextUsage": payload.get("contextUsage").cloned().unwrap_or(Value::Null),
+        "lastTurnTiming": payload.get("lastTurnTiming").cloned().unwrap_or(Value::Null),
         "defaultProvider": thread.default_provider,
         "providerInstanceId": thread.provider_instance_id,
         "runtimeMode": thread.runtime_mode,

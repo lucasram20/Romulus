@@ -934,6 +934,37 @@ async fn guest_share_webhook_and_orchestration_routes() {
         .expect("GET shell without protocol header");
     assert_eq!(missing_proto.status(), StatusCode::BAD_REQUEST);
 
+    // Desktop WebView CORS preflight from http://tauri.localhost must permit x-rom-client
+    // alongside authorization and x-t3-orchestration-protocol.
+    let preflight = client
+        .request(
+            reqwest::Method::OPTIONS,
+            format!("{}/api/orchestration/shell", handle.base_url()),
+        )
+        .header("Origin", "http://tauri.localhost")
+        .header(
+            "Access-Control-Request-Headers",
+            "authorization, x-rom-client, x-t3-orchestration-protocol",
+        )
+        .send()
+        .await
+        .expect("OPTIONS /api/orchestration/shell");
+    assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        preflight
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("http://tauri.localhost")
+    );
+    let allow_headers = preflight
+        .headers()
+        .get("access-control-allow-headers")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(allow_headers.contains("x-rom-client"));
+    assert!(allow_headers.contains("x-t3-orchestration-protocol"));
+
     let shell_ok = client
         .get(format!("{}/api/orchestration/shell", handle.base_url()))
         .bearer_auth(&admin.session_id)
@@ -947,6 +978,7 @@ async fn guest_share_webhook_and_orchestration_routes() {
     assert_eq!(shell_ok.status(), StatusCode::OK);
     let shell_body: Value = shell_ok.json().await.expect("parse shell JSON");
     assert_eq!(shell_body["threads"].as_array().map(Vec::len), Some(1));
+    assert_eq!(shell_body["threads"][0]["status"], json!("idle"));
 
     // Guest share: valid HMAC token + active share serves read-only thread, never acts as session.
     let share_state = GuestShareState::active("thread-1", "share-1", 1, "127.0.0.1");

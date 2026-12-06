@@ -4,11 +4,12 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  Link,
   Outlet,
   RouterProvider,
   useNavigate,
 } from "@tanstack/react-router";
-import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { SettingsView } from "~/components/SettingsView";
 import { ThreadView } from "~/components/ThreadView";
@@ -76,18 +77,18 @@ function RootShell({ children }: { readonly children?: ReactNode }) {
     <div className="flex h-dvh w-full flex-col">
       <nav className="border-border bg-card flex items-center gap-1 border-b px-3 py-1.5 text-sm">
         <span className="mr-2 font-semibold tracking-tight">Rom</span>
-        <a className="text-muted-foreground hover:text-foreground rounded px-2 py-1" href="/">
+        <Link className="text-muted-foreground hover:text-foreground rounded px-2 py-1" to="/">
           {t("nav.workspace")}
-        </a>
-        <a className="text-muted-foreground hover:text-foreground rounded px-2 py-1" href="/usage">
+        </Link>
+        <Link className="text-muted-foreground hover:text-foreground rounded px-2 py-1" to="/usage">
           {t("nav.usage")}
-        </a>
-        <a
+        </Link>
+        <Link
           className="text-muted-foreground hover:text-foreground rounded px-2 py-1"
-          href="/settings"
+          to="/settings"
         >
           {t("nav.settings")}
-        </a>
+        </Link>
       </nav>
       <div className="min-h-0 flex-1">{children ?? <Outlet />}</div>
     </div>
@@ -184,6 +185,26 @@ export function createRomRouter(history = defaultHistory()) {
   });
 }
 
+let activeRomRouter: RomRouter | null = null;
+
+/** Navigates within the active SPA router when mounted (avoids 404 full-page reloads inside Tauri). */
+export function navigateRomApp(to: "/" | "/usage" | "/settings" | "/welcome"): void {
+  if (activeRomRouter !== null) {
+    void activeRomRouter.navigate({ to });
+    return;
+  }
+  if (typeof window !== "undefined") {
+    window.location.assign(to);
+  }
+}
+
 export function RomulusRouterProvider() {
-  return <RouterProvider router={createRomRouter()} />;
+  const [router] = useState(() => createRomRouter());
+  useEffect(() => {
+    activeRomRouter = router;
+    return () => {
+      if (activeRomRouter === router) activeRomRouter = null;
+    };
+  }, [router]);
+  return <RouterProvider router={router} />;
 }

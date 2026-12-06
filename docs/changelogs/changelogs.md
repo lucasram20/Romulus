@@ -2,6 +2,17 @@
 
 All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/t3code`) are documented in this file.
 
+## Romulus `v0.2.3` — Windows Electron → Tauri Upgrade Fix & Desktop Launch/Connection Reliability
+
+- **Fixed Silent Desktop Launch Crash & Hidden Window (`apps/desktop-tauri`):**
+  - Removed the unused `tauri-plugin-updater` plugin registration from `apps/desktop-tauri/src-tauri/src/lib.rs` and `Cargo.toml` (Romulus uses its own GitHub Releases + SHA-256 updater in `src/updater.rs`; initializing the unused plugin without a `plugins.updater.pubkey` caused immediate exit with code 1 before any window opened).
+  - Set the main window `"visible": true` in `tauri.conf.json`, excluded `StateFlags::VISIBLE` from `tauri-plugin-window-state` so restored geometry can never leave Romulus invisible, registered `tauri-plugin-single-instance` first (per Tauri v2 requirements), eagerly warmed up the embedded `rom-server` on startup, called `revealWindow()` from `RomulusApp`, and added startup error/panic logging to `<state_dir>/desktop-startup.log`.
+- **Fixed Windows NSIS Electron `0.1.x` → Tauri v2 In-Place Replacement (`apps/desktop-tauri/src-tauri/nsis/hooks.nsh`):**
+  - Fixed registry detection to match Electron's versioned `DisplayName` (`"Romulus 0.1.15"` / `"Romulus "` prefix) and Milestone 1 GUID (`9cb37c8b-a11a-5d10-b604-9f273f5a3a04`), reading `InstallLocation` from `Software\<GUID>` (where `electron-builder` actually writes it) as well as `Uninstall\<GUID>` and `DisplayIcon`.
+  - Cleaned **all** obsolete Electron runtime sidecars (`dxcompiler.dll`, `dxil.dll`, `vk_swiftshader_icd.json`, `uninstallerIcon.ico`, `resources\resource-monitor\*`, `resources\app.asar*`, `Uninstall Romulus.exe`, etc.), removed **both** stale Electron registry keys (`Uninstall\9cb37c8b-a11a-5d10-b604-9f273f5a3a04` and `Software\9cb37c8b-a11a-5d10-b604-9f273f5a3a04`) so Apps & Features and legacy installers no longer see ghost `0.1.15` state, avoided duplicate prompts on Tauri-to-Tauri upgrades, and refreshed existing Desktop shortcuts — while unconditionally preserving `~/.rom/userdata/statev2.sqlite`.
+- **Fixed Desktop WebView ↔ Embedded `rom-server` Connection & SPA Routing (`apps/web-astro`, `crates/rom-server`):**
+  - Awaited deduplicated `bridge.warmup()` in `workspaceConnection.start(bridge)` before resolving desktop bootstraps, passed the local `bootstrapToken` to both `RomRpcClient` (minting single-use `/api/auth/websocket-ticket` `?wsTicket=...` tokens) and `hydrateWorkspaceFromServer`, sent `x-t3-orchestration-protocol: 2` on HTTP API fetches, added `x-rom-client` to `CORS_ALLOWED_HEADERS` in `crates/rom-server/src/http/mod.rs`, surfaced thread status/metadata fields in `/api/orchestration/shell`, memoized the TanStack Router instance, and switched shell/Command Palette links to SPA `<Link>` / `navigateRomApp` so `/usage` and `/settings` never 404 inside Tauri.
+
 ## Romulus `v0.2.2` — Desktop Clean-Room Prism Theme Studio, 13 Provider Pixel Pets, Dynamic 1M Context Vial & `/usage` Monitoring Vials
 
 ### Published Release: [`v0.2.2`](https://github.com/lucasram20/Romulus/releases/tag/v0.2.2)

@@ -1,27 +1,24 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
 import { describe, expect, test } from "bun:test";
 
 /**
- * Shell composition guardrails. Two properties are load-bearing for the desktop
- * runtime and easy to break in a refactor: the Tauri bridge must be installed
- * before the first render, and the `DesktopBrowserHost` slot must sit outside
- * the router so hosted child webviews survive route transitions. Everything
- * here also pins the "no continuous repaint" rule.
+ * Shell composition guardrails: Tauri bridge installs before first render,
+ * DesktopBrowserHost stays outside the router, and no continuous repaints exist.
  */
 
-const TESTS_ROOT = fileURLToPath(new URL(".", import.meta.url));
-const APP_ROOT = join(TESTS_ROOT, "..");
-const SRC_ROOT = join(APP_ROOT, "src");
+const TESTS_ROOT = NodeURL.fileURLToPath(new URL(".", import.meta.url));
+const APP_ROOT = NodePath.join(TESTS_ROOT, "..");
+const SRC_ROOT = NodePath.join(APP_ROOT, "src");
 const SOURCE_EXTENSIONS = /\.(ts|tsx|css|astro)$/;
 
 function listFiles(root: string): Array<string> {
   const files: Array<string> = [];
   const walk = (dir: string): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const full = join(dir, entry.name);
+    for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+      const full = NodePath.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
       else if (SOURCE_EXTENSIONS.test(entry.name)) files.push(full);
     }
@@ -31,7 +28,7 @@ function listFiles(root: string): Array<string> {
 }
 
 function read(relativePath: string): string {
-  return readFileSync(join(APP_ROOT, relativePath), "utf8");
+  return NodeFS.readFileSync(NodePath.join(APP_ROOT, relativePath), "utf8");
 }
 
 const SOURCE_FILES = listFiles(SRC_ROOT);
@@ -61,19 +58,25 @@ describe("RomulusApp composition", () => {
   test("keeps every shell surface inside the i18n provider", () => {
     const providerAt = APP_SHELL.indexOf("<I18nProvider>");
     expect(providerAt).toBeGreaterThan(-1);
-    for (const surface of ["<RomulusRouterProvider", "<DesktopBrowserHost", "<CommandPalette", "<QuitHoldOverlay"]) {
+    for (const surface of [
+      "<RomulusRouterProvider",
+      "<DesktopBrowserHost",
+      "<CommandPalette",
+      "<QuitHoldOverlay",
+    ]) {
       expect(APP_SHELL.indexOf(surface)).toBeGreaterThan(providerAt);
     }
   });
 
   test("starts the workspace connection from an effect and disposes it", () => {
+    expect(APP_SHELL).toContain("revealWindow");
     expect(APP_SHELL).toContain("workspaceConnection.start(bridge)");
     expect(APP_SHELL).toMatch(/return workspaceConnection\.start\(bridge\)/);
   });
 
   test("no router module mounts the desktop host", () => {
     for (const file of SOURCE_FILES.filter((candidate) => /router/.test(candidate))) {
-      const text = readFileSync(file, "utf8");
+      const text = NodeFS.readFileSync(file, "utf8");
       expect(text).not.toContain("DesktopBrowserHost");
     }
   });
@@ -83,7 +86,7 @@ describe("no continuous repaint", () => {
   test("no CSS animation or keyframes anywhere in the shell", () => {
     const offenders = SOURCE_FILES.filter((file) =>
       /@keyframes|animation:|animation-name|animate-(spin|ping|pulse|bounce)/.test(
-        readFileSync(file, "utf8"),
+        NodeFS.readFileSync(file, "utf8"),
       ),
     );
     expect(offenders).toEqual([]);
@@ -91,7 +94,7 @@ describe("no continuous repaint", () => {
 
   test("no requestAnimationFrame or repeating timers", () => {
     const offenders = SOURCE_FILES.filter((file) =>
-      /requestAnimationFrame|setInterval/.test(readFileSync(file, "utf8")),
+      /requestAnimationFrame|setInterval/.test(NodeFS.readFileSync(file, "utf8")),
     );
     expect(offenders).toEqual([]);
   });
@@ -101,14 +104,18 @@ describe("static entry points", () => {
   test("only the app shell and the epub preview mount a client island", () => {
     const pages = ["index.astro", "epub-preview.astro", "privacy.astro", "licenses.astro"];
     const clientOnly = pages.filter((page) =>
-      readFileSync(join(SRC_ROOT, "pages", page), "utf8").includes('client:only="react"'),
+      NodeFS.readFileSync(NodePath.join(SRC_ROOT, "pages", page), "utf8").includes(
+        'client:only="react"',
+      ),
     );
     expect(clientOnly).toEqual(["index.astro", "epub-preview.astro"]);
   });
 
   test("every page renders through the shared layout", () => {
-    for (const page of readdirSync(join(SRC_ROOT, "pages"))) {
-      expect(readFileSync(join(SRC_ROOT, "pages", page), "utf8")).toContain("BaseLayout");
+    for (const page of NodeFS.readdirSync(NodePath.join(SRC_ROOT, "pages"))) {
+      expect(NodeFS.readFileSync(NodePath.join(SRC_ROOT, "pages", page), "utf8")).toContain(
+        "BaseLayout",
+      );
     }
   });
 

@@ -6,6 +6,7 @@ import {
   recentThreadSearchesStore,
   type RecentThreadSearchesStore,
 } from "~/state/recentThreadSearches";
+import { navigateRomApp } from "~/routes/router";
 import { workspaceStore, type WorkspaceStore } from "~/state/workspaceStore";
 import { themeController } from "~/theme/themeStore";
 import { romThemeStudioStore } from "~/theme/themeStudioStore";
@@ -68,7 +69,7 @@ export function workspaceCommands(store: WorkspaceStore = workspaceStore): Array
     {
       id: "nav.usage",
       label: "Open usage monitoring vials",
-      run: () => window.location.assign("/usage"),
+      run: () => navigateRomApp("/usage"),
     },
     ...state.threads.map((thread) => ({
       id: `thread.open.${thread.id}`,
@@ -110,7 +111,7 @@ export function workspaceCommands(store: WorkspaceStore = workspaceStore): Array
       id: "nav.settings",
       label: "Open settings",
       hint: ",",
-      run: () => window.location.assign("/settings"),
+      run: () => navigateRomApp("/settings"),
     },
   ];
 }
