@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.2.1-7c3aed?style=for-the-badge&logo=git&logoColor=white" alt="Version: v0.2.1" />
+  <img src="https://img.shields.io/badge/version-v0.2.2-7c3aed?style=for-the-badge&logo=git&logoColor=white" alt="Version: v0.2.2" />
   <img src="https://img.shields.io/badge/Rust-000000?style=for-the-badge&logo=rust&logoColor=white" alt="Rust" />
   <img src="https://img.shields.io/badge/Tauri_v2-24C8D8?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/Astro-BC52EE?style=for-the-badge&logo=astro&logoColor=white" alt="Astro" />

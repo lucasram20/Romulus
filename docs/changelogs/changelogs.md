@@ -2,7 +2,32 @@
 
 All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/t3code`) are documented in this file.
 
+## Romulus `v0.2.2` — Desktop Clean-Room Prism Theme Studio, 13 Provider Pixel Pets, Dynamic 1M Context Vial & `/usage` Monitoring Vials
+
+- **Desktop-Only Scope (`apps/web-astro`, `apps/desktop-tauri`, `crates/*`, `packages/{contracts,shared,client-runtime}`):** Zero changes to `apps/mobile` (iOS & Android React Native / Expo app remains untouched and 100% wire-compatible). Every feature is 100% clean-room MIT, zero-telemetry (`0` violations in `audit:privacy`), and passes strict no-continuous-repaint guardrails (`0` CSS `@keyframes`/`animation:`, `0` `requestAnimationFrame`, `0` `setInterval`).
+- **Clean-Room Romulus Prism Theme Studio & Static Backdrop (`apps/web-astro`):**
+  - Preserves **`rom-default` ("Romulus Default")** as the initial default appearance while adding selectable **`rom-prism` ("Romulus Prism")** plus 5 original OKLCH palettes (`rom-midnight`, `rom-warm-carbon`, `rom-slate-emerald`, `rom-frost`, `rom-parchment`), 5 OKLCH accent tones, 3 corner-radius scales (`sharp | balanced | soft`), 3 surface styles (`solid | faceted | glass`, with `glass` automatically forced solid under `prefers-reduced-transparency`), local font/density controls, and sanitized JSON export/import backup in Settings → Appearance & Command Palette.
+  - Added static local user image backdrop with **one-shot pre-blur & downscale** and **one-shot 30×17 OKLCH adaptive tint sampling** (zero live full-screen CSS filters, zero video/WebGL shaders), plus optional static ambient aura, monochrome glyph matrix tile, and frosted horizon SVG.
+  - Fixed Tier-0 theme bugs: synchronous dark-mode `system` pre-paint boot in `BaseLayout.astro`, live OS `matchMedia` change subscription + `desktopBridge.setTheme` native titlebar sync in `themeStore.ts`, and `t3_theme_set`/`t3_theme_read` MCP tool parameter & preset parity (`rom-default` + `rom-prism`).
+- **13 Original MIT-Safe Composer-Perched Pixel Pets (`packages/shared/src/romPets.ts`, `packages/client-runtime/src/state/romPetState.ts`, `apps/web-astro/src/components/pets/`):**
+  - Crisp inline 16×10 SVG pixel pets (`shape-rendering="crispEdges"`, whole-device-pixel snapping) perched on the composer top-right edge covering every Romulus provider + coordinator: **Lupa** (Romulus coordinator/home), **Quill** (Claude Code otter), **Drift** (Antigravity CLI ACP floating jellyfish), **Folio** (Codex owl), **Caret** (Cursor / Grok Build editor mouse), **Shell** (OpenCode tortoise), **Hugin** (Grok Build CLI raven), **Timber** (Kiro beaver), **Pika** (Pi pika), **Lyra** (Muse Code lyrebird), **Flux** (fx chameleon), **Gust** (Mistral Vibe swift), and **Relay** (generic ACP / Replay robot with dynamic 2-letter monogram).
+  - Provider-harness keyed (so `Claude Opus 5.5` on Antigravity CLI ACP still displays `Drift`), multi-agent subagent grouping (`×N` / `+N` badges + `Lupa` coordinator for multi-provider swarms), and `Off / Calm / Lively` Settings control (`rom.petMode`).
+- **Dynamic Per-Provider / Per-Model `1M` Context Window Vial & Desktop `/usage` Replacement (`crates/*`, `packages/client-runtime/src/state/{romContextBudget,romVialMetrics}.ts`, `apps/web-astro/src/components/{vial/*,UsageDashboardView.tsx}`):**
+  - **Never hardcoded:** Resolves each model's true window in strict precedence — live agent report (`ACP usage_update.size`, Codex `modelContextWindow`, Claude SDK) → selected option (`1m` / `200k`, fixing `manifest.rs` option-map resolution for `opus-4-6`/`sonnet-4-6`) → local offline `model-manifest.json` (registering all 8 **Antigravity CLI ACP** models at `1M`, verified Codex defaults before turn 1, Claude `128K` max output, Cursor `composer-2.5` & `grok-4.7`) → optional per-instance user override (`rom.providerContextOverrides` for custom ACP/Ollama/vLLM) → honest `"Limit not reported"` dashed glass fallback.
+  - Added local-only monotonic `TTFT` & `TPS` turn timing + live `TurnRecorder` plumbing in `crates/rom-server` & `crates/rom-orchestrator` (non-destructively stored in existing turn payloads, zero schema changes), plus optional backwards-compatible wire contract extensions (`timing`, `limits`, `maxOutputTokens`, `monthly` window kind).
+  - Added composer `ContextVialPill` + `ContextVialPopover` (`• Vial / • Bars` toggle, dynamic graduated ticks for any window, segmented `[cached | fresh | output | reply reserve]` bar, `TTFT`/`TPS`/Cache/Swarm rows, multi-provider quota footer) and replaced Desktop `/usage` with `UsageDashboardView` showing per-provider Prism Monitoring Vials for exposed **5-Hour / Weekly / Monthly** windows alongside honest unexposed-quota states and real local token totals.
+
 ## Romulus `v0.2.1` — Upstream `v0.1.14` & `0.1.15-nightly` Zero-Telemetry Port & Automated Upstream Sync
+
+### Published Release: [`v0.2.1`](https://github.com/lucasram20/Romulus/releases/tag/v0.2.1)
+
+- **GitHub Actions `main` CI Run:** [#47614863244](https://github.com/lucasram20/Romulus/actions/runs/47614863244) (**7/7 green** across Linux, macOS, Windows, Web Astro, Typecheck, Mobile Contracts, and Privacy Audit with `0` violations across 3,748 files).
+- **GitHub Actions Release Run:** [#47615371432](https://github.com/lucasram20/Romulus/actions/runs/47615371432) (**7/7 green**, `SHA256SUMS` verified across all 10 published artifacts):
+  - **Windows (x64):** `Romulus-Setup-0.2.1-x64.exe` (**5.83 MB**, branded NSIS), `rom-0.2.1-win32-x64.zip` (**5.64 MB**)
+  - **macOS (arm64):** `Romulus-0.2.1-arm64.dmg` (**7.74 MB**, branded DMG), `Romulus-0.2.1-arm64.zip` (**7.66 MB**), `rom-0.2.1-darwin-arm64.tar.gz` (**5.18 MB**)
+  - **Linux (x64):** `Romulus-0.2.1-amd64.deb` (**10.01 MB**), `Romulus-0.2.1-x86_64.AppImage` (**84.37 MB**), `rom-0.2.1-linux-x64.tar.gz` (**6.00 MB**)
+  - **Android (arm64):** `Romulus-0.2.1-android-arm64.apk` (**103.05 MB**)
+  - **iOS (arm64 unsigned IPA):** `Romulus-0.2.1-ios-unsigned.ipa` (**44.65 MB**)
 
 - **Automated Upstream Sync Check (`pingdotgg/t3code`):**
   - Added [`scripts/upstream-check.ts`](../../scripts/upstream-check.ts) (`pnpm run upstream:check`), [`docs/upstream-sync.json`](../upstream-sync.json) baseline ledger, and daily GitHub Actions workflow [`.github/workflows/upstream-sync-check.yml`](../../.github/workflows/upstream-sync-check.yml) to automatically detect new `pingdotgg/t3code` commits/releases, exclude telemetry / `apps/mobile-nitro` / Ping-only commits, and maintain a single rolling `upstream-sync` issue.

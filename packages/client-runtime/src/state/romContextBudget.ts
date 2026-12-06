@@ -1,6 +1,3 @@
-import { mFallback, msg } from "gt-i18n";
-import type { M } from "gt-i18n";
-
 export type RomContextBudgetSource =
   | "live"
   | "selection"
@@ -177,14 +174,14 @@ function selectedWindowTokens(input: RomContextBudgetInput): number | null {
   return null;
 }
 
-const budgetLabel = {
-  live: () => msg`Live session report`,
-  selection: () => msg`Selected context window`,
-  server: () => msg`Server model limits`,
-  catalog: () => msg`Offline model catalog`,
-  override: () => msg`Instance override`,
-  unknown: () => msg`Unknown context window`,
-} as const;
+const budgetLabel: Readonly<Record<RomContextBudgetSource, string>> = {
+  live: "Live session report",
+  selection: "Selected context window",
+  server: "Server model limits",
+  catalog: "Offline model catalog",
+  override: "Instance override",
+  unknown: "Unknown context window",
+};
 
 /**
  * Resolves the context budget by cascade: a live session report while it covers the used
@@ -192,10 +189,7 @@ const budgetLabel = {
  * defaults), server-reported model limits, the offline catalog, a per-instance override,
  * and finally an unknown window that renders a dashed, empty vial.
  */
-export function resolveContextBudget(
-  input: RomContextBudgetInput,
-  resolve: M = mFallback,
-): RomContextBudget {
+export function resolveContextBudget(input: RomContextBudgetInput): RomContextBudget {
   const liveWindow = input.liveUsage?.maxTokens ?? null;
   const usedTokens = input.liveUsage?.usedTokens ?? 0;
   const liveValid = liveWindow !== null && liveWindow >= usedTokens && liveWindow > 0;
@@ -227,16 +221,14 @@ export function resolveContextBudget(
         ? null
         : (autoCompactTokens ?? Math.round(windowTokens * ROM_CONTEXT_AUTOCOMPACT_FRACTION)),
     source,
-    sourceLabel: resolve(budgetLabel[source]()),
+    sourceLabel: budgetLabel[source],
     mismatchWarning,
   });
 
   // A valid live report wins, unless the selection explicitly outgrows a stale 200K default.
   const invalidLiveWarning =
     liveWindow !== null && liveWindow < usedTokens
-      ? resolve(
-          msg`The session reported ${{ reported: liveWindow }} tokens, less than the ${{ used: usedTokens }} in use, so another source sizes the vial.`,
-        )
+      ? `The session reported ${liveWindow} tokens, less than the ${usedTokens} in use, so another source sizes the vial.`
       : null;
   if (liveValid) {
     const staleDefaultBlocksSelection =
@@ -249,9 +241,7 @@ export function resolveContextBudget(
     return finish(
       selection,
       "selection",
-      resolve(
-        msg`Ignored a stale session report of ${{ reported: liveWindow }} tokens; the selected ${{ selected: selection }}-token window applies.`,
-      ),
+      `Ignored a stale session report of ${liveWindow} tokens; the selected ${selection}-token window applies.`,
     );
   }
 
