@@ -2575,6 +2575,7 @@ fn is_word_char(ch: char) -> bool {
 
 /// Maps raw file byte ranges onto UTF-16 code-unit highlight ranges on a lossily decoded line,
 /// keeping highlights aligned even when invalid UTF-8 bytes expand to 3-byte `U+FFFD`.
+#[cfg(test)]
 pub(crate) fn map_raw_byte_ranges_to_utf16_ranges(
     raw_line: &[u8],
     byte_ranges: &[(usize, usize)],
