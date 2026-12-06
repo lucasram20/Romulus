@@ -5,10 +5,48 @@
 //! the decision says those projections must become; the sink applies it inside the same transaction
 //! as the events.
 
+use rom_protocol::metrics::{ContextUsage, SubagentSummary, TurnTiming, TurnTokenUsage};
 use rom_storage::stores::projections::{Checkpoint, Project, Turn, TurnItem, V2Thread};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::events::{TurnItemStatus, TurnStatus};
+use crate::events::{ThreadActivity, TurnItemStatus, TurnStatus};
+
+/// Thread payload key holding the live context-window occupancy.
+pub const CONTEXT_USAGE_KEY: &str = "contextUsage";
+/// Thread payload key holding the running turn's activity.
+pub const ACTIVITY_KEY: &str = "activity";
+/// Thread payload key holding the subagents the thread started.
+pub const SUBAGENTS_KEY: &str = "subagents";
+/// Thread payload key holding the latest finished turn's timing.
+pub const LAST_TURN_TIMING_KEY: &str = "lastTurnTiming";
+/// Thread payload key holding the latest finished turn's token usage.
+pub const LAST_TURN_TOKEN_USAGE_KEY: &str = "lastTurnTokenUsage";
+/// Turn payload key holding the turn's token usage.
+pub const TURN_TOKEN_USAGE_KEY: &str = "turnTokenUsage";
+/// Turn payload key holding the turn's timing.
+pub const TURN_TIMING_KEY: &str = "timing";
+/// Turn payload key holding the model the provider reported running the turn.
+pub const TURN_MODEL_KEY: &str = "model";
+
+/// What a thread's running turn is doing, as its payload stores it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadActivityState {
+    /// The activity.
+    #[serde(default)]
+    pub state: ThreadActivity,
+    /// Turn the activity belongs to.
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// Short detail, such as the tool being run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// ISO-8601 time the activity began.
+    #[serde(default)]
+    pub updated_at: String,
+}
 
 /// A project as a decision reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -90,6 +128,16 @@ pub struct ThreadState {
     pub snoozed_until: Option<String>,
     /// Runs the thread was forked from.
     pub fork_run_ids: Vec<String>,
+    /// Context-window occupancy the provider last reported.
+    pub context_usage: Option<ContextUsage>,
+    /// What the running turn is doing; absent while idle.
+    pub activity: Option<ThreadActivityState>,
+    /// Subagents the thread started, newest last.
+    pub subagents: Vec<SubagentSummary>,
+    /// Timing of the latest finished turn.
+    pub last_turn_timing: Option<TurnTiming>,
+    /// Token usage of the latest finished turn.
+    pub last_turn_token_usage: Option<TurnTokenUsage>,
     /// Everything else the thread carries, kept verbatim so a roundtrip loses nothing.
     pub payload: Value,
 }
@@ -139,6 +187,14 @@ pub struct TurnState {
     pub prompt: Option<String>,
     /// One-line result summary.
     pub summary: Option<String>,
+    /// Token usage the provider reported.
+    pub token_usage: Option<TurnTokenUsage>,
+    /// Time to first output and output duration, measured locally.
+    pub timing: Option<TurnTiming>,
+    /// Model the provider reported running the turn.
+    pub model: Option<String>,
+    /// Everything else the turn carries, kept verbatim so a roundtrip loses nothing.
+    pub payload: Value,
 }
 
 /// One turn item as a decision reads it.
@@ -340,6 +396,38 @@ fn object_payload(payload: &Value) -> Map<String, Value> {
     }
 }
 
+/// Decodes one typed payload member, ignoring a value of an unexpected shape.
+fn payload_typed<T: DeserializeOwned>(payload: &Value, key: &str) -> Option<T> {
+    payload
+        .get(key)
+        .and_then(|value| T::deserialize(value).ok())
+}
+
+/// Writes one typed payload member, but only when it differs from what `original` decodes to.
+///
+/// An unchanged value keeps its stored JSON byte for byte, so fields a Milestone 1 build wrote
+/// under the same key, and that this build does not model, survive every upsert.
+fn set_payload_typed<T>(
+    payload: &mut Map<String, Value>,
+    original: &Value,
+    key: &str,
+    value: Option<&T>,
+) where
+    T: Serialize + DeserializeOwned + PartialEq,
+{
+    if payload_typed::<T>(original, key).as_ref() == value {
+        return;
+    }
+    match value.and_then(|value| serde_json::to_value(value).ok()) {
+        Some(value) => {
+            payload.insert(key.to_owned(), value);
+        }
+        None => {
+            payload.remove(key);
+        }
+    }
+}
+
 /// Converts a stored project row into the read model.
 #[must_use]
 pub fn project_state(row: Project) -> ProjectState {
@@ -397,6 +485,11 @@ pub fn thread_state(row: V2Thread) -> ThreadState {
         pinned_at: payload_string(&payload, "pinnedAt"),
         settled_at: payload_string(&payload, "settledAt"),
         snoozed_until: payload_string(&payload, "snoozedUntil"),
+        context_usage: payload_typed(&payload, CONTEXT_USAGE_KEY),
+        activity: payload_typed(&payload, ACTIVITY_KEY),
+        subagents: payload_typed(&payload, SUBAGENTS_KEY).unwrap_or_default(),
+        last_turn_timing: payload_typed(&payload, LAST_TURN_TIMING_KEY),
+        last_turn_token_usage: payload_typed(&payload, LAST_TURN_TOKEN_USAGE_KEY),
         fork_run_ids: row
             .fork_run_ids_json
             .as_deref()
@@ -425,6 +518,37 @@ pub fn thread_row(state: &ThreadState) -> V2Thread {
     set_payload_string(&mut payload, "pinnedAt", state.pinned_at.as_deref());
     set_payload_string(&mut payload, "settledAt", state.settled_at.as_deref());
     set_payload_string(&mut payload, "snoozedUntil", state.snoozed_until.as_deref());
+    let original = &state.payload;
+    set_payload_typed(
+        &mut payload,
+        original,
+        CONTEXT_USAGE_KEY,
+        state.context_usage.as_ref(),
+    );
+    set_payload_typed(
+        &mut payload,
+        original,
+        ACTIVITY_KEY,
+        state.activity.as_ref(),
+    );
+    set_payload_typed(
+        &mut payload,
+        original,
+        SUBAGENTS_KEY,
+        (!state.subagents.is_empty()).then_some(&state.subagents),
+    );
+    set_payload_typed(
+        &mut payload,
+        original,
+        LAST_TURN_TIMING_KEY,
+        state.last_turn_timing.as_ref(),
+    );
+    set_payload_typed(
+        &mut payload,
+        original,
+        LAST_TURN_TOKEN_USAGE_KEY,
+        state.last_turn_token_usage.as_ref(),
+    );
     let fork_run_ids_json = if state.fork_run_ids.is_empty() {
         None
     } else {
@@ -455,6 +579,9 @@ pub fn turn_state(row: Turn) -> TurnState {
     TurnState {
         prompt: payload_string(&payload, "prompt"),
         summary: payload_string(&payload, "summary"),
+        token_usage: payload_typed(&payload, TURN_TOKEN_USAGE_KEY),
+        timing: payload_typed(&payload, TURN_TIMING_KEY),
+        model: payload_typed(&payload, TURN_MODEL_KEY),
         status: TurnStatus::parse(&row.status).unwrap_or_default(),
         run_id: row.run_id,
         thread_id: row.thread_id,
@@ -464,15 +591,36 @@ pub fn turn_state(row: Turn) -> TurnState {
         provider_thread_id: row.provider_thread_id,
         requested_at: row.requested_at,
         completed_at: row.completed_at,
+        payload,
     }
 }
 
 /// Builds the turn row a projection delta writes.
+///
+/// Payload members this build does not model are carried over from the stored row unchanged.
 #[must_use]
 pub fn turn_row(state: &TurnState) -> Turn {
-    let mut payload = Map::new();
+    let mut payload = object_payload(&state.payload);
     set_payload_string(&mut payload, "prompt", state.prompt.as_deref());
     set_payload_string(&mut payload, "summary", state.summary.as_deref());
+    set_payload_typed(
+        &mut payload,
+        &state.payload,
+        TURN_TOKEN_USAGE_KEY,
+        state.token_usage.as_ref(),
+    );
+    set_payload_typed(
+        &mut payload,
+        &state.payload,
+        TURN_TIMING_KEY,
+        state.timing.as_ref(),
+    );
+    set_payload_typed(
+        &mut payload,
+        &state.payload,
+        TURN_MODEL_KEY,
+        state.model.as_ref(),
+    );
     Turn {
         run_id: state.run_id.clone(),
         thread_id: state.thread_id.clone(),
@@ -559,5 +707,130 @@ pub fn checkpoint_row(state: &CheckpointState) -> Checkpoint {
         status: state.status.clone(),
         captured_at: state.captured_at.clone(),
         payload_json: state.payload.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn stored_turn(payload: Value) -> Turn {
+        Turn {
+            run_id: "run-1".to_owned(),
+            thread_id: "thread-1".to_owned(),
+            ordinal: 1,
+            provider: "codex".to_owned(),
+            status: "running".to_owned(),
+            requested_at: "2026-12-05T10:00:00.000Z".to_owned(),
+            payload_json: payload.to_string(),
+            ..Turn::default()
+        }
+    }
+
+    fn row_payload(turn: &Turn) -> Value {
+        serde_json::from_str(&turn.payload_json).expect("turn payload is JSON")
+    }
+
+    #[test]
+    fn turn_rows_keep_unmodeled_payload_and_roundtrip_metrics() {
+        // A Milestone 1 row carries members this build does not model.
+        let legacy = json!({
+            "prompt": "fix it",
+            "attempts": [{ "id": "attempt-1" }],
+            "turnTokenUsage": {
+                "usageScope": "main_agent",
+                "usageStatus": "complete",
+                "inputTokens": 9,
+                "outputTokens": 3,
+                "hasSubagents": false,
+                "models": ["gpt-6-astra"]
+            }
+        });
+        let state = turn_state(stored_turn(legacy.clone()));
+        assert_eq!(state.prompt.as_deref(), Some("fix it"));
+        assert_eq!(state.token_usage.map(|usage| usage.input_tokens), Some(9));
+        // Unchanged members, including the `models` list this build cannot decode, survive.
+        assert_eq!(row_payload(&turn_row(&state)), legacy);
+
+        let mut next = state;
+        next.timing = Some(TurnTiming {
+            first_output_ms: Some(250),
+            output_ms: Some(4_000),
+        });
+        next.token_usage = Some(TurnTokenUsage::complete(20, 8));
+        let written = row_payload(&turn_row(&next));
+        assert_eq!(written["attempts"], legacy["attempts"]);
+        assert_eq!(written[TURN_TIMING_KEY]["firstOutputMs"], 250);
+        assert_eq!(written[TURN_TOKEN_USAGE_KEY]["inputTokens"], 20);
+
+        let reread = turn_state(Turn {
+            payload_json: written.to_string(),
+            ..stored_turn(Value::Null)
+        });
+        assert_eq!(reread.timing, next.timing);
+        assert_eq!(reread.token_usage, next.token_usage);
+    }
+
+    #[test]
+    fn thread_rows_roundtrip_live_state_without_touching_other_members() {
+        let stored = json!({
+            "lineage": { "rootThreadId": "thread-1" },
+            "pinnedAt": "2026-12-05T09:00:00.000Z"
+        });
+        let row = V2Thread {
+            thread_id: "thread-1".to_owned(),
+            project_id: "project-1".to_owned(),
+            title: "Metrics".to_owned(),
+            payload_json: stored.to_string(),
+            ..V2Thread::default()
+        };
+        let mut state = thread_state(row);
+        assert!(state.subagents.is_empty());
+        assert_eq!(state.context_usage, None);
+        assert_eq!(
+            serde_json::from_str::<Value>(&thread_row(&state).payload_json).expect("json"),
+            stored,
+            "an unchanged thread writes back the same payload"
+        );
+
+        state.context_usage = Some(ContextUsage::new(1_000, Some(272_000), None));
+        state.activity = Some(ThreadActivityState {
+            state: ThreadActivity::Waiting,
+            run_id: Some("run-1".to_owned()),
+            detail: Some("Bash".to_owned()),
+            updated_at: "2026-12-05T10:00:00.000Z".to_owned(),
+        });
+        state.subagents = vec![SubagentSummary {
+            id: "node-1".to_owned(),
+            status: "running".to_owned(),
+            ..SubagentSummary::default()
+        }];
+        state.last_turn_timing = Some(TurnTiming {
+            first_output_ms: Some(100),
+            output_ms: None,
+        });
+        let written = thread_row(&state);
+        let payload: Value = serde_json::from_str(&written.payload_json).expect("json");
+        assert_eq!(payload["lineage"], stored["lineage"]);
+        assert_eq!(payload[CONTEXT_USAGE_KEY]["maxTokens"], 272_000);
+        assert_eq!(payload[ACTIVITY_KEY]["state"], "waiting");
+        assert_eq!(payload[SUBAGENTS_KEY][0]["id"], "node-1");
+
+        let reread = thread_state(written);
+        assert_eq!(reread.context_usage, state.context_usage);
+        assert_eq!(reread.activity, state.activity);
+        assert_eq!(reread.subagents, state.subagents);
+        assert_eq!(reread.last_turn_timing, state.last_turn_timing);
+
+        // Clearing live state removes the members again.
+        let mut idle = reread;
+        idle.activity = None;
+        idle.subagents.clear();
+        let cleared: Value = serde_json::from_str(&thread_row(&idle).payload_json).expect("json");
+        assert!(cleared.get(ACTIVITY_KEY).is_none());
+        assert!(cleared.get(SUBAGENTS_KEY).is_none());
+        assert_eq!(cleared["lineage"], stored["lineage"]);
     }
 }

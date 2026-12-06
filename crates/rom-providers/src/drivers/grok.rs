@@ -100,6 +100,7 @@ fn grok_usage(frame: &Value) -> Option<TokenUsage> {
             .get("cost_usd")
             .and_then(Value::as_f64)
             .or_else(|| usage.get("cost_usd").and_then(Value::as_f64)),
+        reasoning_tokens: None,
     })
 }
 
@@ -279,7 +280,7 @@ impl StdioProtocol for GrokProtocol {
             options: Vec::new(),
             supports_images: true,
             supports_streaming: true,
-            context_window: None,
+            ..ProviderModelInfo::default()
         }]
     }
 

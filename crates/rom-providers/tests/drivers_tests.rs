@@ -316,7 +316,8 @@ fn claude_parser_reads_permission_requests_and_results() {
         }) => {
             assert_eq!(stop_reason.as_deref(), Some("end_turn"));
             let usage = usage.as_ref().expect("usage");
-            assert_eq!(usage.input_tokens, 11);
+            // Anthropic reports cache reads and writes apart; input folds them back in.
+            assert_eq!(usage.input_tokens, 16);
             assert_eq!(usage.output_tokens, 7);
             assert_eq!(usage.cache_read_tokens, 3);
             assert_eq!(usage.cache_write_tokens, 2);

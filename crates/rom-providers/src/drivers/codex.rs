@@ -332,7 +332,76 @@ fn turn_usage(frame: &Value) -> Option<TokenUsage> {
             .unwrap_or_default(),
         cache_write_tokens: 0,
         cost_usd: None,
+        reasoning_tokens: json_u64(usage, "reasoning_output_tokens")
+            .or_else(|| json_u64(usage, "reasoningOutputTokens")),
     })
+}
+
+/// One `TokenUsageBreakdown` from a `thread/tokenUsage/updated` notification.
+///
+/// Codex follows the OpenAI convention: `inputTokens` already includes cached input and
+/// `outputTokens` already includes reasoning.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CodexTokenBreakdown {
+    pub input_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub cache_write_input_tokens: u64,
+    pub output_tokens: u64,
+    pub reasoning_output_tokens: u64,
+    pub total_tokens: u64,
+}
+
+impl CodexTokenBreakdown {
+    /// Reads a breakdown object, treating missing counters as zero.
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let input_tokens = json_u64(value, "inputTokens");
+        let output_tokens = json_u64(value, "outputTokens");
+        let total_tokens = json_u64(value, "totalTokens");
+        if input_tokens.is_none() && output_tokens.is_none() && total_tokens.is_none() {
+            return None;
+        }
+        let input_tokens = input_tokens.unwrap_or_default();
+        let output_tokens = output_tokens.unwrap_or_default();
+        Some(Self {
+            input_tokens,
+            cached_input_tokens: json_u64(value, "cachedInputTokens").unwrap_or_default(),
+            cache_write_input_tokens: json_u64(value, "cacheWriteInputTokens").unwrap_or_default(),
+            output_tokens,
+            reasoning_output_tokens: json_u64(value, "reasoningOutputTokens").unwrap_or_default(),
+            total_tokens: total_tokens.unwrap_or(input_tokens.saturating_add(output_tokens)),
+        })
+    }
+
+    /// Counter-wise difference, clamped at zero.
+    pub fn saturating_sub(self, earlier: Self) -> Self {
+        Self {
+            input_tokens: self.input_tokens.saturating_sub(earlier.input_tokens),
+            cached_input_tokens: self
+                .cached_input_tokens
+                .saturating_sub(earlier.cached_input_tokens),
+            cache_write_input_tokens: self
+                .cache_write_input_tokens
+                .saturating_sub(earlier.cache_write_input_tokens),
+            output_tokens: self.output_tokens.saturating_sub(earlier.output_tokens),
+            reasoning_output_tokens: self
+                .reasoning_output_tokens
+                .saturating_sub(earlier.reasoning_output_tokens),
+            total_tokens: self.total_tokens.saturating_sub(earlier.total_tokens),
+        }
+    }
+
+    /// The breakdown as normalized provider token usage.
+    pub fn to_token_usage(self) -> TokenUsage {
+        TokenUsage {
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cache_read_tokens: self.cached_input_tokens,
+            cache_write_tokens: self.cache_write_input_tokens,
+            cost_usd: None,
+            reasoning_tokens: (self.reasoning_output_tokens > 0)
+                .then_some(self.reasoning_output_tokens),
+        }
+    }
 }
 
 fn parse_item(item: &Value, turn_id: &str, completed: bool) -> Vec<ProviderEvent> {
@@ -372,6 +441,10 @@ pub struct CodexRpcParser {
     initialized: bool,
     thread_ready: bool,
     saw_agent_delta: bool,
+    /// Thread totals before the running turn's first request, once a usage update arrived.
+    turn_baseline: Option<CodexTokenBreakdown>,
+    /// Latest cumulative thread totals Codex reported.
+    latest_total: Option<CodexTokenBreakdown>,
 }
 
 impl CodexRpcParser {
@@ -383,6 +456,42 @@ impl CodexRpcParser {
     /// Returns the codex thread id learned from `thread/start` or `thread/started`.
     pub fn thread_id(&self) -> Option<&str> {
         self.external_session_id.as_deref()
+    }
+
+    /// Maps `thread/tokenUsage/updated` into live context usage and records turn totals.
+    fn parse_token_usage_update(&mut self, params: &Value, turn_id: &str) -> Vec<ProviderEvent> {
+        let Some(token_usage) = params.get("tokenUsage") else {
+            return Vec::new();
+        };
+        let last = token_usage
+            .get("last")
+            .and_then(CodexTokenBreakdown::from_value);
+        if let Some(total) = token_usage
+            .get("total")
+            .and_then(CodexTokenBreakdown::from_value)
+        {
+            if self.turn_baseline.is_none() {
+                // The totals before this turn: what Codex reported minus the request just made.
+                self.turn_baseline = Some(total.saturating_sub(last.unwrap_or_default()));
+            }
+            self.latest_total = Some(total);
+        }
+        let Some(last) = last else {
+            return Vec::new();
+        };
+        vec![ProviderEvent::ContextUsage {
+            turn_id: turn_id.to_string(),
+            used: last.total_tokens,
+            size: json_u64(token_usage, "modelContextWindow").filter(|tokens| *tokens > 0),
+            max_output: None,
+        }]
+    }
+
+    /// Usage accumulated since the running turn began, resetting the turn baseline.
+    fn take_turn_usage(&mut self) -> Option<TokenUsage> {
+        let baseline = self.turn_baseline.take()?;
+        let total = self.latest_total?;
+        Some(total.saturating_sub(baseline).to_token_usage())
     }
 
     fn parse_response(
@@ -496,6 +605,7 @@ impl CodexRpcParser {
             }],
             "turn/completed" => {
                 let status = json_string_at(&params, &["turn", "status"]).unwrap_or_default();
+                let accumulated = self.take_turn_usage();
                 if status == "interrupted" || status == "cancelled" {
                     return vec![ProviderEvent::TurnInterrupted {
                         turn_id: context.turn_id.to_string(),
@@ -504,9 +614,10 @@ impl CodexRpcParser {
                 vec![ProviderEvent::TurnCompleted {
                     turn_id: context.turn_id.to_string(),
                     stop_reason: Some(status),
-                    usage: params.get("turn").and_then(turn_usage),
+                    usage: params.get("turn").and_then(turn_usage).or(accumulated),
                 }]
             }
+            "thread/tokenUsage/updated" => self.parse_token_usage_update(&params, context.turn_id),
             "turn/failed" | "error" => vec![ProviderEvent::TurnFailed {
                 turn_id: context.turn_id.to_string(),
                 message: enrich_codex_error_message(
@@ -630,7 +741,7 @@ impl CodexRpcParser {
             "task_complete" => vec![ProviderEvent::TurnCompleted {
                 turn_id: turn_id.to_string(),
                 stop_reason: Some("complete".to_string()),
-                usage: None,
+                usage: self.take_turn_usage(),
             }],
             "error" => vec![ProviderEvent::TurnFailed {
                 turn_id: turn_id.to_string(),
@@ -745,7 +856,7 @@ impl StdioProtocol for CodexProtocol {
             options: Vec::new(),
             supports_images: true,
             supports_streaming: true,
-            context_window: None,
+            ..ProviderModelInfo::default()
         }]
     }
 
@@ -967,5 +1078,165 @@ mod tests {
             .expect_err("granular policy rejection must surface PermissionDenied");
         assert!(matches!(err, ProviderError::PermissionDenied { .. }));
         assert!(err.to_string().contains("Granular"));
+    }
+
+    fn token_usage_frame(last: Value, total: Value, window: Value) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "method": "thread/tokenUsage/updated",
+            "params": {
+                "threadId": "th_1",
+                "turnId": "turn-1",
+                "tokenUsage": { "last": last, "total": total, "modelContextWindow": window }
+            }
+        })
+    }
+
+    fn breakdown(input: u64, cached: u64, output: u64, reasoning: u64) -> Value {
+        json!({
+            "inputTokens": input,
+            "cachedInputTokens": cached,
+            "outputTokens": output,
+            "reasoningOutputTokens": reasoning,
+            "totalTokens": input + output
+        })
+    }
+
+    #[test]
+    fn codex_token_usage_updates_report_live_context_and_turn_totals() {
+        let context = FrameContext {
+            session_id: "s-1",
+            turn_id: "t-1",
+        };
+        let mut parser = CodexRpcParser::new();
+        // A resumed thread already spent 1000 tokens before this turn's first request.
+        let first = parser
+            .parse_frame(
+                &token_usage_frame(
+                    breakdown(1200, 800, 100, 40),
+                    breakdown(2000, 1200, 300, 60),
+                    json!(272_000),
+                ),
+                &context,
+            )
+            .expect("first usage update");
+        assert_eq!(
+            first,
+            vec![ProviderEvent::ContextUsage {
+                turn_id: "t-1".to_string(),
+                used: 1300,
+                size: Some(272_000),
+                max_output: None,
+            }]
+        );
+        let second = parser
+            .parse_frame(
+                &token_usage_frame(
+                    breakdown(1500, 1300, 200, 0),
+                    breakdown(3500, 2500, 500, 60),
+                    Value::Null,
+                ),
+                &context,
+            )
+            .expect("second usage update");
+        assert!(matches!(
+            second.first(),
+            Some(ProviderEvent::ContextUsage {
+                used: 1700,
+                size: None,
+                ..
+            })
+        ));
+
+        let completed = parser
+            .parse_frame(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "turn/completed",
+                    "params": { "turn": { "id": "turn-1", "status": "completed" } }
+                }),
+                &context,
+            )
+            .expect("turn completed");
+        match completed.first() {
+            Some(ProviderEvent::TurnCompleted { usage, .. }) => {
+                let usage = usage.as_ref().expect("accumulated turn usage");
+                // Both requests of the turn: totals minus the pre-turn baseline (800 in, 200 out).
+                assert_eq!(usage.input_tokens, 2700);
+                assert_eq!(usage.cache_read_tokens, 2100);
+                assert_eq!(usage.output_tokens, 300);
+                assert_eq!(usage.reasoning_tokens, Some(40));
+            }
+            other => panic!("unexpected completion: {other:?}"),
+        }
+
+        // The next turn starts from a fresh baseline, and no update means no invented usage.
+        let idle = parser
+            .parse_frame(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "turn/completed",
+                    "params": { "turn": { "id": "turn-2", "status": "completed" } }
+                }),
+                &context,
+            )
+            .expect("second completion");
+        assert!(matches!(
+            idle.first(),
+            Some(ProviderEvent::TurnCompleted { usage: None, .. })
+        ));
+    }
+
+    #[test]
+    fn codex_explicit_turn_usage_wins_over_accumulated_totals() {
+        let context = FrameContext {
+            session_id: "s-1",
+            turn_id: "t-1",
+        };
+        let mut parser = CodexRpcParser::new();
+        parser
+            .parse_frame(
+                &token_usage_frame(
+                    breakdown(10, 0, 5, 0),
+                    breakdown(10, 0, 5, 0),
+                    json!(500_000),
+                ),
+                &context,
+            )
+            .expect("usage update");
+        let completed = parser
+            .parse_frame(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "turn/completed",
+                    "params": {
+                        "turn": {
+                            "status": "completed",
+                            "usage": { "input_tokens": 7, "output_tokens": 3, "reasoning_output_tokens": 1 }
+                        }
+                    }
+                }),
+                &context,
+            )
+            .expect("turn completed");
+        match completed.first() {
+            Some(ProviderEvent::TurnCompleted {
+                usage: Some(usage), ..
+            }) => {
+                assert_eq!(usage.input_tokens, 7);
+                assert_eq!(usage.reasoning_tokens, Some(1));
+            }
+            other => panic!("unexpected completion: {other:?}"),
+        }
+        assert_eq!(
+            CodexTokenBreakdown::from_value(&json!({ "inputTokens": 4, "outputTokens": 2 })),
+            Some(CodexTokenBreakdown {
+                input_tokens: 4,
+                output_tokens: 2,
+                total_tokens: 6,
+                ..CodexTokenBreakdown::default()
+            })
+        );
+        assert_eq!(CodexTokenBreakdown::from_value(&json!({})), None);
     }
 }

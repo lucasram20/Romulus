@@ -1444,6 +1444,11 @@ pub fn acp_update_events(
                 events.push(ProviderEvent::SlashCommandsDiscovered { commands });
             }
         }
+        "usage_update" => {
+            if let Some(event) = acp_usage_update_event(update, turn_id) {
+                events.push(event);
+            }
+        }
         _ => {
             tracing::debug!(
                 target: "rom_providers::drivers",
@@ -1453,6 +1458,19 @@ pub fn acp_update_events(
         }
     }
     Ok(events)
+}
+
+/// Maps an ACP `usage_update` session update (`{ used, size }`) into a context-usage event.
+///
+/// `used` is required; an update without it carries nothing a context meter can show.
+pub fn acp_usage_update_event(update: &Value, turn_id: &str) -> Option<ProviderEvent> {
+    let used = json_u64(update, "used")?;
+    Some(ProviderEvent::ContextUsage {
+        turn_id: turn_id.to_string(),
+        used,
+        size: json_u64(update, "size").filter(|size| *size > 0),
+        max_output: json_u64(update, "maxOutputTokens").filter(|max| *max > 0),
+    })
 }
 
 /// Maps an ACP `session/request_permission` request into a permission event.

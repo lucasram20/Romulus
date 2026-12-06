@@ -126,7 +126,7 @@ impl StdioProtocol for FxProtocol {
             options: Vec::new(),
             supports_images: true,
             supports_streaming: true,
-            context_window: None,
+            ..ProviderModelInfo::default()
         }]
     }
 

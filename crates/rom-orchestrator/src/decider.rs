@@ -7,15 +7,17 @@
 //! decision as data.
 
 use chrono::{DateTime, Utc};
+use rom_protocol::metrics::{ContextUsage, SubagentSummary};
+use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::commands::{CommandEnvelope, CommandOrigin, OrchestrationCommand};
+use crate::commands::{CommandEnvelope, CommandOrigin, OrchestrationCommand, TurnMetrics};
 use crate::effects::{EffectKind, EffectRequest};
 use crate::error::{OrchestratorError, OrchestratorResult};
-use crate::events::{DomainEvent, EventKind, TurnItemStatus, TurnStatus, iso8601};
+use crate::events::{DomainEvent, EventKind, ThreadActivity, TurnItemStatus, TurnStatus, iso8601};
 use crate::state::{
-    CheckpointState, OrchestrationStateView, ProjectState, ProjectionDelta, ThreadState,
-    TurnItemState, TurnState,
+    CheckpointState, OrchestrationStateView, ProjectState, ProjectionDelta, ThreadActivityState,
+    ThreadState, TurnItemState, TurnState,
 };
 
 /// What one command decided.
@@ -166,7 +168,15 @@ pub fn decide(
             thread_id,
             run_id,
             summary,
-        } => complete_turn(&mut builder, view, thread_id, run_id, summary.as_deref()),
+            metrics,
+        } => complete_turn(
+            &mut builder,
+            view,
+            thread_id,
+            run_id,
+            summary.as_deref(),
+            metrics,
+        ),
         OrchestrationCommand::TurnFail {
             thread_id,
             run_id,
@@ -269,14 +279,20 @@ pub fn decide(
             node_id,
             child_thread_id,
             task,
+            driver,
+            provider_instance_id,
         } => launch_subagent(
             &mut builder,
             view,
-            parent_thread_id,
-            parent_run_id,
-            node_id,
-            child_thread_id,
-            task,
+            SubagentSeed {
+                parent_thread_id,
+                parent_run_id,
+                node_id,
+                child_thread_id,
+                task,
+                driver: driver.as_deref(),
+                provider_instance_id: provider_instance_id.as_deref(),
+            },
         ),
         OrchestrationCommand::SubagentComplete {
             parent_thread_id,
@@ -317,6 +333,30 @@ pub fn decide(
             thread_id,
             workflow_run_id,
             reason.as_deref(),
+        ),
+        OrchestrationCommand::ThreadContextUsageUpdate {
+            thread_id,
+            run_id,
+            context_usage,
+        } => update_context_usage(
+            &mut builder,
+            view,
+            thread_id,
+            run_id.as_deref(),
+            context_usage,
+        ),
+        OrchestrationCommand::ThreadActivityUpdate {
+            thread_id,
+            run_id,
+            activity,
+            detail,
+        } => update_activity(
+            &mut builder,
+            view,
+            thread_id,
+            run_id,
+            *activity,
+            detail.as_deref(),
         ),
     }?;
     Ok(builder.finish())
@@ -393,6 +433,114 @@ struct TurnSeed<'a> {
     prompt: &'a str,
     provider: Option<&'a str>,
     queued: bool,
+}
+
+/// Fields every subagent launch carries.
+struct SubagentSeed<'a> {
+    parent_thread_id: &'a str,
+    parent_run_id: &'a str,
+    node_id: &'a str,
+    child_thread_id: &'a str,
+    task: &'a str,
+    driver: Option<&'a str>,
+    provider_instance_id: Option<&'a str>,
+}
+
+/// Most subagent summaries one thread keeps; finished entries are dropped first.
+const MAX_THREAD_SUBAGENTS: usize = 32;
+
+/// Encodes `value` under `key` when `payload` is an object.
+fn insert_json<T: Serialize>(payload: &mut Value, key: &str, value: &T) {
+    if let Value::Object(map) = payload
+        && let Ok(encoded) = serde_json::to_value(value)
+    {
+        map.insert(key.to_owned(), encoded);
+    }
+}
+
+/// Adds the measured turn metrics to an event payload.
+fn insert_metrics(payload: &mut Value, metrics: &TurnMetrics) {
+    if let Some(token_usage) = &metrics.token_usage {
+        insert_json(payload, "tokenUsage", token_usage);
+    }
+    if let Some(timing) = &metrics.timing {
+        insert_json(payload, "timing", timing);
+    }
+    if let Some(context_usage) = &metrics.context_usage {
+        insert_json(payload, "contextUsage", context_usage);
+    }
+    if let Some(model) = &metrics.model {
+        insert_json(payload, "model", model);
+    }
+}
+
+/// The thread row a finished turn leaves behind, when anything on it changes.
+///
+/// The turn's activity ends with it, and its measurements become the thread's latest ones.
+fn thread_after_turn(
+    thread: &ThreadState,
+    run_id: &str,
+    metrics: Option<&TurnMetrics>,
+) -> Option<ThreadState> {
+    let mut next = thread.clone();
+    let mut changed = false;
+    if next
+        .activity
+        .as_ref()
+        .is_some_and(|activity| activity.run_id.as_deref().is_none_or(|id| id == run_id))
+    {
+        next.activity = None;
+        changed = true;
+    }
+    if let Some(metrics) = metrics {
+        if let Some(context_usage) = metrics.context_usage {
+            next.context_usage = Some(context_usage);
+            changed = true;
+        }
+        if metrics.timing.is_some() {
+            next.last_turn_timing = metrics.timing;
+            changed = true;
+        }
+        if metrics.token_usage.is_some() {
+            next.last_turn_token_usage = metrics.token_usage;
+            changed = true;
+        }
+    }
+    changed.then_some(next)
+}
+
+/// True while a subagent can still produce work.
+fn is_live_subagent_status(status: &str) -> bool {
+    matches!(status, "pending" | "running" | "waiting")
+}
+
+/// Inserts or replaces one subagent summary, keeping the list bounded.
+fn upsert_subagent(subagents: &mut Vec<SubagentSummary>, entry: SubagentSummary) {
+    if let Some(existing) = subagents.iter_mut().find(|known| known.id == entry.id) {
+        *existing = entry;
+        return;
+    }
+    subagents.push(entry);
+    while subagents.len() > MAX_THREAD_SUBAGENTS {
+        let index = subagents
+            .iter()
+            .position(|known| !is_live_subagent_status(&known.status))
+            .unwrap_or(0);
+        subagents.remove(index);
+    }
+}
+
+/// The thread row with one subagent's status replaced, when the thread lists that subagent.
+fn with_subagent_status(thread: &ThreadState, node_id: &str, status: &str) -> Option<ThreadState> {
+    let index = thread
+        .subagents
+        .iter()
+        .position(|known| known.id == node_id)?;
+    let mut next = thread.clone();
+    if let Some(entry) = next.subagents.get_mut(index) {
+        entry.status = status.to_owned();
+    }
+    Some(next)
 }
 
 fn object(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
@@ -985,8 +1133,9 @@ fn complete_turn(
     thread_id: &str,
     run_id: &str,
     summary: Option<&str>,
+    metrics: &TurnMetrics,
 ) -> OrchestratorResult<()> {
-    live_thread(view, thread_id, "turn.complete")?;
+    let thread = live_thread(view, thread_id, "turn.complete")?;
     let current = turn_or_err(view, run_id)?;
     require_transition("run", run_id, current.status, TurnStatus::Completed)?;
     let now = builder.occurred_at_iso();
@@ -994,16 +1143,18 @@ fn complete_turn(
     next.status = TurnStatus::Completed;
     next.completed_at = Some(now);
     next.summary = summary.map(ToOwned::to_owned);
-    builder.event(
-        EventKind::RunUpdated,
-        thread_id,
-        Some(run_id),
-        object([
-            ("runId", text(run_id)),
-            ("status", text(TurnStatus::Completed.as_str())),
-            ("summary", nullable(summary)),
-        ]),
-    );
+    next.token_usage = metrics.token_usage.or(next.token_usage);
+    next.timing = metrics.timing.or(next.timing);
+    if let Some(model) = &metrics.model {
+        next.model = Some(model.clone());
+    }
+    let mut payload = object([
+        ("runId", text(run_id)),
+        ("status", text(TurnStatus::Completed.as_str())),
+        ("summary", nullable(summary)),
+    ]);
+    insert_metrics(&mut payload, metrics);
+    builder.event(EventKind::RunUpdated, thread_id, Some(run_id), payload);
     builder.effect(
         EffectRequest::new(EffectKind::CheckpointCapture)
             .with("threadId", thread_id)
@@ -1012,6 +1163,9 @@ fn complete_turn(
     );
     builder.effect(EffectRequest::new(EffectKind::PullRequestSync).with("threadId", thread_id));
     builder.projections.turns.push(next);
+    if let Some(thread) = thread_after_turn(thread, run_id, Some(metrics)) {
+        builder.projections.threads.push(thread);
+    }
     Ok(())
 }
 
@@ -1022,7 +1176,7 @@ fn fail_turn(
     run_id: &str,
     error: &str,
 ) -> OrchestratorResult<()> {
-    live_thread(view, thread_id, "turn.fail")?;
+    let thread = live_thread(view, thread_id, "turn.fail")?;
     let current = turn_or_err(view, run_id)?;
     require_transition("run", run_id, current.status, TurnStatus::Failed)?;
     require_non_empty("turn.fail", "error", error)?;
@@ -1047,6 +1201,9 @@ fn fail_turn(
             .with("phase", "turn-end"),
     );
     builder.projections.turns.push(next);
+    if let Some(thread) = thread_after_turn(thread, run_id, None) {
+        builder.projections.threads.push(thread);
+    }
     Ok(())
 }
 
@@ -1063,7 +1220,7 @@ fn interrupt_turn(
     } else {
         "turn.interrupt"
     };
-    live_thread(view, thread_id, command_type)?;
+    let thread = live_thread(view, thread_id, command_type)?;
     let current = turn_or_err(view, run_id)?;
     require_transition("run", run_id, current.status, TurnStatus::Interrupted)?;
     let now = builder.occurred_at_iso();
@@ -1095,6 +1252,9 @@ fn interrupt_turn(
         );
     }
     builder.projections.turns.push(next);
+    if let Some(thread) = thread_after_turn(thread, run_id, None) {
+        builder.projections.threads.push(thread);
+    }
     Ok(())
 }
 
@@ -1420,42 +1580,52 @@ fn rollback_failed(
 fn launch_subagent(
     builder: &mut DecisionBuilder<'_>,
     view: &OrchestrationStateView,
-    parent_thread_id: &str,
-    parent_run_id: &str,
-    node_id: &str,
-    child_thread_id: &str,
-    task: &str,
+    seed: SubagentSeed<'_>,
 ) -> OrchestratorResult<()> {
-    live_thread(view, parent_thread_id, "subagent.launch")?;
-    let parent = turn_or_err(view, parent_run_id)?;
+    let thread = live_thread(view, seed.parent_thread_id, "subagent.launch")?;
+    let parent = turn_or_err(view, seed.parent_run_id)?;
     if parent.status.is_terminal() {
         return Err(OrchestratorError::InvalidTransition {
             entity: "run",
-            id: parent_run_id.to_owned(),
+            id: seed.parent_run_id.to_owned(),
             from: parent.status.as_str().to_owned(),
             to: "subagent.launch".to_owned(),
         });
     }
-    require_non_empty("subagent.launch", "task", task)?;
+    require_non_empty("subagent.launch", "task", seed.task)?;
     builder.event(
         EventKind::NodeCreated,
-        parent_thread_id,
-        Some(parent_run_id),
+        seed.parent_thread_id,
+        Some(seed.parent_run_id),
         object([
-            ("nodeId", text(node_id)),
-            ("runId", text(parent_run_id)),
-            ("childThreadId", text(child_thread_id)),
-            ("task", text(task)),
+            ("nodeId", text(seed.node_id)),
+            ("runId", text(seed.parent_run_id)),
+            ("childThreadId", text(seed.child_thread_id)),
+            ("task", text(seed.task)),
             ("status", text("running")),
+            ("driver", nullable(seed.driver)),
+            ("providerInstanceId", nullable(seed.provider_instance_id)),
         ]),
     );
     builder.effect(
         EffectRequest::new(EffectKind::SubagentLaunch)
-            .with("parentThreadId", parent_thread_id)
-            .with("parentRunId", parent_run_id)
-            .with("nodeId", node_id)
-            .with("childThreadId", child_thread_id),
+            .with("parentThreadId", seed.parent_thread_id)
+            .with("parentRunId", seed.parent_run_id)
+            .with("nodeId", seed.node_id)
+            .with("childThreadId", seed.child_thread_id),
     );
+    let mut next = thread.clone();
+    upsert_subagent(
+        &mut next.subagents,
+        SubagentSummary {
+            id: seed.node_id.to_owned(),
+            child_thread_id: Some(seed.child_thread_id.to_owned()),
+            driver: seed.driver.map(ToOwned::to_owned),
+            provider_instance_id: seed.provider_instance_id.map(ToOwned::to_owned),
+            status: "running".to_owned(),
+        },
+    );
+    builder.projections.threads.push(next);
     Ok(())
 }
 
@@ -1467,7 +1637,7 @@ fn complete_subagent(
     status: &str,
     summary: Option<&str>,
 ) -> OrchestratorResult<()> {
-    live_thread(view, parent_thread_id, "subagent.complete")?;
+    let thread = live_thread(view, parent_thread_id, "subagent.complete")?;
     if !matches!(status, "completed" | "failed" | "cancelled") {
         return Err(OrchestratorError::InvalidCommand {
             command_type: "subagent.complete".to_owned(),
@@ -1489,6 +1659,9 @@ fn complete_subagent(
             .with("parentThreadId", parent_thread_id)
             .with("nodeId", node_id),
     );
+    if let Some(next) = with_subagent_status(thread, node_id, status) {
+        builder.projections.threads.push(next);
+    }
     Ok(())
 }
 
@@ -1499,7 +1672,7 @@ fn cancel_subagent(
     node_id: &str,
     reason: Option<&str>,
 ) -> OrchestratorResult<()> {
-    live_thread(view, parent_thread_id, "subagent.cancel")?;
+    let thread = live_thread(view, parent_thread_id, "subagent.cancel")?;
     builder.event(
         EventKind::NodeUpdated,
         parent_thread_id,
@@ -1515,6 +1688,78 @@ fn cancel_subagent(
             .with("parentThreadId", parent_thread_id)
             .with("nodeId", node_id),
     );
+    if let Some(next) = with_subagent_status(thread, node_id, "cancelled") {
+        builder.projections.threads.push(next);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- live provider state
+
+fn update_context_usage(
+    builder: &mut DecisionBuilder<'_>,
+    view: &OrchestrationStateView,
+    thread_id: &str,
+    run_id: Option<&str>,
+    context_usage: &ContextUsage,
+) -> OrchestratorResult<()> {
+    let thread = live_thread(view, thread_id, "thread.context-usage.update")?;
+    if let Some(run_id) = run_id {
+        turn_or_err(view, run_id)?;
+    }
+    let mut payload = object([("threadId", text(thread_id)), ("runId", nullable(run_id))]);
+    insert_json(&mut payload, "contextUsage", context_usage);
+    builder.event(
+        EventKind::ThreadContextUsageUpdated,
+        thread_id,
+        run_id,
+        payload,
+    );
+    let mut next = thread.clone();
+    next.context_usage = Some(*context_usage);
+    builder.projections.threads.push(next);
+    Ok(())
+}
+
+fn update_activity(
+    builder: &mut DecisionBuilder<'_>,
+    view: &OrchestrationStateView,
+    thread_id: &str,
+    run_id: &str,
+    activity: ThreadActivity,
+    detail: Option<&str>,
+) -> OrchestratorResult<()> {
+    let thread = live_thread(view, thread_id, "thread.activity.update")?;
+    let turn = turn_or_err(view, run_id)?;
+    // A late update must not light up a turn that already ended.
+    if turn.status.is_terminal() && activity != ThreadActivity::Idle {
+        return Err(OrchestratorError::InvalidTransition {
+            entity: "run",
+            id: run_id.to_owned(),
+            from: turn.status.as_str().to_owned(),
+            to: "thread.activity.update".to_owned(),
+        });
+    }
+    let now = builder.occurred_at_iso();
+    builder.event(
+        EventKind::ThreadActivityUpdated,
+        thread_id,
+        Some(run_id),
+        object([
+            ("threadId", text(thread_id)),
+            ("runId", text(run_id)),
+            ("activity", text(activity.as_str())),
+            ("detail", nullable(detail)),
+        ]),
+    );
+    let mut next = thread.clone();
+    next.activity = (activity != ThreadActivity::Idle).then(|| ThreadActivityState {
+        state: activity,
+        run_id: Some(run_id.to_owned()),
+        detail: detail.map(ToOwned::to_owned),
+        updated_at: now,
+    });
+    builder.projections.threads.push(next);
     Ok(())
 }
 
@@ -1631,6 +1876,9 @@ pub fn is_checkpoint_restore_isolated(
 
 #[cfg(test)]
 mod tests {
+    use chrono::TimeZone;
+    use rom_protocol::metrics::{TurnTiming, TurnTokenUsage};
+
     use super::*;
 
     fn subagent_peer(thread_status: &str, task_status: Option<&str>) -> SubagentRestorePeer {
@@ -1670,5 +1918,252 @@ mod tests {
             &[unsettled],
         ));
         assert!(!is_checkpoint_restore_isolated(None, &[]));
+    }
+
+    fn at(seconds: i64) -> DateTime<Utc> {
+        Utc.timestamp_opt(1_700_000_000 + seconds, 0)
+            .single()
+            .expect("a valid fixed instant")
+    }
+
+    fn server(command_id: &str, command: OrchestrationCommand) -> CommandEnvelope {
+        CommandEnvelope::from_server(command_id, at(10), command)
+    }
+
+    /// A live thread with one running turn.
+    fn running_view() -> OrchestrationStateView {
+        OrchestrationStateView {
+            thread: Some(ThreadState {
+                thread_id: "thread-1".to_owned(),
+                project_id: "project-1".to_owned(),
+                title: "Metrics".to_owned(),
+                provider: "replay".to_owned(),
+                ..ThreadState::default()
+            }),
+            turns: vec![TurnState {
+                run_id: "run-1".to_owned(),
+                thread_id: "thread-1".to_owned(),
+                ordinal: 1,
+                provider: "replay".to_owned(),
+                status: TurnStatus::Running,
+                ..TurnState::default()
+            }],
+            ..OrchestrationStateView::default()
+        }
+    }
+
+    fn metrics() -> TurnMetrics {
+        TurnMetrics {
+            token_usage: Some(TurnTokenUsage {
+                cached_input_tokens: Some(40),
+                ..TurnTokenUsage::complete(100, 50)
+            }),
+            timing: Some(TurnTiming {
+                first_output_ms: Some(300),
+                output_ms: Some(1000),
+            }),
+            context_usage: Some(ContextUsage::new(150, Some(1_000_000), Some(128_000))),
+            model: Some("claude-opus-5-5".to_owned()),
+        }
+    }
+
+    #[test]
+    fn turn_completion_records_metrics_on_the_turn_the_thread_and_the_event() {
+        let mut view = running_view();
+        if let Some(thread) = view.thread.as_mut() {
+            thread.activity = Some(ThreadActivityState {
+                state: ThreadActivity::Working,
+                run_id: Some("run-1".to_owned()),
+                detail: None,
+                updated_at: "2023-11-14T22:13:20.000Z".to_owned(),
+            });
+        }
+        let decision = decide(
+            &view,
+            &server(
+                "cmd-complete",
+                OrchestrationCommand::TurnComplete {
+                    thread_id: "thread-1".to_owned(),
+                    run_id: "run-1".to_owned(),
+                    summary: Some("done".to_owned()),
+                    metrics: metrics(),
+                },
+            ),
+        )
+        .expect("turn completes");
+
+        let turn = &decision.projections.turns[0];
+        assert_eq!(turn.status, TurnStatus::Completed);
+        assert_eq!(turn.token_usage, metrics().token_usage);
+        assert_eq!(turn.timing, metrics().timing);
+        assert_eq!(turn.model.as_deref(), Some("claude-opus-5-5"));
+
+        let thread = &decision.projections.threads[0];
+        assert_eq!(thread.activity, None, "the turn's activity ends with it");
+        assert_eq!(thread.context_usage, metrics().context_usage);
+        assert_eq!(thread.last_turn_timing, metrics().timing);
+        assert_eq!(thread.last_turn_token_usage, metrics().token_usage);
+
+        let payload = &decision.events[0].payload;
+        assert_eq!(payload["tokenUsage"]["inputTokens"], 100);
+        assert_eq!(payload["timing"]["firstOutputMs"], 300);
+        assert_eq!(payload["contextUsage"]["maxTokens"], 1_000_000);
+
+        // Without metrics or activity, the thread row is left alone.
+        let bare = decide(
+            &running_view(),
+            &server(
+                "cmd-bare",
+                OrchestrationCommand::TurnComplete {
+                    thread_id: "thread-1".to_owned(),
+                    run_id: "run-1".to_owned(),
+                    summary: None,
+                    metrics: TurnMetrics::default(),
+                },
+            ),
+        )
+        .expect("bare completion");
+        assert!(bare.projections.threads.is_empty());
+        assert!(bare.events[0].payload.get("tokenUsage").is_none());
+    }
+
+    #[test]
+    fn activity_and_context_usage_are_server_internal_and_update_the_thread() {
+        let activity = OrchestrationCommand::ThreadActivityUpdate {
+            thread_id: "thread-1".to_owned(),
+            run_id: "run-1".to_owned(),
+            activity: ThreadActivity::Thinking,
+            detail: None,
+        };
+        let forged = CommandEnvelope::from_client(
+            "forged",
+            crate::commands::OrchestrationActor::User,
+            at(1),
+            activity.clone(),
+        );
+        assert!(matches!(
+            decide(&running_view(), &forged),
+            Err(OrchestratorError::ServerInternalCommand { .. })
+        ));
+
+        let decision =
+            decide(&running_view(), &server("cmd-activity", activity)).expect("activity applies");
+        assert_eq!(decision.events[0].kind, EventKind::ThreadActivityUpdated);
+        let state = decision.projections.threads[0]
+            .activity
+            .clone()
+            .expect("activity recorded");
+        assert_eq!(state.state, ThreadActivity::Thinking);
+        assert_eq!(state.run_id.as_deref(), Some("run-1"));
+
+        let usage = ContextUsage::new(42_000, Some(200_000), None);
+        let decision = decide(
+            &running_view(),
+            &server(
+                "cmd-usage",
+                OrchestrationCommand::ThreadContextUsageUpdate {
+                    thread_id: "thread-1".to_owned(),
+                    run_id: Some("run-1".to_owned()),
+                    context_usage: usage,
+                },
+            ),
+        )
+        .expect("context usage applies");
+        assert_eq!(
+            decision.events[0].kind,
+            EventKind::ThreadContextUsageUpdated
+        );
+        assert_eq!(
+            decision.events[0].payload["contextUsage"]["usedTokens"],
+            42_000
+        );
+        assert_eq!(decision.projections.threads[0].context_usage, Some(usage));
+
+        // A finished turn cannot light up again.
+        let mut finished = running_view();
+        finished.turns[0].status = TurnStatus::Completed;
+        assert!(matches!(
+            decide(
+                &finished,
+                &server(
+                    "cmd-late",
+                    OrchestrationCommand::ThreadActivityUpdate {
+                        thread_id: "thread-1".to_owned(),
+                        run_id: "run-1".to_owned(),
+                        activity: ThreadActivity::Working,
+                        detail: Some("Bash".to_owned()),
+                    },
+                ),
+            ),
+            Err(OrchestratorError::InvalidTransition { .. })
+        ));
+    }
+
+    #[test]
+    fn subagent_commands_maintain_bounded_thread_summaries() {
+        let launch = |node: &str| OrchestrationCommand::SubagentLaunch {
+            parent_thread_id: "thread-1".to_owned(),
+            parent_run_id: "run-1".to_owned(),
+            node_id: node.to_owned(),
+            child_thread_id: format!("child-{node}"),
+            task: "review".to_owned(),
+            driver: Some("codex".to_owned()),
+            provider_instance_id: Some("codex:default".to_owned()),
+        };
+        let decision = decide(&running_view(), &server("cmd-launch", launch("node-1")))
+            .expect("launch applies");
+        let thread = decision.projections.threads[0].clone();
+        assert_eq!(
+            thread.subagents,
+            vec![SubagentSummary {
+                id: "node-1".to_owned(),
+                child_thread_id: Some("child-node-1".to_owned()),
+                driver: Some("codex".to_owned()),
+                provider_instance_id: Some("codex:default".to_owned()),
+                status: "running".to_owned(),
+            }]
+        );
+
+        let mut view = running_view();
+        view.thread = Some(thread);
+        let completed = decide(
+            &view,
+            &server(
+                "cmd-sub-done",
+                OrchestrationCommand::SubagentComplete {
+                    parent_thread_id: "thread-1".to_owned(),
+                    node_id: "node-1".to_owned(),
+                    status: "completed".to_owned(),
+                    summary: None,
+                },
+            ),
+        )
+        .expect("completion applies");
+        assert_eq!(
+            completed.projections.threads[0].subagents[0].status,
+            "completed"
+        );
+
+        let mut subagents = vec![SubagentSummary {
+            id: "live".to_owned(),
+            status: "running".to_owned(),
+            ..SubagentSummary::default()
+        }];
+        for index in 0..MAX_THREAD_SUBAGENTS {
+            upsert_subagent(
+                &mut subagents,
+                SubagentSummary {
+                    id: format!("done-{index}"),
+                    status: "completed".to_owned(),
+                    ..SubagentSummary::default()
+                },
+            );
+        }
+        assert_eq!(subagents.len(), MAX_THREAD_SUBAGENTS);
+        assert_eq!(
+            subagents[0].id, "live",
+            "finished entries are dropped first"
+        );
+        assert_eq!(subagents[1].id, "done-1");
     }
 }

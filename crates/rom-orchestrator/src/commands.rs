@@ -6,6 +6,36 @@
 
 use chrono::{DateTime, Utc};
 pub use rom_protocol::catalog::OrchestrationActor;
+use rom_protocol::metrics::{ContextUsage, TurnTiming, TurnTokenUsage};
+
+use crate::events::ThreadActivity;
+
+/// Local-only measurements a finished turn carries: token counts, timing, and window occupancy.
+///
+/// Every field is optional, because providers differ in what they report and a turn that
+/// failed early may have measured nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TurnMetrics {
+    /// Token counts the provider reported for the turn.
+    pub token_usage: Option<TurnTokenUsage>,
+    /// Time to first output and output duration, measured on this machine.
+    pub timing: Option<TurnTiming>,
+    /// Context-window occupancy when the turn ended.
+    pub context_usage: Option<ContextUsage>,
+    /// Model the provider reported running the turn, which can differ from the requested one.
+    pub model: Option<String>,
+}
+
+impl TurnMetrics {
+    /// True when nothing was measured.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.token_usage.is_none()
+            && self.timing.is_none()
+            && self.context_usage.is_none()
+            && self.model.is_none()
+    }
+}
 
 /// Where a command came from.
 ///
@@ -172,6 +202,8 @@ pub enum OrchestrationCommand {
         run_id: String,
         /// One-line result summary, when the provider reported one.
         summary: Option<String>,
+        /// Token, timing, and context measurements the turn produced.
+        metrics: TurnMetrics,
     },
     /// Mark a turn failed.
     TurnFail {
@@ -296,6 +328,10 @@ pub enum OrchestrationCommand {
         child_thread_id: String,
         /// Task the subagent was given.
         task: String,
+        /// Provider driver running the subagent, when known.
+        driver: Option<String>,
+        /// Provider instance running the subagent, when known.
+        provider_instance_id: Option<String>,
     },
     /// Record that a subagent finished.
     SubagentComplete {
@@ -334,6 +370,26 @@ pub enum OrchestrationCommand {
         workflow_run_id: String,
         /// Why the workflow was stopped.
         reason: Option<String>,
+    },
+    /// Server-internal: record the context-window occupancy a provider reported.
+    ThreadContextUsageUpdate {
+        /// Thread the occupancy belongs to.
+        thread_id: String,
+        /// Turn that was running when the provider reported it.
+        run_id: Option<String>,
+        /// The reported occupancy.
+        context_usage: ContextUsage,
+    },
+    /// Server-internal: record what a running turn is doing.
+    ThreadActivityUpdate {
+        /// Thread the turn belongs to.
+        thread_id: String,
+        /// Turn the activity belongs to.
+        run_id: String,
+        /// The new activity.
+        activity: ThreadActivity,
+        /// Short detail, such as the tool being run.
+        detail: Option<String>,
     },
 }
 
@@ -374,16 +430,24 @@ impl OrchestrationCommand {
             Self::SubagentCancel { .. } => "subagent.cancel",
             Self::WorkflowRunStart { .. } => "workflow.run.start",
             Self::WorkflowRunStop { .. } => "workflow.run.stop",
+            Self::ThreadContextUsageUpdate { .. } => "thread.context-usage.update",
+            Self::ThreadActivityUpdate { .. } => "thread.activity.update",
         }
     }
 
     /// True for commands only the server may issue.
     ///
-    /// These record outcomes the environment observed itself (a provider that refused a rollback),
-    /// so a client that could send one could mark work done that never happened.
+    /// These record outcomes the environment observed itself (a provider that refused a rollback,
+    /// the context occupancy or activity a provider reported), so a client that could send one
+    /// could mark work done that never happened.
     #[must_use]
     pub const fn is_server_internal(&self) -> bool {
-        matches!(self, Self::CheckpointRollbackFailed { .. })
+        matches!(
+            self,
+            Self::CheckpointRollbackFailed { .. }
+                | Self::ThreadContextUsageUpdate { .. }
+                | Self::ThreadActivityUpdate { .. }
+        )
     }
 
     /// The aggregate the command targets: the thread for thread work, the project for project work.
@@ -430,7 +494,9 @@ impl OrchestrationCommand {
             | Self::CheckpointRollback { thread_id, .. }
             | Self::CheckpointRollbackFailed { thread_id, .. }
             | Self::WorkflowRunStart { thread_id, .. }
-            | Self::WorkflowRunStop { thread_id, .. } => Some(thread_id),
+            | Self::WorkflowRunStop { thread_id, .. }
+            | Self::ThreadContextUsageUpdate { thread_id, .. }
+            | Self::ThreadActivityUpdate { thread_id, .. } => Some(thread_id),
             Self::ThreadFork {
                 source_thread_id, ..
             } => Some(source_thread_id),

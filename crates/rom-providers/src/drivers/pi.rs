@@ -84,6 +84,7 @@ fn pi_usage(frame: &Value) -> Option<TokenUsage> {
         cache_read_tokens: json_u64(usage, "cacheReadTokens").unwrap_or_default(),
         cache_write_tokens: json_u64(usage, "cacheWriteTokens").unwrap_or_default(),
         cost_usd: frame.get("costUsd").and_then(Value::as_f64),
+        reasoning_tokens: None,
     })
 }
 
@@ -283,7 +284,7 @@ impl StdioProtocol for PiProtocol {
             options: Vec::new(),
             supports_images: true,
             supports_streaming: true,
-            context_window: None,
+            ..ProviderModelInfo::default()
         }]
     }
 

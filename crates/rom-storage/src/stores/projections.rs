@@ -817,6 +817,30 @@ pub fn list_turns(connection: &Connection, thread_id: &str) -> StorageResult<Vec
     Ok(turns)
 }
 
+/// Lists every turn, across all threads, that finished at or after `since` (ISO-8601).
+///
+/// Read-only, and bounded by the window, so local usage summaries never scan unrelated history.
+pub fn list_turns_completed_since(
+    connection: &Connection,
+    since: &str,
+) -> StorageResult<Vec<Turn>> {
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT {TURN_COLUMNS} FROM orchestration_v2_projection_runs
+             WHERE completed_at IS NOT NULL AND completed_at >= ?1
+             ORDER BY completed_at ASC, run_id ASC"
+        ))
+        .sql("prepare completed turn listing")?;
+    let rows = statement
+        .query_map([since], map_turn)
+        .sql("list completed turn projections")?;
+    let mut turns = Vec::new();
+    for row in rows {
+        turns.push(row.sql("decode turn projection")?);
+    }
+    Ok(turns)
+}
+
 // ---------------------------------------------------------------- turn items
 
 /// Inserts or replaces a turn item row. Count columns are maintained by triggers.

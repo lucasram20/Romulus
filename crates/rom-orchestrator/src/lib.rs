@@ -26,7 +26,9 @@ pub mod state;
 pub mod stream;
 pub mod worker;
 
-pub use commands::{CommandEnvelope, CommandOrigin, OrchestrationActor, OrchestrationCommand};
+pub use commands::{
+    CommandEnvelope, CommandOrigin, OrchestrationActor, OrchestrationCommand, TurnMetrics,
+};
 pub use decider::{
     DecisionOutput, SHARED_WORKSPACE_RESTORE_MESSAGE, SubagentRestorePeer, decide,
     is_checkpoint_restore_isolated, is_stopped_subagent_status,
@@ -34,11 +36,12 @@ pub use decider::{
 pub use effects::{EffectKind, EffectRequest};
 pub use engine::{EngineConfig, OrchestrationEngine, inert_engine};
 pub use error::{OrchestratorError, OrchestratorResult};
-pub use events::{DomainEvent, EventKind, TurnItemStatus, TurnStatus, iso8601};
+pub use events::{DomainEvent, EventKind, ThreadActivity, TurnItemStatus, TurnStatus, iso8601};
+pub use rom_protocol::metrics::{ContextUsage, SubagentSummary, TurnTiming, TurnTokenUsage};
 pub use sink::{AppliedCommit, CommitOutcome, CommittedEvent, EventSink};
 pub use state::{
-    CheckpointState, OrchestrationStateView, ProjectState, ProjectionDelta, ThreadState,
-    TurnItemState, TurnState,
+    CheckpointState, OrchestrationStateView, ProjectState, ProjectionDelta, ThreadActivityState,
+    ThreadState, TurnItemState, TurnState,
 };
 pub use stream::{
     Coalescer, DEFAULT_MAX_SHELL_CHANGES, DeltaField, LiveEvent, LiveEventKind, LiveStreamHub,

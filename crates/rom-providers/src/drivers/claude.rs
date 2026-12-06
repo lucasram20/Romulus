@@ -134,13 +134,57 @@ fn prompt_content(request: &TurnRequest) -> Value {
 
 fn parse_usage(frame: &Value) -> Option<TokenUsage> {
     let usage = frame.get("usage")?;
+    let cache_read = json_u64(usage, "cache_read_input_tokens").unwrap_or_default();
+    let cache_write = json_u64(usage, "cache_creation_input_tokens")
+        .or_else(|| json_u64(usage, "cache_write_input_tokens"))
+        .unwrap_or_default();
+    let uncached_input = json_u64(usage, "input_tokens").unwrap_or_default();
     Some(TokenUsage {
-        input_tokens: json_u64(usage, "input_tokens").unwrap_or_default(),
+        // Anthropic counts cache reads and writes apart from `input_tokens`; fold them in.
+        input_tokens: uncached_input
+            .saturating_add(cache_read)
+            .saturating_add(cache_write),
         output_tokens: json_u64(usage, "output_tokens").unwrap_or_default(),
-        cache_read_tokens: json_u64(usage, "cache_read_input_tokens").unwrap_or_default(),
-        cache_write_tokens: json_u64(usage, "cache_write_input_tokens").unwrap_or_default(),
+        cache_read_tokens: cache_read,
+        cache_write_tokens: cache_write,
         cost_usd: frame.get("total_cost_usd").and_then(Value::as_f64),
+        reasoning_tokens: None,
     })
+}
+
+/// Tokens one Anthropic request occupies in the context window: the prompt, cached or not,
+/// plus the reply.
+fn context_tokens(usage: &Value) -> Option<u64> {
+    let input = json_u64(usage, "input_tokens")?;
+    Some(
+        [
+            json_u64(usage, "cache_read_input_tokens"),
+            json_u64(usage, "cache_creation_input_tokens"),
+            json_u64(usage, "output_tokens"),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(input, u64::saturating_add),
+    )
+}
+
+/// Context window and output cap from a `result` frame's `modelUsage`, preferring `model`.
+fn model_usage_limits(frame: &Value, model: Option<&str>) -> (Option<u64>, Option<u64>) {
+    let Some(entries) = frame.get("modelUsage").and_then(Value::as_object) else {
+        return (None, None);
+    };
+    let entry = model.and_then(|model| entries.get(model)).or_else(|| {
+        entries
+            .values()
+            .max_by_key(|entry| json_u64(entry, "contextWindow").unwrap_or_default())
+    });
+    let Some(entry) = entry else {
+        return (None, None);
+    };
+    (
+        json_u64(entry, "contextWindow").filter(|tokens| *tokens > 0),
+        json_u64(entry, "maxOutputTokens").filter(|tokens| *tokens > 0),
+    )
 }
 
 fn parse_content_blocks(content: &Value, turn_id: &str) -> Vec<ProviderEvent> {
@@ -259,7 +303,11 @@ fn parse_control_request(frame: &Value, turn_id: &str) -> Vec<ProviderEvent> {
     }]
 }
 
-fn parse_result(frame: &Value, turn_id: &str) -> ProviderResult<Vec<ProviderEvent>> {
+fn parse_result(
+    frame: &Value,
+    turn_id: &str,
+    context: Option<(u64, Option<&str>)>,
+) -> ProviderResult<Vec<ProviderEvent>> {
     let subtype = json_string(frame, "subtype").unwrap_or_default();
     let is_error = frame
         .get("is_error")
@@ -280,17 +328,32 @@ fn parse_result(frame: &Value, turn_id: &str) -> ProviderResult<Vec<ProviderEven
             recoverable: subtype == "error_max_turns",
         }]);
     }
-    Ok(vec![ProviderEvent::TurnCompleted {
+    let mut events = Vec::with_capacity(2);
+    if let Some((used, model)) = context {
+        let (size, max_output) = model_usage_limits(frame, model);
+        events.push(ProviderEvent::ContextUsage {
+            turn_id: turn_id.to_string(),
+            used,
+            size,
+            max_output,
+        });
+    }
+    events.push(ProviderEvent::TurnCompleted {
         turn_id: turn_id.to_string(),
         stop_reason: json_string(frame, "stop_reason").or(Some(subtype)),
         usage,
-    }])
+    });
+    Ok(events)
 }
 
 /// Pure `stream-json` frame parser for the Claude Code CLI.
 #[derive(Debug, Default)]
 pub struct ClaudeStreamParser {
     external_session_id: Option<String>,
+    /// Context tokens of the latest main-agent request, reported when the turn ends.
+    last_context_tokens: Option<u64>,
+    /// Model of the latest main-agent request, used to pick its `modelUsage` entry.
+    last_model: Option<String>,
 }
 
 impl ClaudeStreamParser {
@@ -347,8 +410,19 @@ impl FrameParser for ClaudeStreamParser {
                 Ok(events)
             }
             "assistant" => {
-                let content = frame
-                    .get("message")
+                let message = frame.get("message");
+                // Subagent messages carry a `parent_tool_use_id`; only the main agent fills
+                // the thread's context window.
+                let main_agent = frame.get("parent_tool_use_id").is_none_or(Value::is_null);
+                if main_agent && let Some(message) = message {
+                    if let Some(tokens) = message.get("usage").and_then(context_tokens) {
+                        self.last_context_tokens = Some(tokens);
+                    }
+                    if let Some(model) = json_string(message, "model") {
+                        self.last_model = Some(model);
+                    }
+                }
+                let content = message
                     .and_then(|message| message.get("content"))
                     .cloned()
                     .unwrap_or(Value::Null);
@@ -371,7 +445,13 @@ impl FrameParser for ClaudeStreamParser {
             "control_request" => Ok(parse_control_request(frame, context.turn_id)),
             "control_response" => Ok(Vec::new()),
             "stream_event" => Ok(parse_stream_event(frame, context.turn_id)),
-            "result" => parse_result(frame, context.turn_id),
+            "result" => {
+                let main_context = self
+                    .last_context_tokens
+                    .take()
+                    .map(|used| (used, self.last_model.as_deref()));
+                parse_result(frame, context.turn_id, main_context)
+            }
             other => {
                 tracing::debug!(
                     target: "rom_providers::drivers::claude",
@@ -455,7 +535,7 @@ impl StdioProtocol for ClaudeProtocol {
             options: Vec::new(),
             supports_images: true,
             supports_streaming: true,
-            context_window: None,
+            ..ProviderModelInfo::default()
         }]
     }
 
@@ -713,5 +793,104 @@ mod tests {
             decide_claude_process_action(&existing, &updated_mode, true, false, true),
             ClaudeProcessAction::ReplaceProcess
         );
+    }
+
+    fn context() -> FrameContext<'static> {
+        FrameContext {
+            session_id: "s-1",
+            turn_id: "t-1",
+        }
+    }
+
+    #[test]
+    fn claude_usage_folds_cache_reads_and_writes_into_input() {
+        let usage = parse_usage(&json!({
+            "total_cost_usd": 0.5,
+            "usage": {
+                "input_tokens": 10,
+                "cache_read_input_tokens": 900,
+                "cache_creation_input_tokens": 90,
+                "output_tokens": 40
+            }
+        }))
+        .expect("usage");
+        assert_eq!(usage.input_tokens, 1000);
+        assert_eq!(usage.cache_read_tokens, 900);
+        assert_eq!(usage.cache_write_tokens, 90);
+        assert_eq!(usage.output_tokens, 40);
+        assert_eq!(usage.cost_usd, Some(0.5));
+        assert!(parse_usage(&json!({})).is_none());
+
+        let wire = usage.to_turn_token_usage();
+        assert_eq!(wire.input_tokens, 1000);
+        assert_eq!(wire.cached_input_tokens, Some(900));
+        assert_eq!(wire.cache_creation_tokens, Some(90));
+    }
+
+    #[test]
+    fn claude_result_reports_main_agent_context_and_model_limits() {
+        let mut parser = ClaudeStreamParser::new();
+        let assistant = json!({
+            "type": "assistant",
+            "parent_tool_use_id": null,
+            "message": {
+                "model": "claude-opus-5-5",
+                "content": [{ "type": "text", "text": "done" }],
+                "usage": {
+                    "input_tokens": 5,
+                    "cache_read_input_tokens": 50_000,
+                    "cache_creation_input_tokens": 2_000,
+                    "output_tokens": 995
+                }
+            }
+        });
+        parser
+            .parse_frame(&assistant, &context())
+            .expect("assistant");
+        // A subagent request never replaces the main agent's context occupancy.
+        let subagent = json!({
+            "type": "assistant",
+            "parent_tool_use_id": "toolu_task",
+            "message": {
+                "model": "claude-haiku-5-5",
+                "content": [],
+                "usage": { "input_tokens": 1, "output_tokens": 1 }
+            }
+        });
+        parser.parse_frame(&subagent, &context()).expect("subagent");
+
+        let result = json!({
+            "type": "result",
+            "subtype": "success",
+            "usage": { "input_tokens": 5, "output_tokens": 995 },
+            "modelUsage": {
+                "claude-haiku-5-5": { "contextWindow": 200_000, "maxOutputTokens": 64_000 },
+                "claude-opus-5-5": { "contextWindow": 1_000_000, "maxOutputTokens": 128_000 }
+            }
+        });
+        let events = parser.parse_frame(&result, &context()).expect("result");
+        assert_eq!(
+            events.first(),
+            Some(&ProviderEvent::ContextUsage {
+                turn_id: "t-1".to_string(),
+                used: 53_000,
+                size: Some(1_000_000),
+                max_output: Some(128_000),
+            })
+        );
+        assert!(matches!(
+            events.get(1),
+            Some(ProviderEvent::TurnCompleted { .. })
+        ));
+
+        // The occupancy is consumed by the result, so a bare result reports no context.
+        let bare = parser
+            .parse_frame(&result, &context())
+            .expect("bare result");
+        assert_eq!(bare.len(), 1);
+        assert!(matches!(
+            bare.first(),
+            Some(ProviderEvent::TurnCompleted { .. })
+        ));
     }
 }

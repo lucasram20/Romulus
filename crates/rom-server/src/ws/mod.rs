@@ -7,6 +7,7 @@ pub(crate) mod git_terminal;
 pub(crate) mod orchestration;
 pub(crate) mod providers_runtime;
 mod streams;
+pub(crate) mod turn_events;
 
 use axum::Json;
 use axum::Router;

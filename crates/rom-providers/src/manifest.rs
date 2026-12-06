@@ -7,6 +7,7 @@
 //! `pingdotgg/t3code` manifest.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -263,17 +264,7 @@ impl ModelManifest {
         provider: &str,
         alias: &str,
     ) -> Option<&'a ManifestModel> {
-        let catalog = self.providers.get(provider)?;
-        catalog
-            .models
-            .iter()
-            .find(|model| model.slug == alias)
-            .or_else(|| {
-                catalog
-                    .models
-                    .iter()
-                    .find(|model| model.aliases.iter().any(|candidate| candidate == alias))
-            })
+        find_catalog_model(self.providers.get(provider)?, alias)
     }
 
     /// Interactive option specs declared by a model's profile.
@@ -307,21 +298,257 @@ impl ModelManifest {
         catalog
             .models
             .iter()
-            .map(|model| ProviderModelInfo {
-                id: model.slug.clone(),
-                label: Some(model.name.clone()),
-                options: self.model_options(provider, &model.slug),
-                supports_images: model.adapter.as_ref().is_some_and(adapter_supports_images),
-                supports_streaming: true,
-                context_window: model
-                    .profile
-                    .as_ref()
-                    .and_then(|profile| catalog.profiles.get(profile))
-                    .and_then(|profile| profile.adapter.as_ref())
-                    .and_then(fixed_context_window_tokens),
+            .map(|model| {
+                let mut info = ProviderModelInfo {
+                    id: model.slug.clone(),
+                    label: Some(model.name.clone()),
+                    options: self.model_options(provider, &model.slug),
+                    supports_images: model.adapter.as_ref().is_some_and(adapter_supports_images),
+                    supports_streaming: true,
+                    ..ProviderModelInfo::default()
+                };
+                catalog_model_limits(catalog, model, None).fill_missing(&mut info);
+                info
             })
             .collect()
     }
+
+    /// Token limits one catalog records for `slug` (or one of its aliases).
+    ///
+    /// `selected_context_window` picks an entry of a `contextWindowTokens` option map such as
+    /// `{ "200k": 200000, "1m": 1000000 }`. Without a selection, the profile's default
+    /// `contextWindow` option applies, then `1m`, then `200k`. A slug carrying a context-window
+    /// model suffix (`claude-opus-4-6[1m]`) selects the option that suffix stands for.
+    pub fn model_limits(
+        &self,
+        provider: &str,
+        slug: &str,
+        selected_context_window: Option<&str>,
+    ) -> Option<ModelContextLimits> {
+        let catalog = self.providers.get(provider)?;
+        let slug = slug.trim();
+        let (model, suffix_option) = match find_catalog_model(catalog, slug) {
+            Some(model) => (model, None),
+            None => {
+                let (base, suffix) = split_model_suffix(slug)?;
+                let model = find_catalog_model(catalog, base)?;
+                let option = model_profile(catalog, model)
+                    .and_then(|profile| profile.adapter.as_ref())
+                    .and_then(|adapter| context_option_for_suffix(adapter, suffix));
+                (model, option)
+            }
+        };
+        let selected = selected_context_window.or(suffix_option.as_deref());
+        let limits = catalog_model_limits(catalog, model, selected);
+        (!limits.is_empty()).then_some(limits)
+    }
+
+    /// Token limits for `slug`, looked up in `provider` first and then in every other catalog.
+    ///
+    /// The fallback lets drivers that share models (an ACP agent serving Claude models, Grok
+    /// Build serving the Grok models Cursor lists) resolve the same catalog limits.
+    pub fn resolve_limits(
+        &self,
+        provider: &str,
+        slug: &str,
+        selected_context_window: Option<&str>,
+    ) -> Option<ModelContextLimits> {
+        self.model_limits(provider, slug, selected_context_window)
+            .or_else(|| {
+                self.providers
+                    .keys()
+                    .filter(|key| key.as_str() != provider)
+                    .find_map(|key| self.model_limits(key, slug, selected_context_window))
+            })
+    }
+}
+
+/// Option id of the context-window selector in profile option descriptors.
+pub const CONTEXT_WINDOW_OPTION_ID: &str = "contextWindow";
+
+/// Token limits the offline catalog records for one model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelContextLimits {
+    /// Context window size in tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    /// Largest prompt the model accepts, when it differs from the context window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_tokens: Option<u64>,
+    /// Largest response the model may produce.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    /// True when output tokens count against the context window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_output_budget: Option<bool>,
+}
+
+impl ModelContextLimits {
+    /// True when the catalog recorded no limit at all.
+    pub fn is_empty(&self) -> bool {
+        self.context_window.is_none()
+            && self.max_input_tokens.is_none()
+            && self.max_output_tokens.is_none()
+            && self.shared_output_budget.is_none()
+    }
+
+    /// Keeps every field already set and fills the rest from `fallback`.
+    fn or(self, fallback: Self) -> Self {
+        Self {
+            context_window: self.context_window.or(fallback.context_window),
+            max_input_tokens: self.max_input_tokens.or(fallback.max_input_tokens),
+            max_output_tokens: self.max_output_tokens.or(fallback.max_output_tokens),
+            shared_output_budget: self.shared_output_budget.or(fallback.shared_output_budget),
+        }
+    }
+
+    /// Copies the limits into a model row without overwriting values a live driver reported.
+    pub fn fill_missing(&self, model: &mut ProviderModelInfo) {
+        model.context_window = model.context_window.or(self.context_window);
+        model.max_input_tokens = model.max_input_tokens.or(self.max_input_tokens);
+        model.max_output_tokens = model.max_output_tokens.or(self.max_output_tokens);
+        model.shared_output_budget = model.shared_output_budget.or(self.shared_output_budget);
+    }
+}
+
+/// The bundled manifest, parsed once per process.
+pub fn bundled_manifest() -> Option<&'static ModelManifest> {
+    static BUNDLED: OnceLock<Option<ModelManifest>> = OnceLock::new();
+    BUNDLED
+        .get_or_init(|| ModelManifest::bundled().ok())
+        .as_ref()
+}
+
+/// Resolves catalog token limits for one model from the bundled offline manifest.
+///
+/// `driver_key` is the manifest catalog key (`claudeAgent`, `codex`, `antigravity`, ...); other
+/// catalogs are searched when it does not list the slug.
+pub fn resolve_model_limits(
+    driver_key: &str,
+    slug: &str,
+    selected_context_window_option: Option<&str>,
+) -> Option<ModelContextLimits> {
+    bundled_manifest()?.resolve_limits(driver_key, slug, selected_context_window_option)
+}
+
+/// Finds a catalog model by slug, then by alias.
+fn find_catalog_model<'a>(catalog: &'a ProviderCatalog, slug: &str) -> Option<&'a ManifestModel> {
+    catalog
+        .models
+        .iter()
+        .find(|model| model.slug == slug)
+        .or_else(|| {
+            catalog
+                .models
+                .iter()
+                .find(|model| model.aliases.iter().any(|candidate| candidate == slug))
+        })
+}
+
+fn model_profile<'a>(
+    catalog: &'a ProviderCatalog,
+    model: &ManifestModel,
+) -> Option<&'a ManifestModelProfile> {
+    model
+        .profile
+        .as_ref()
+        .and_then(|profile| catalog.profiles.get(profile))
+}
+
+/// Merges model-level adapter limits over the limits its profile declares.
+fn catalog_model_limits(
+    catalog: &ProviderCatalog,
+    model: &ManifestModel,
+    selected_context_window: Option<&str>,
+) -> ModelContextLimits {
+    let profile = model_profile(catalog, model);
+    let default_option = profile.and_then(default_context_window_option);
+    let own = adapter_limits(
+        model.adapter.as_ref(),
+        selected_context_window,
+        default_option,
+    );
+    let inherited = adapter_limits(
+        profile.and_then(|profile| profile.adapter.as_ref()),
+        selected_context_window,
+        default_option,
+    );
+    own.or(inherited)
+}
+
+/// The option a profile marks `isDefault` in its `contextWindow` selector.
+fn default_context_window_option(profile: &ManifestModelProfile) -> Option<&str> {
+    profile
+        .capabilities
+        .as_ref()?
+        .option_descriptors
+        .iter()
+        .find(|descriptor| descriptor.id == CONTEXT_WINDOW_OPTION_ID)?
+        .options
+        .iter()
+        .find(|choice| choice.is_default == Some(true))
+        .map(|choice| choice.id.as_str())
+}
+
+/// Reads the limit fields of every `adapter.<tool>` block, first declaration winning.
+fn adapter_limits(
+    adapter: Option<&Value>,
+    selected_context_window: Option<&str>,
+    default_option: Option<&str>,
+) -> ModelContextLimits {
+    let Some(tools) = adapter.and_then(Value::as_object) else {
+        return ModelContextLimits::default();
+    };
+    let field = |key: &str| tools.values().find_map(|tool| tool.get(key)?.as_u64());
+    ModelContextLimits {
+        context_window: tools
+            .values()
+            .find_map(|tool| tool.get("fixedContextWindowTokens")?.as_u64())
+            .or_else(|| {
+                tools.values().find_map(|tool| {
+                    let options = tool.get("contextWindowTokens")?.as_object()?;
+                    [
+                        selected_context_window,
+                        default_option,
+                        Some("1m"),
+                        Some("200k"),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|option| options.get(option)?.as_u64())
+                })
+            }),
+        max_input_tokens: field("maxInputTokens"),
+        max_output_tokens: field("maxOutputTokens"),
+        shared_output_budget: tools
+            .values()
+            .find_map(|tool| tool.get("sharedOutputBudget")?.as_bool()),
+    }
+}
+
+/// Splits `claude-opus-4-6[1m]` into `claude-opus-4-6` and `[1m]`.
+fn split_model_suffix(slug: &str) -> Option<(&str, &str)> {
+    if !slug.ends_with(']') {
+        return None;
+    }
+    let open = slug.rfind('[')?;
+    if open == 0 {
+        return None;
+    }
+    Some(slug.split_at(open))
+}
+
+/// The context-window option whose `modelSuffixes.contextWindow` entry equals `suffix`.
+fn context_option_for_suffix(adapter: &Value, suffix: &str) -> Option<String> {
+    adapter.as_object()?.values().find_map(|tool| {
+        tool.get("modelSuffixes")?
+            .get(CONTEXT_WINDOW_OPTION_ID)?
+            .as_object()?
+            .iter()
+            .find(|(_, value)| value.as_str() == Some(suffix))
+            .map(|(option, _)| option.clone())
+    })
 }
 
 /// Builds the interactive option spec for one descriptor, if it is enumerable.
@@ -354,14 +581,6 @@ fn option_spec_from_descriptor(descriptor: &ManifestOptionDescriptor) -> Option<
 
 fn adapter_supports_images(adapter: &Value) -> bool {
     adapter.get("supportsImages").and_then(Value::as_bool) == Some(true)
-}
-
-fn fixed_context_window_tokens(adapter: &Value) -> Option<u64> {
-    adapter.as_object()?.values().find_map(|driver| {
-        driver
-            .get("fixedContextWindowTokens")
-            .and_then(Value::as_u64)
-    })
 }
 
 /// Truth table for the remote refresh gate: only `"true"`/`"1"` enable it.
@@ -450,5 +669,218 @@ mod tests {
             .resolve_model_alias("cursor", "composer-2")
             .expect("retired composer-2 alias resolves to composer-2.5");
         assert_eq!(retired.slug, "composer-2.5");
+    }
+
+    fn window(
+        manifest: &ModelManifest,
+        provider: &str,
+        slug: &str,
+        option: Option<&str>,
+    ) -> Option<u64> {
+        manifest
+            .model_limits(provider, slug, option)
+            .and_then(|limits| limits.context_window)
+    }
+
+    #[test]
+    fn antigravity_cli_acp_models_resolve_full_1m_windows() {
+        let manifest = ModelManifest::bundled().expect("bundled manifest must parse");
+        for slug in [
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-4-hydrogen",
+            "orchestrator-neon",
+            "orchestrator-carbon",
+            "orchestrator-argon",
+        ] {
+            let limits = manifest
+                .model_limits("antigravity", slug, None)
+                .expect("antigravity model limits");
+            assert_eq!(limits.context_window, Some(1_048_576), "{slug}");
+            assert_eq!(limits.max_output_tokens, Some(65_536), "{slug}");
+            assert_eq!(limits.shared_output_budget, Some(true), "{slug}");
+        }
+        for slug in ["claude-opus-5-5", "claude-sonnet-5-5"] {
+            let limits = manifest
+                .model_limits("antigravity", slug, None)
+                .expect("antigravity claude limits");
+            assert_eq!(limits.context_window, Some(1_000_000), "{slug}");
+            assert_eq!(limits.max_output_tokens, Some(128_000), "{slug}");
+            assert_eq!(limits.shared_output_budget, None, "{slug}");
+        }
+
+        let models = manifest.provider_models("antigravity");
+        let full_windows = models
+            .iter()
+            .filter(|model| {
+                model
+                    .context_window
+                    .is_some_and(|tokens| tokens >= 1_000_000)
+            })
+            .count();
+        assert_eq!(full_windows, 8);
+        // The consumer GUI app's 512K cap never leaks into the CLI ACP catalog.
+        assert!(
+            models
+                .iter()
+                .all(|model| model.context_window != Some(524_288))
+        );
+        for slug in manifest.current_models_for_provider("antigravity") {
+            assert!(
+                manifest.resolve_model_alias("antigravity", slug).is_some(),
+                "{slug}"
+            );
+        }
+    }
+
+    #[test]
+    fn claude_option_map_models_resolve_selected_and_default_windows() {
+        let manifest = ModelManifest::bundled().expect("bundled manifest must parse");
+        // `opus-4-6` marks 1m as its default option, `sonnet-4-6` marks 200k.
+        assert_eq!(
+            window(&manifest, "claudeAgent", "claude-opus-4-6", None),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            window(&manifest, "claudeAgent", "claude-sonnet-4-6", None),
+            Some(200_000)
+        );
+        assert_eq!(
+            window(&manifest, "claudeAgent", "claude-sonnet-4-6", Some("1m")),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            window(&manifest, "claudeAgent", "claude-opus-4-6", Some("200k")),
+            Some(200_000)
+        );
+        // An unknown selection falls back to the default option.
+        assert_eq!(
+            window(&manifest, "claudeAgent", "claude-sonnet-4-6", Some("2m")),
+            Some(200_000)
+        );
+        // The `[1m]` model suffix and aliases select through the same option map.
+        assert_eq!(
+            window(&manifest, "claudeAgent", "claude-sonnet-4-6[1m]", None),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            window(&manifest, "claudeAgent", "sonnet-4.6", None),
+            Some(200_000)
+        );
+        assert_eq!(window(&manifest, "claudeAgent", "[1m]", None), None);
+
+        let models = manifest.provider_models("claudeAgent");
+        let hydrated = |id: &str| {
+            models
+                .iter()
+                .find(|model| model.id == id)
+                .and_then(|model| model.context_window)
+        };
+        assert_eq!(hydrated("claude-opus-4-6"), Some(1_000_000));
+        assert_eq!(hydrated("claude-sonnet-4-6"), Some(200_000));
+
+        for slug in [
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-opus-5",
+            "claude-sonnet-5",
+        ] {
+            let limits = manifest
+                .model_limits("claudeAgent", slug, None)
+                .expect("claude limits");
+            assert_eq!(limits.context_window, Some(1_000_000), "{slug}");
+            assert_eq!(limits.max_output_tokens, Some(128_000), "{slug}");
+        }
+    }
+
+    #[test]
+    fn codex_catalog_defaults_cover_every_current_model() {
+        let manifest = ModelManifest::bundled().expect("bundled manifest must parse");
+        assert_eq!(
+            manifest.model_limits("codex", "gpt-6-astra", None),
+            Some(ModelContextLimits {
+                context_window: Some(272_000),
+                max_input_tokens: Some(922_000),
+                max_output_tokens: Some(128_000),
+                shared_output_budget: None,
+            })
+        );
+        assert_eq!(
+            window(&manifest, "codex", "gpt-6.1-sol", None),
+            Some(500_000)
+        );
+        assert_eq!(
+            window(&manifest, "codex", "gpt-6-luna", None),
+            Some(272_000)
+        );
+        for slug in manifest.current_models_for_provider("codex") {
+            assert!(
+                manifest.resolve_model_alias("codex", slug).is_some(),
+                "{slug}"
+            );
+        }
+        // Models without catalog limits stay honest: no window is invented.
+        assert_eq!(
+            manifest.model_limits("codex", "gpt-daybreak-blue-latest", None),
+            None
+        );
+    }
+
+    #[test]
+    fn cursor_and_grok_models_resolve_catalog_windows() {
+        let manifest = ModelManifest::bundled().expect("bundled manifest must parse");
+        assert_eq!(
+            window(&manifest, "cursor", "composer-2.5", None),
+            Some(200_000)
+        );
+        assert_eq!(window(&manifest, "cursor", "composer", None), Some(200_000));
+        assert_eq!(
+            window(&manifest, "cursor", "composer-1.5", None),
+            Some(200_000)
+        );
+        for slug in ["grok-4.7", "grok-4.6", "grok-4.5"] {
+            assert_eq!(
+                window(&manifest, "cursor", slug, None),
+                Some(256_000),
+                "{slug}"
+            );
+        }
+        // Grok Build has no catalog of its own and falls back to the Cursor entries.
+        assert_eq!(
+            manifest
+                .resolve_limits("grok", "grok-4.7", None)
+                .and_then(|limits| limits.context_window),
+            Some(256_000)
+        );
+        assert_eq!(
+            resolve_model_limits("grok", "grok-4.5", None).and_then(|limits| limits.context_window),
+            Some(256_000)
+        );
+        assert!(
+            manifest
+                .resolve_limits("cursor", "not-a-model", None)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn catalog_limits_never_overwrite_live_values() {
+        let limits = ModelContextLimits {
+            context_window: Some(1_000_000),
+            max_input_tokens: None,
+            max_output_tokens: Some(128_000),
+            shared_output_budget: Some(false),
+        };
+        let mut live = ProviderModelInfo {
+            id: "live".to_string(),
+            context_window: Some(400_000),
+            ..ProviderModelInfo::default()
+        };
+        limits.fill_missing(&mut live);
+        assert_eq!(live.context_window, Some(400_000));
+        assert_eq!(live.max_output_tokens, Some(128_000));
+        assert_eq!(live.shared_output_budget, Some(false));
+        assert!(ModelContextLimits::default().is_empty());
+        assert!(!limits.is_empty());
     }
 }

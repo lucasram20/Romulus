@@ -1696,6 +1696,50 @@ fn project_soft_delete_hides_it_from_the_active_list() {
         .expect("exercise project soft deletion");
 }
 
+#[test]
+fn turn_metrics_live_in_the_payload_and_completed_turns_list_by_window() {
+    let engine = StorageEngine::open_in_memory().expect("open an in-memory database");
+    // Optional local metrics ride in `payload_json`, so no schema change is needed to keep them.
+    let metrics_payload = r#"{"userMessageId":"message-1","turnTokenUsage":{"usageScope":"main_agent","usageStatus":"complete","inputTokens":12,"outputTokens":4,"hasSubagents":false},"timing":{"firstOutputMs":120,"outputMs":900},"model":"gpt-6-astra"}"#;
+    let finished = |run_id: &str, ordinal: i64, completed_at: &str| projections::Turn {
+        run_id: run_id.to_owned(),
+        ordinal,
+        status: "completed".to_owned(),
+        completed_at: Some(completed_at.to_owned()),
+        payload_json: metrics_payload.to_owned(),
+        ..sample_turn()
+    };
+    engine
+        .with_write_tx(|connection| {
+            projections::upsert_project(connection, &sample_project())?;
+            projections::upsert_v2_thread(connection, &sample_v2_thread())?;
+            projections::upsert_turn(connection, &sample_turn())?;
+            projections::upsert_turn(connection, &finished("turn-early", 2, TS))?;
+            projections::upsert_turn(connection, &finished("turn-late", 3, TS_LATER_STILL))?;
+            Ok(())
+        })
+        .expect("seed turns");
+
+    let recent = engine
+        .read(|connection| projections::list_turns_completed_since(connection, TS_LATER))
+        .expect("list recent turns");
+    assert_eq!(
+        recent
+            .iter()
+            .map(|turn| turn.run_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["turn-late"],
+        "running turns and turns before the window are excluded"
+    );
+    assert_eq!(recent[0].payload_json, metrics_payload);
+
+    let all = engine
+        .read(|connection| projections::list_turns_completed_since(connection, TS))
+        .expect("list every finished turn");
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].run_id, "turn-early", "oldest first");
+}
+
 // ---------------------------------------------------------------- settings files
 
 #[test]

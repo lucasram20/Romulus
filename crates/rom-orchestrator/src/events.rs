@@ -5,6 +5,7 @@
 //! wire contracts follow; the type discriminant next to them is typed.
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The concrete type of a domain event.
@@ -34,6 +35,10 @@ pub enum EventKind {
     ThreadDeleted,
     /// A thread title changed.
     ThreadTitleUpdated,
+    /// A provider reported how much of the context window a thread occupies.
+    ThreadContextUsageUpdated,
+    /// A running turn started thinking, working, or waiting.
+    ThreadActivityUpdated,
     /// A turn was accepted.
     RunCreated,
     /// A turn moved between lifecycle states.
@@ -83,6 +88,8 @@ impl EventKind {
             Self::ThreadSnoozed => "thread.snoozed",
             Self::ThreadDeleted => "thread.deleted",
             Self::ThreadTitleUpdated => "thread.title.updated",
+            Self::ThreadContextUsageUpdated => "thread.context-usage.updated",
+            Self::ThreadActivityUpdated => "thread.activity.updated",
             Self::RunCreated => "run.created",
             Self::RunUpdated => "run.updated",
             Self::TurnItemStarted => "turn-item.started",
@@ -147,6 +154,46 @@ impl DomainEvent {
 #[must_use]
 pub fn iso8601(instant: DateTime<Utc>) -> String {
     instant.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// What a running turn is doing right now, as activity indicators show it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThreadActivity {
+    /// No turn is producing anything.
+    #[default]
+    Idle,
+    /// The provider is reasoning.
+    Thinking,
+    /// The provider is writing output or running tools.
+    Working,
+    /// The turn is blocked on the user, such as a permission answer.
+    Waiting,
+}
+
+impl ThreadActivity {
+    /// Wire name of the activity.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Thinking => "thinking",
+            Self::Working => "working",
+            Self::Waiting => "waiting",
+        }
+    }
+
+    /// Decodes a wire name, or `None` for a value this build does not know.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "idle" => Self::Idle,
+            "thinking" => Self::Thinking,
+            "working" => Self::Working,
+            "waiting" => Self::Waiting,
+            _ => return None,
+        })
+    }
 }
 
 /// Lifecycle of one turn.
