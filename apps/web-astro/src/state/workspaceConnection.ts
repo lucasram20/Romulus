@@ -11,7 +11,6 @@ import {
   workspaceStore,
   type ThreadContextUsageSnapshot,
   type ThreadLinkedItem,
-  type ThreadSubagentSummary,
   type ThreadTurnTimingSnapshot,
 } from "~/state/workspaceStore";
 import type { ThreadGoal } from "~/state/threadControls";
@@ -47,12 +46,27 @@ export interface ShellSnapshotLike {
     readonly pendingBackgroundTasks?: ReadonlyArray<PendingBackgroundTaskLike>;
     readonly worktreePath?: string | null;
     readonly providerDriver?: string | null;
+    readonly provider?: string | null;
+    readonly defaultProvider?: string | null;
     readonly providerInstanceId?: string | null;
     readonly model?: string | null;
+    readonly activity?: string | null;
     readonly contextWindowOption?: "1m" | "200k" | null;
-    readonly contextUsage?: ThreadContextUsageSnapshot | null;
+    readonly contextUsage?:
+      | (ThreadContextUsageSnapshot & {
+          readonly cachedInputTokens?: number | null;
+        })
+      | null;
+    readonly timing?: ThreadTurnTimingSnapshot | null;
     readonly lastTurnTiming?: ThreadTurnTimingSnapshot | null;
-    readonly subagents?: ReadonlyArray<ThreadSubagentSummary> | null;
+    readonly subagents?: ReadonlyArray<{
+      readonly id: string;
+      readonly provider?: string | null;
+      readonly driver?: string | null;
+      readonly providerInstanceId?: string | null;
+      readonly displayName?: string | null;
+      readonly status: string;
+    }> | null;
     readonly goal?: ThreadGoal | null;
     readonly pullRequests?: ReadonlyArray<ThreadLinkedItem>;
     readonly issues?: ReadonlyArray<ThreadLinkedItem>;
@@ -115,7 +129,14 @@ export async function hydrateWorkspaceFromServer(
           ? { pendingBackgroundTasks: thread.pendingBackgroundTasks }
           : {}),
         ...(thread.worktreePath !== undefined ? { worktreePath: thread.worktreePath } : {}),
-        ...(thread.providerDriver !== undefined ? { providerDriver: thread.providerDriver } : {}),
+        ...(thread.providerDriver !== undefined ||
+        thread.provider !== undefined ||
+        thread.defaultProvider !== undefined
+          ? {
+              providerDriver:
+                thread.providerDriver ?? thread.provider ?? thread.defaultProvider ?? null,
+            }
+          : {}),
         ...(thread.providerInstanceId !== undefined
           ? { providerInstanceId: thread.providerInstanceId }
           : {}),
@@ -123,9 +144,55 @@ export async function hydrateWorkspaceFromServer(
         ...(thread.contextWindowOption !== undefined
           ? { contextWindowOption: thread.contextWindowOption }
           : {}),
-        ...(thread.contextUsage !== undefined ? { contextUsage: thread.contextUsage } : {}),
-        ...(thread.lastTurnTiming !== undefined ? { lastTurnTiming: thread.lastTurnTiming } : {}),
-        ...(thread.subagents !== undefined ? { subagents: thread.subagents } : {}),
+        ...(thread.contextUsage !== undefined && thread.contextUsage !== null
+          ? {
+              contextUsage: {
+                usedTokens: thread.contextUsage.usedTokens,
+                ...(thread.contextUsage.maxTokens !== undefined
+                  ? { maxTokens: thread.contextUsage.maxTokens }
+                  : {}),
+                ...(thread.contextUsage.cachedTokens !== undefined ||
+                thread.contextUsage.cachedInputTokens !== undefined
+                  ? {
+                      cachedTokens:
+                        thread.contextUsage.cachedTokens ??
+                        thread.contextUsage.cachedInputTokens ??
+                        0,
+                    }
+                  : {}),
+                ...(thread.contextUsage.outputTokens !== undefined
+                  ? { outputTokens: thread.contextUsage.outputTokens }
+                  : {}),
+                ...(thread.contextUsage.maxOutputTokens !== undefined
+                  ? { maxOutputTokens: thread.contextUsage.maxOutputTokens }
+                  : {}),
+                ...(thread.contextUsage.autoCompactTokens !== undefined
+                  ? { autoCompactTokens: thread.contextUsage.autoCompactTokens }
+                  : {}),
+              },
+            }
+          : {}),
+        ...(thread.lastTurnTiming !== undefined || thread.timing !== undefined
+          ? { lastTurnTiming: thread.lastTurnTiming ?? thread.timing ?? null }
+          : {}),
+        ...(thread.subagents !== undefined && thread.subagents !== null
+          ? {
+              subagents: thread.subagents.map((sub) => ({
+                id: sub.id,
+                provider: sub.provider ?? sub.driver ?? "acp",
+                ...(sub.providerInstanceId !== undefined && sub.providerInstanceId !== null
+                  ? { providerInstanceId: sub.providerInstanceId }
+                  : {}),
+                ...(sub.displayName !== undefined && sub.displayName !== null
+                  ? { displayName: sub.displayName }
+                  : {}),
+                status: sub.status,
+              })),
+            }
+          : {}),
+        ...(thread.activity !== undefined && thread.activity !== null
+          ? { status: thread.activity }
+          : {}),
         ...(thread.goal !== undefined ? { goal: thread.goal } : {}),
         ...(thread.pullRequests !== undefined ? { pullRequests: thread.pullRequests } : {}),
         ...(thread.issues !== undefined ? { issues: thread.issues } : {}),
