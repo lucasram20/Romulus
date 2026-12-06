@@ -9,17 +9,18 @@ import {
   routePaths,
   settingsRoute,
   threadRoute,
+  usageRoute,
   welcomeRoute,
   type RouteLike,
 } from "~/routes/router";
 
 /**
- * Route tree: the four registered surfaces, their params, in-app navigation,
+ * Route tree: the five registered surfaces, their params, in-app navigation,
  * and a real server render of each route so a missing provider or a React 19
  * hook misuse fails here instead of in the browser.
  */
 
-const EXPECTED_PATHS = ["/", "/threads/$threadId", "/settings", "/welcome"];
+const EXPECTED_PATHS = ["/", "/threads/$threadId", "/settings", "/usage", "/welcome"];
 
 function visibleText(html: string): string {
   return html
@@ -56,11 +57,11 @@ describe("route registration", () => {
   });
 
   test("each route owns a distinct component", () => {
-    const components = [indexRoute, threadRoute, settingsRoute, welcomeRoute].map(
+    const components = [indexRoute, threadRoute, settingsRoute, usageRoute, welcomeRoute].map(
       (route) => route.options.component,
     );
     for (const component of components) expect(typeof component).toBe("function");
-    expect(new Set(components).size).toBe(4);
+    expect(new Set(components).size).toBe(5);
   });
 
   test("the root route owns the shell and the not-found fallback", () => {
@@ -74,6 +75,7 @@ describe("matching", () => {
     const cases: ReadonlyArray<readonly [string, string]> = [
       ["/", "/"],
       ["/settings", "/settings"],
+      ["/usage", "/usage"],
       ["/welcome", "/welcome"],
       ["/threads/thread-1", "/threads/$threadId"],
     ];
@@ -97,6 +99,7 @@ describe("matching", () => {
     const router = createRomRouter(createMemoryHistory({ initialEntries: ["/"] }));
     expect(router.buildLocation({ to: "/" }).href).toBe("/");
     expect(router.buildLocation({ to: "/settings" }).href).toBe("/settings");
+    expect(router.buildLocation({ to: "/usage" }).href).toBe("/usage");
     expect(router.buildLocation({ to: "/welcome" }).href).toBe("/welcome");
     expect(
       router.buildLocation({ to: "/threads/$threadId", params: { threadId: "t-9" } }).href,
@@ -165,17 +168,23 @@ describe("rendered surfaces", () => {
     expect(text).toContain("Connect over network");
   });
 
+  test("usage renders the Prism monitoring vials dashboard", async () => {
+    const { html } = await renderPath("/usage");
+    expect(html).toContain("Usage");
+  });
+
   test("the shell navigation is present on every route", async () => {
-    for (const path of ["/", "/settings", "/welcome", "/threads/t-1"]) {
+    for (const path of ["/", "/usage", "/settings", "/welcome", "/threads/t-1"]) {
       const { text } = await renderPath(path);
       expect(text.startsWith("Rom")).toBe(true);
       expect(text).toContain("Workspace");
+      expect(text).toContain("Usage");
       expect(text).toContain("Settings");
     }
   });
 
   test("an unknown path renders the shell without any view", async () => {
     const { text } = await renderPath("/nope");
-    expect(text).toBe("Rom Workspace Settings");
+    expect(text).toBe("Rom Workspace Usage Settings");
   });
 });

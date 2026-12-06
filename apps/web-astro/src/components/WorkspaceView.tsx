@@ -33,11 +33,11 @@ const QUEUE_ORDER: ReadonlyArray<ThreadQueueKind> = [
 ];
 
 const NAV_ENTRY_META: Readonly<
-  Record<OptionalNavEntry, { readonly labelKey: string; readonly hash: string }>
+  Record<OptionalNavEntry, { readonly labelKey: string; readonly href: string }>
 > = {
-  pullRequests: { labelKey: "nav.pullRequests", hash: "#pull-requests" },
-  issues: { labelKey: "nav.issues", hash: "#issues" },
-  usage: { labelKey: "nav.usage", hash: "#usage" },
+  pullRequests: { labelKey: "nav.pullRequests", href: "/#pull-requests" },
+  issues: { labelKey: "nav.issues", href: "/#issues" },
+  usage: { labelKey: "nav.usage", href: "/usage" },
 };
 
 export function filterWorkspaceThreads(
@@ -302,7 +302,7 @@ export function WorkspaceView({
               key={entry}
               data-nav-entry={entry}
               className="text-primary hover:underline"
-              href={`/${NAV_ENTRY_META[entry].hash}`}
+              href={NAV_ENTRY_META[entry].href}
             >
               {t(NAV_ENTRY_META[entry].labelKey)}
             </a>

@@ -7,7 +7,13 @@ import {
   type RpcEndpoints,
 } from "~/rpc/endpoints";
 import { RomRpcClient, fetchEnvironmentJson, type ConnectionState } from "~/rpc/romRpcClient";
-import { workspaceStore, type ThreadLinkedItem } from "~/state/workspaceStore";
+import {
+  workspaceStore,
+  type ThreadContextUsageSnapshot,
+  type ThreadLinkedItem,
+  type ThreadSubagentSummary,
+  type ThreadTurnTimingSnapshot,
+} from "~/state/workspaceStore";
 import type { ThreadGoal } from "~/state/threadControls";
 import type { PendingBackgroundTaskLike } from "~/state/threadStatus";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
@@ -41,6 +47,12 @@ export interface ShellSnapshotLike {
     readonly pendingBackgroundTasks?: ReadonlyArray<PendingBackgroundTaskLike>;
     readonly worktreePath?: string | null;
     readonly providerDriver?: string | null;
+    readonly providerInstanceId?: string | null;
+    readonly model?: string | null;
+    readonly contextWindowOption?: "1m" | "200k" | null;
+    readonly contextUsage?: ThreadContextUsageSnapshot | null;
+    readonly lastTurnTiming?: ThreadTurnTimingSnapshot | null;
+    readonly subagents?: ReadonlyArray<ThreadSubagentSummary> | null;
     readonly goal?: ThreadGoal | null;
     readonly pullRequests?: ReadonlyArray<ThreadLinkedItem>;
     readonly issues?: ReadonlyArray<ThreadLinkedItem>;
@@ -104,6 +116,16 @@ export async function hydrateWorkspaceFromServer(
           : {}),
         ...(thread.worktreePath !== undefined ? { worktreePath: thread.worktreePath } : {}),
         ...(thread.providerDriver !== undefined ? { providerDriver: thread.providerDriver } : {}),
+        ...(thread.providerInstanceId !== undefined
+          ? { providerInstanceId: thread.providerInstanceId }
+          : {}),
+        ...(thread.model !== undefined ? { model: thread.model } : {}),
+        ...(thread.contextWindowOption !== undefined
+          ? { contextWindowOption: thread.contextWindowOption }
+          : {}),
+        ...(thread.contextUsage !== undefined ? { contextUsage: thread.contextUsage } : {}),
+        ...(thread.lastTurnTiming !== undefined ? { lastTurnTiming: thread.lastTurnTiming } : {}),
+        ...(thread.subagents !== undefined ? { subagents: thread.subagents } : {}),
         ...(thread.goal !== undefined ? { goal: thread.goal } : {}),
         ...(thread.pullRequests !== undefined ? { pullRequests: thread.pullRequests } : {}),
         ...(thread.issues !== undefined ? { issues: thread.issues } : {}),

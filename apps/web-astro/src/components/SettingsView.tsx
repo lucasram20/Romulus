@@ -1,6 +1,8 @@
 import { Link } from "@tanstack/react-router";
 import { useState, useSyncExternalStore } from "react";
 
+import { RomPetSettingsSection } from "~/components/pets/RomPetSettingsSection";
+import { ThemeStudioSection } from "~/components/ThemeStudioSection";
 import { useI18n, ROMULUS_LOCALES, LOCALE_LABELS, type RomulusLocale } from "~/i18n/I18nProvider";
 import { formatDecimal, formatDuration, formatPercent } from "~/i18n/formatNumber";
 import {
@@ -420,6 +422,14 @@ export function SettingsView({
           Threads, projects, and settings live in the local statev2 database under your Romulus home
           directory. Diagnostics stay strictly local and are never uploaded.
         </p>
+      </section>
+
+      <section className="mb-6" data-testid="settings-appearance-studio">
+        <ThemeStudioSection />
+      </section>
+
+      <section className="mb-6" data-testid="settings-composer-pets">
+        <RomPetSettingsSection />
       </section>
 
       <section className="mb-6 flex flex-wrap items-center gap-2">

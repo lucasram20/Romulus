@@ -1,10 +1,23 @@
 import { useState, useSyncExternalStore } from "react";
 
 import { DiffPanel } from "~/components/DiffPanel";
+import { RomPetStage, type RomPetStageMemberInput } from "~/components/pets/RomPetStage";
+import type { RomPetStatus } from "~/components/pets/romPetCatalog";
 import { PreviewBrowserPanel } from "~/components/PreviewBrowserPanel";
 import { TerminalPanel } from "~/components/TerminalPanel";
+import { ContextVialPill } from "~/components/vial/ContextVialPill";
+import { ContextVialPopover } from "~/components/vial/ContextVialPopover";
+import {
+  describeProviderQuotaTabs,
+  resolveContextWindow,
+  type RomContextWindowOption,
+  type RomProviderUsageInput,
+  type RomQuotaWindowInput,
+} from "~/components/vial/romContextVialModel";
 import { RunningSubagentsBadge } from "~/components/WorkspaceView";
 import { useI18n } from "~/i18n/I18nProvider";
+import { romLocalSettingsStore, useRomLocalSettings } from "~/state/romLocalSettings";
+import { themeController } from "~/theme/themeStore";
 import {
   isSendAndNextShortcut,
   planAdvanceToNextThread,
@@ -40,9 +53,32 @@ import {
  * controls, persistent PR/issue details, composer, and diff/terminal/preview drawers.
  */
 
-const COMPOSER_MODELS = ["mistral-large", "glm-5.3", "claude-sonnet"] as const;
-const EFFORT_LEVELS = ["low", "medium", "high"] as const;
+const COMPOSER_MODELS = [
+  "gemini-4-neon",
+  "gemini-4-carbon",
+  "gemini-4-hydrogen",
+  "orchestrator-neon",
+  "orchestrator-carbon",
+  "orchestrator-argon",
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+  "gpt-6-astra",
+  "composer-2.5",
+  "mistral-vibe",
+] as const;
+const EFFORT_LEVELS = ["low", "medium", "high", "xhigh"] as const;
 const RUNTIME_MODES = ["ask", "agent"] as const;
+
+function mapThreadStatusToPetStatus(status: string): RomPetStatus {
+  const lower = status.toLowerCase();
+  if (lower === "working" || lower === "running" || lower === "streaming") return "working";
+  if (lower === "waiting" || lower === "approval" || lower === "input") return "waiting";
+  if (lower === "queued" || lower === "pending") return "queued";
+  if (lower === "completed" || lower === "done") return "done";
+  if (lower === "error" || lower === "failed") return "error";
+  if (lower === "sleeping") return "sleeping";
+  return "idle";
+}
 
 export type DrawerKind = "diffs" | "terminal" | "preview" | null;
 
@@ -241,6 +277,14 @@ export function ThreadComposer({
   mode,
   draft: controlledDraft,
   platform,
+  providerDriver = "antigravity",
+  providerInstanceId = null,
+  threadStatus = "idle",
+  contextWindowOption = null,
+  contextUsage = null,
+  lastTurnTiming = null,
+  subagentMembers = [],
+  usageProviders = [],
   onDraftChange,
   onModelChange,
   onEffortChange,
@@ -253,6 +297,23 @@ export function ThreadComposer({
   readonly mode: string;
   readonly draft?: string;
   readonly platform?: string;
+  readonly providerDriver?: string;
+  readonly providerInstanceId?: string | null;
+  readonly threadStatus?: string;
+  readonly contextWindowOption?: RomContextWindowOption | null;
+  readonly contextUsage?: {
+    readonly usedTokens: number;
+    readonly maxTokens?: number | null;
+    readonly cachedTokens?: number;
+    readonly outputTokens?: number;
+    readonly maxOutputTokens?: number | null;
+  } | null;
+  readonly lastTurnTiming?: {
+    readonly firstOutputMs?: number | null;
+    readonly outputMs?: number | null;
+  } | null;
+  readonly subagentMembers?: ReadonlyArray<RomPetStageMemberInput>;
+  readonly usageProviders?: ReadonlyArray<RomProviderUsageInput>;
   readonly onDraftChange?: (draft: string) => void;
   readonly onModelChange: (model: string) => void;
   readonly onEffortChange: (effort: string) => void;
@@ -262,6 +323,13 @@ export function ThreadComposer({
 }) {
   const { t } = useI18n();
   const [internalDraft, setInternalDraft] = useState("");
+  const [vialOpen, setVialOpen] = useState(false);
+  const localSettings = useRomLocalSettings(romLocalSettingsStore());
+  const theme = useSyncExternalStore(
+    themeController().subscribe,
+    () => themeController().getState(),
+    () => themeController().getState(),
+  );
   const draft = controlledDraft ?? internalDraft;
   const updateDraft = (next: string) => {
     if (onDraftChange) onDraftChange(next);
@@ -269,9 +337,63 @@ export function ThreadComposer({
   };
   const shortcutLabel = sendAndNextShortcutHint(platform);
 
+  const usedTokens = contextUsage?.usedTokens ?? 0;
+  const cachedTokens = contextUsage?.cachedTokens ?? 0;
+  const outputTokens = contextUsage?.outputTokens ?? 0;
+  const freshInputTokens = Math.max(0, usedTokens - cachedTokens - outputTokens);
+  const contextResolution = resolveContextWindow({
+    provider: providerDriver,
+    model,
+    instanceId: providerInstanceId ?? providerDriver,
+    contextWindowOption,
+    reportedMaxTokens: contextUsage?.maxTokens ?? null,
+    replyReserveTokens: contextUsage?.maxOutputTokens ?? null,
+    usedTokens,
+    overrides: localSettings.providerContextOverrides,
+  });
+
+  const activeProviderUsage =
+    usageProviders.find(
+      (entry) =>
+        entry.instanceId === (providerInstanceId ?? providerDriver) ||
+        entry.provider === providerDriver,
+    ) ?? null;
+  const activeWindows: ReadonlyArray<RomQuotaWindowInput> = activeProviderUsage?.windows ?? [];
+  const sessionQuotaWindow =
+    activeWindows.find((window) => window.kind === "session") ?? activeWindows[0] ?? null;
+  const totalInput = cachedTokens + freshInputTokens;
+  const cacheHitShare = totalInput > 0 ? cachedTokens / totalInput : null;
+  const tokensPerSecond =
+    outputTokens > 0 &&
+    lastTurnTiming?.outputMs !== null &&
+    lastTurnTiming?.outputMs !== undefined &&
+    lastTurnTiming.outputMs > 0
+      ? outputTokens / (lastTurnTiming.outputMs / 1000)
+      : null;
+
+  const petMembers: Array<RomPetStageMemberInput> = [
+    {
+      instanceId: providerInstanceId ?? providerDriver,
+      provider: providerDriver,
+      status: mapThreadStatusToPetStatus(threadStatus),
+    },
+    ...subagentMembers,
+  ];
+  const providerTabs = describeProviderQuotaTabs(
+    usageProviders.map((entry) => ({
+      instanceId: entry.instanceId,
+      provider: entry.provider,
+      displayName: entry.displayName,
+      activeModel: entry.activeModel,
+      ...(entry.health !== undefined ? { health: entry.health } : {}),
+      ...(entry.windows !== undefined ? { windows: entry.windows } : {}),
+      ...(entry.subagentCount !== undefined ? { subagentCount: entry.subagentCount } : {}),
+    })),
+  );
+
   return (
     <form
-      className="border-border flex flex-col gap-2 border-t p-3"
+      className="border-border relative flex flex-col gap-2 border-t p-3"
       onSubmit={(event) => {
         event.preventDefault();
         if (draft.trim() === "") return;
@@ -279,6 +401,7 @@ export function ThreadComposer({
         updateDraft("");
       }}
     >
+      <RomPetStage members={petMembers} petMode={localSettings.petMode} scheme={theme.resolved} />
       <div className="flex flex-wrap gap-2 text-xs">
         <label className="text-muted-foreground flex items-center gap-1">
           {t("thread.model")}
@@ -338,16 +461,42 @@ export function ThreadComposer({
           }
         }}
       />
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-muted-foreground text-xs">
           {t("thread.sendAndNextHint", { shortcut: shortcutLabel })}
         </span>
-        <button
-          type="submit"
-          className="bg-primary text-primary-foreground rounded-md px-4 py-1.5 text-sm font-medium"
-        >
-          {t("thread.send")}
-        </button>
+        <div className="relative flex items-center gap-2">
+          <ContextVialPopover
+            open={vialOpen}
+            onClose={() => setVialOpen(false)}
+            input={{
+              activeModel: model,
+              context: contextResolution,
+              cachedTokens,
+              freshInputTokens,
+              outputTokens,
+              tokensPerSecond,
+              timeToFirstTokenMs: lastTurnTiming?.firstOutputMs ?? null,
+              windows: activeWindows,
+            }}
+            providerTabs={providerTabs}
+            scheme={theme.resolved}
+          />
+          <ContextVialPill
+            windowTokens={contextResolution.windowTokens}
+            usedTokens={usedTokens}
+            quotaWindow={sessionQuotaWindow}
+            cacheHitShare={cacheHitShare}
+            expanded={vialOpen}
+            onToggle={() => setVialOpen((open) => !open)}
+          />
+          <button
+            type="submit"
+            className="bg-primary text-primary-foreground rounded-md px-4 py-1.5 text-sm font-medium"
+          >
+            {t("thread.send")}
+          </button>
+        </div>
       </div>
     </form>
   );
@@ -643,10 +792,23 @@ export function ThreadView({
       )}
 
       <ThreadComposer
-        model={model}
+        model={thread?.model ?? model}
         effort={effort}
         mode={mode}
         draft={draft}
+        providerDriver={thread?.providerDriver ?? "antigravity"}
+        providerInstanceId={thread?.providerInstanceId ?? null}
+        threadStatus={thread?.status ?? "idle"}
+        contextWindowOption={thread?.contextWindowOption ?? null}
+        contextUsage={thread?.contextUsage ?? null}
+        lastTurnTiming={thread?.lastTurnTiming ?? null}
+        subagentMembers={(thread?.subagents ?? []).map((sub) => ({
+          instanceId: sub.providerInstanceId ?? sub.id,
+          provider: sub.provider,
+          ...(sub.displayName !== undefined ? { displayName: sub.displayName } : {}),
+          status: mapThreadStatusToPetStatus(sub.status),
+        }))}
+        usageProviders={state.usageProviders}
         onDraftChange={(next) => setComposerDraft(threadId, next)}
         onModelChange={setModel}
         onEffortChange={setEffort}

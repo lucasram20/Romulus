@@ -8,13 +8,16 @@ import {
   RouterProvider,
   useNavigate,
 } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 
 import { SettingsView } from "~/components/SettingsView";
 import { ThreadView } from "~/components/ThreadView";
+import { UsageDashboardView } from "~/components/UsageDashboardView";
 import { WelcomeView } from "~/components/WelcomeView";
 import { WorkspaceView } from "~/components/WorkspaceView";
 import { useI18n } from "~/i18n/I18nProvider";
+import { workspaceStore } from "~/state/workspaceStore";
+import { themeController } from "~/theme/themeStore";
 
 /**
  * Code-based TanStack Router tree for the static Astro SPA: `/`, the full
@@ -43,6 +46,20 @@ const ThreadRoute = () => {
 
 const SettingsRoute = () => <SettingsView />;
 
+const UsageRoute = () => {
+  const providers = useSyncExternalStore(
+    workspaceStore.subscribe,
+    () => workspaceStore.getState().usageProviders,
+    () => workspaceStore.getState().usageProviders,
+  );
+  const theme = useSyncExternalStore(
+    themeController().subscribe,
+    () => themeController().getState(),
+    () => themeController().getState(),
+  );
+  return <UsageDashboardView providers={providers} scheme={theme.resolved} />;
+};
+
 const WelcomeRoute = () => <WelcomeView />;
 
 const NotFoundRoute = () => {
@@ -61,6 +78,9 @@ function RootShell({ children }: { readonly children?: ReactNode }) {
         <span className="mr-2 font-semibold tracking-tight">Rom</span>
         <a className="text-muted-foreground hover:text-foreground rounded px-2 py-1" href="/">
           {t("nav.workspace")}
+        </a>
+        <a className="text-muted-foreground hover:text-foreground rounded px-2 py-1" href="/usage">
+          {t("nav.usage")}
         </a>
         <a
           className="text-muted-foreground hover:text-foreground rounded px-2 py-1"
@@ -97,6 +117,12 @@ export const settingsRoute = createRoute({
   component: SettingsRoute,
 });
 
+export const usageRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/usage",
+  component: UsageRoute,
+});
+
 export const welcomeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/welcome",
@@ -107,6 +133,7 @@ export const routeTree = rootRoute.addChildren([
   indexRoute,
   threadRoute,
   settingsRoute,
+  usageRoute,
   welcomeRoute,
 ]);
 

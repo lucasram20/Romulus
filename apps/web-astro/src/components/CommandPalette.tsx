@@ -8,6 +8,7 @@ import {
 } from "~/state/recentThreadSearches";
 import { workspaceStore, type WorkspaceStore } from "~/state/workspaceStore";
 import { themeController } from "~/theme/themeStore";
+import { romThemeStudioStore } from "~/theme/themeStudioStore";
 
 /** Cmd/Ctrl+K command palette with thread search, recent search recall, and quick actions. */
 
@@ -46,6 +47,28 @@ export function workspaceCommands(store: WorkspaceStore = workspaceStore): Array
         themeController()
           .getState()
           .setTheme(theme.resolved === "dark" ? "light" : "dark"),
+    },
+    {
+      id: "theme.preset.prism",
+      label: "Theme preset: Romulus Prism",
+      run: () =>
+        romThemeStudioStore().getState().update({
+          preset: "rom-prism",
+          surface: "faceted",
+          ambientAura: "subtle",
+          horizonAccent: true,
+          glyphMatrix: true,
+        }),
+    },
+    {
+      id: "theme.preset.default",
+      label: "Theme preset: Romulus Default",
+      run: () => romThemeStudioStore().getState().reset(),
+    },
+    {
+      id: "nav.usage",
+      label: "Open usage monitoring vials",
+      run: () => window.location.assign("/usage"),
     },
     ...state.threads.map((thread) => ({
       id: `thread.open.${thread.id}`,

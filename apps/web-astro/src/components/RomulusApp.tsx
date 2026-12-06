@@ -2,16 +2,15 @@ import { useEffect, useState } from "react";
 
 import { workspaceConnection } from "~/state/workspaceConnection";
 
-import {
-  installTauriDesktopBridge,
-  type TauriDesktopBridge,
-} from "~/bridge/tauriDesktopBridge";
+import { installTauriDesktopBridge, type TauriDesktopBridge } from "~/bridge/tauriDesktopBridge";
 import DesktopBrowserHost from "~/components/DesktopBrowserHost";
 import { CommandPalette } from "~/components/CommandPalette";
 import { QuitHoldOverlay } from "~/components/QuitHoldOverlay";
+import { RomulusBackdropLayer } from "~/components/RomulusBackdropLayer";
 import { I18nProvider } from "~/i18n/I18nProvider";
 import { RomulusRouterProvider } from "~/routes/router";
 import { themeController } from "~/theme/themeStore";
+import { romThemeStudioStore } from "~/theme/themeStudioStore";
 
 /**
  * Root client island of the static shell. The Tauri bridge installs before
@@ -24,11 +23,13 @@ export default function RomulusApp() {
 
   useEffect(() => {
     themeController();
+    romThemeStudioStore();
     return workspaceConnection.start(bridge);
   }, [bridge]);
 
   return (
     <I18nProvider>
+      <RomulusBackdropLayer />
       <RomulusRouterProvider />
       <DesktopBrowserHost tabId="workspace-shell" className="pointer-events-none fixed inset-0" />
       <CommandPalette />

@@ -2,6 +2,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 
+import type { RomProviderUsageInput } from "~/components/vial/romContextVialModel";
 import { StreamingTextBuffer, type ConnectionState } from "~/rpc/romRpcClient";
 import type { ThreadGoal } from "~/state/threadControls";
 import { clearThreadDetailsExpanded } from "~/state/threadDetailsExpanded";
@@ -30,6 +31,28 @@ export interface ThreadLinkedItem {
   readonly status?: string;
 }
 
+export interface ThreadContextUsageSnapshot {
+  readonly usedTokens: number;
+  readonly maxTokens?: number | null;
+  readonly cachedTokens?: number;
+  readonly outputTokens?: number;
+  readonly maxOutputTokens?: number | null;
+  readonly autoCompactTokens?: number | null;
+}
+
+export interface ThreadTurnTimingSnapshot {
+  readonly firstOutputMs?: number | null;
+  readonly outputMs?: number | null;
+}
+
+export interface ThreadSubagentSummary {
+  readonly id: string;
+  readonly provider: string;
+  readonly providerInstanceId?: string;
+  readonly displayName?: string;
+  readonly status: string;
+}
+
 export interface WorkspaceThread {
   readonly id: string;
   readonly projectId: string;
@@ -46,6 +69,12 @@ export interface WorkspaceThread {
   readonly pendingBackgroundTasks?: ReadonlyArray<PendingBackgroundTaskLike>;
   readonly worktreePath?: string | null;
   readonly providerDriver?: string | null;
+  readonly providerInstanceId?: string | null;
+  readonly model?: string | null;
+  readonly contextWindowOption?: "1m" | "200k" | null;
+  readonly contextUsage?: ThreadContextUsageSnapshot | null;
+  readonly lastTurnTiming?: ThreadTurnTimingSnapshot | null;
+  readonly subagents?: ReadonlyArray<ThreadSubagentSummary> | null;
   readonly goal?: ThreadGoal | null;
   readonly pullRequests?: ReadonlyArray<ThreadLinkedItem>;
   readonly issues?: ReadonlyArray<ThreadLinkedItem>;
@@ -128,6 +157,7 @@ export interface WorkspaceState {
 
   readonly permissionPrompts: ReadonlyArray<PermissionPrompt>;
   readonly composerDrafts: Readonly<Record<string, string>>;
+  readonly usageProviders: ReadonlyArray<RomProviderUsageInput>;
 }
 
 export interface WorkspaceActions {
@@ -157,6 +187,7 @@ export interface WorkspaceActions {
   appendFileToDraft: (threadId: string, filePath: string) => void;
   clearComposerDraft: (threadId: string) => void;
   updateThreadGoal: (threadId: string, goal: ThreadGoal | null) => void;
+  setUsageProviders: (providers: ReadonlyArray<RomProviderUsageInput>) => void;
   deleteThread: (threadId: string) => {
     readonly removed: WorkspaceThread | null;
     readonly orphanedWorktreePath: string | null;
@@ -260,6 +291,7 @@ export function createWorkspaceStore(initial: Partial<WorkspaceState> = {}): Wor
 
     permissionPrompts: [],
     composerDrafts: {},
+    usageProviders: [],
 
     ...initial,
 
@@ -267,6 +299,8 @@ export function createWorkspaceStore(initial: Partial<WorkspaceState> = {}): Wor
       set({ connectionStatus: status, connectionError: status === "open" ? null : error }),
 
     setDescriptor: (descriptor) => set({ descriptor }),
+
+    setUsageProviders: (usageProviders) => set({ usageProviders: [...usageProviders] }),
 
     syncProjects: (projects) =>
       set({
