@@ -194,7 +194,7 @@ async fn serve_signed_html_subresource_handler(
             .file_name
             .as_deref()
             .or_else(|| claims.canonical_path.file_name().and_then(|n| n.to_str()));
-        if expected_name == Some(subpath.as_str()) || !claims.allow_html_subresources {
+        if expected_name == Some(subpath.as_str()) {
             let response_headers = asset_response_headers(
                 &claims.canonical_path,
                 claims.mime_type.as_deref(),
