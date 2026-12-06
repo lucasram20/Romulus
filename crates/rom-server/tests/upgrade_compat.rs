@@ -349,7 +349,13 @@ async fn milestone1_statev2_upgrades_losslessly_and_serves_single_origin_astro()
         }),
         "expected legacy thread in snapshot: {threads:?}"
     );
-    send_frame(&mut ws, &FromClientEncoded::interrupt(stream_id)).await;
+    send_frame(
+        &mut ws,
+        &FromClientEncoded::Interrupt {
+            request_id: stream_id,
+        },
+    )
+    .await;
 
     // 5b. Thread projection preserves historical messages losslessly.
     let projection = rpc_unary_ok(
