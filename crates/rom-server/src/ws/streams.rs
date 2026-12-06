@@ -758,7 +758,7 @@ pub(crate) async fn run_stream(
 
         WsRpcMethod::ProviderAuthSubscribe => {
             let instance_id = opt_str(&payload, &["instanceId", "providerInstanceId", "provider"])
-                .unwrap_or_else(|| "antigravity".to_owned());
+                .unwrap_or("antigravity");
             if emitter
                 .send_chunk(json!({
                     "instanceId": instance_id,
@@ -777,7 +777,7 @@ pub(crate) async fn run_stream(
 
         WsRpcMethod::ProviderInstallSubscribe => {
             let instance_id = opt_str(&payload, &["instanceId", "providerInstanceId", "provider"])
-                .unwrap_or_else(|| "antigravity".to_owned());
+                .unwrap_or("antigravity");
             let driver = if instance_id.starts_with("acpRegistry") {
                 "acpRegistry"
             } else if instance_id.starts_with("acpLocal") {
