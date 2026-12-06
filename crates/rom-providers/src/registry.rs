@@ -469,11 +469,6 @@ impl ProviderRegistry {
         descriptors
     }
 
-    /// Returns the loaded offline model manifest, if available.
-    pub fn manifest(&self) -> Option<&ModelManifest> {
-        self.manifest.as_ref()
-    }
-
     /// Manifest model metadata for one driver kind.
     pub fn manifest_models_for(&self, kind: ProviderDriverKind) -> Vec<ProviderModelInfo> {
         let Some(manifest) = self.manifest.as_ref() else {
