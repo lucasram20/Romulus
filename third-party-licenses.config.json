@@ -32,7 +32,7 @@
       "bundles": ["web"],
       "license": "MIT",
       "sourceUrl": "https://github.com/anomalyco/opencode",
-      "noticeFile": "apps/web/src/components/files/office/LICENSE.opencode"
+      "noticeFile": "third-party-licenses/LICENSE.opencode"
     },
     {
       "bundles": ["desktop", "web"],
@@ -149,7 +149,7 @@
       "bundles": ["assets", "web"],
       "license": "MIT",
       "name": "Symbols Nerd Font Mono",
-      "noticeFile": "apps/web/src/terminal/ghostty/fonts/LICENSE",
+      "noticeFile": "third-party-licenses/SymbolsNerdFontMono.LICENSE",
       "sourceUrl": "https://github.com/ryanoasis/nerd-fonts"
     },
     {

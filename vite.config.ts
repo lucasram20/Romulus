@@ -14,15 +14,8 @@ const TEST_EXCLUDE = [
   "**/.{idea,git,cache,output,temp}/**",
 ];
 
-// Directories whose tests belong to a package's own test config. desktop also
-// owns the kde-snap-shot tests through its `include`.
-const TEST_CONFIG_PACKAGES = [
-  "apps/desktop",
-  "apps/mobile",
-  "apps/server",
-  "apps/web",
-  "packages/client-runtime",
-];
+// Directories whose tests belong to a package's own test config.
+const TEST_CONFIG_PACKAGES = ["apps/mobile", "packages/client-runtime"];
 
 // `vp test run <file>` from the repo root hands each file to its package's
 // config. Packages that borrow this config (`--config ../../vite.config.ts`) run
@@ -34,10 +27,8 @@ const isRepoRootTestRun = process.cwd() === import.meta.dirname;
 const ownedTestProjects = await (async () => {
   const files = isRepoRootTestRun ? await cliTestFiles() : undefined;
   if (!files) return undefined;
-  const owner = (file: string) => {
-    if (file.startsWith("native/kde-snap-shot/")) return "apps/desktop";
-    return TEST_CONFIG_PACKAGES.find((dir) => file.startsWith(`${dir}/`)) ?? "root";
-  };
+  const owner = (file: string) =>
+    TEST_CONFIG_PACKAGES.find((dir) => file.startsWith(`${dir}/`)) ?? "root";
   return new Set(files.map(owner));
 })();
 const includesTestProject = (project: string) => ownedTestProjects?.has(project) ?? true;
@@ -117,7 +108,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      "~": NodeURL.fileURLToPath(new URL("./apps/web/src", import.meta.url)),
+      "~": NodeURL.fileURLToPath(new URL("./apps/web-astro/src", import.meta.url)),
     },
   },
   test: {

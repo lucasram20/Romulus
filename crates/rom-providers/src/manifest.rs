@@ -18,7 +18,7 @@ use crate::error::{ProviderError, ProviderResult};
 pub const BUNDLED_MODEL_MANIFEST_JSON: &str = include_str!("../assets/model-manifest.json");
 
 /// Solo allow-listed remote refresh target: the `lucasram20/Romulus` manifest.
-pub const REMOTE_MODEL_MANIFEST_URL: &str = "https://raw.githubusercontent.com/lucasram20/Romulus/main/apps/server/src/provider/model-manifest.json";
+pub const REMOTE_MODEL_MANIFEST_URL: &str = "https://raw.githubusercontent.com/lucasram20/Romulus/main/crates/rom-providers/assets/model-manifest.json";
 
 /// Environment variable gating remote manifest refresh (privacy default: off).
 pub const REMOTE_MODEL_MANIFEST_ENV: &str = "ROMULUS_REMOTE_MODEL_MANIFEST";

@@ -194,7 +194,7 @@ fn manifest_remote_refresh_is_disabled_by_default() {
     assert!(validate_manifest_url("https://example.invalid/manifest.json").is_err());
     assert!(
         validate_manifest_url(
-            "https://raw.githubusercontent.com/lucasram20/Romulus/dev-nightly/apps/server/src/provider/model-manifest.json"
+            "https://raw.githubusercontent.com/lucasram20/Romulus/dev-nightly/crates/rom-providers/assets/model-manifest.json"
         )
         .is_err()
     );

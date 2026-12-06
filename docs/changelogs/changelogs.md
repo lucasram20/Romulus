@@ -2,6 +2,29 @@
 
 All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/t3code`) are documented in this file.
 
+## Milestone 2 — Pure Rust Backend, Tauri v2 Desktop & Astro + React Frontend (`v0.2.0`)
+
+### Architecture & Full-Stack Rewrite (Desktop, CLI & Web)
+
+- **Pure Rust Backend Workspace (`crates/*`, Rust edition 2024, zero bundled Node.js runtime):**
+  - `crates/rom-protocol`: Effect-RPC JSON wire framing (`RpcSerialization.layerJson`), all **268 `WsRpcGroup` methods** (34 streaming + 234 unary), **60 `EnvironmentHttpApi` routes**, `CLIENT_GUARDED_RPC_SCOPES`, and golden wire roundtrip fixtures.
+  - `crates/rom-storage`: `rusqlite` WAL database engine with 100% read/write compatibility against Milestone 1 `statev2.sqlite` (all 127 baseline migrations verified losslessly through `RomServer::start` upgrade & reboot tests).
+  - `crates/rom-orchestrator`: Pure deterministic command decider, atomic single-transaction `EventSink`, coalescing `LiveStreamHub`, and per-thread `EffectWorker` with crash recovery.
+  - `crates/rom-providers`: `ProviderAdapter` trait, native ACP v1/v2 adapter (Mistral Vibe + ACP Registry SHA-256 installer + Cloudflare 520–524/5xx HTML stripping & retry handling), direct drivers (Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, Kiro, Pi, Muse, fx), `Replay (dev)` provider, and offline-first `crates/rom-providers/assets/model-manifest.json`.
+  - `crates/rom-mcp`: Built-in MCP Streamable HTTP (`/mcp`) and stdio bridge exposing all **103 tools across 17 toolkits** (`delegate_task`, threads, worktrees, preview, device, secrets, scheduled tasks, workflows; `feedback` hard-disabled).
+  - `crates/rom-vcs` & `crates/rom-terminal`: Async Git, worktrees, `rom.json` (`t3.json` fallback), hidden-ref checkpoints, diffs, forge/issue HTTP clients (`reqwest` rustls), and cross-platform PTY (`portable-pty`) with scrollback ring buffers.
+  - `crates/rom-runtime`: Scoped sessions, pairing links, DPoP ES256, stateless MCP OAuth 2.1 + PKCE with revocation, guest shares, OS keyring + file-backed secrets, peer links & relay, LAN/Tailscale/SSH exposure, CSP-sandboxed assets & signed attachment uploads, in-process `sysinfo` Resource Monitor with CLI secret redaction, strictly local `server.trace.ndjson`, scheduler, workflows, device bridge, and speech store.
+  - `crates/rom-server` & `crates/rom-cli`: Embedded/standalone `axum` HTTP + WebSocket server wiring 60/60 HTTP endpoints, 268/268 WS RPC methods, single-origin Astro `dist/` static hosting, native `rom` / `romulus` CLI (`clap`), and zero-Node `scripts/install.{sh,ps1}`.
+- **Tauri v2 Desktop Shell (`apps/desktop-tauri`, `rom-desktop`):**
+  - Embeds `rom-server` in-process across Windows, macOS, and Linux with least-privilege Tauri v2 capabilities, single-instance + `romulus://` deep links, native menus/dialogs/keyring/CLI shim, WSL/SSH/Tailscale exposure managers, `tauri-plugin-updater` strictly synced to `lucasram20/Romulus` with Electron → Tauri in-place NSIS (`hooks.nsh`) & DEB (`deb-before-install.sh`) upgrade hooks, multi-webview `DesktopPreviewBridge`, native SnapShot (`hyprland-snap-shot`, `kde-snap-shot`, GNOME extension, macOS/Windows), and speech commands — **120 / 120** IPC commands verified in exact 1:1 parity with `apps/web-astro/src/bridge/tauriDesktopBridge.ts`.
+- **Astro + React Frontend (`apps/web-astro`, Bun):**
+  - Static Astro shell (`output: "static"`) with `@astrojs/react`, Tailwind v4, TanStack Router, 6-locale i18n, Effect-RPC WS client, zero `@clerk/electron`, zero continuous repaint animations, single-origin runtime resolution (zero `VITE_HTTP_URL` / `VITE_WS_URL`), and **211 / 211** Bun tests + static build in `< 1 s`.
+- **Mobile Preserved Unchanged (`apps/mobile`):**
+  - Android & iOS mobile apps stay on their proven **React Native / Expo + Kotlin / Swift** stack, 100% wire-compatible with `crates/rom-server` via `packages/contracts` and `packages/client-runtime`, with `.well-known` universal/app-link files migrated cleanly into `apps/web-astro/public/.well-known/`.
+- **Security Hardening & Legacy Cutover:**
+  - Completed full Phase 3E security & privacy audit fixing all **18 / 18** findings (`C-1`–`C-4`, `H-1`–`H-5`, `M-1`–`M-4`, `L-1`–`L-5`) with automated HTTP/WS/MCP/runtime regression tests and `0` telemetry violations in `node scripts/audit-privacy.ts`.
+  - Retired legacy Electron (`apps/desktop`), Node/Effect server (`apps/server`), legacy Vite SPA (`apps/web`), and Electron/Node packaging scripts (archived intact on `legacy/v0.1-electron-main`).
+
 ## Romulus Release Builds - v0.1.15 (04/12/26)
 
 ### Published Release: [`v0.1.15`](https://github.com/lucasram20/Romulus/releases/tag/v0.1.15) — `rom` CLI Command, `Rom` Wordmark, `rom.json` & Full Codebase `t3` → `rom` Cleanup

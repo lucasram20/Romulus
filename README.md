@@ -80,13 +80,13 @@ Developer tooling runs directly alongside private repositories, local credential
 
 Romulus permanently strips all outbound phone-home telemetry while preserving all product features and 100% local diagnostics:
 
-- **Zero Product Usage Analytics:** Removed all HTTP delivery, event batching, retries, `ingest.t3.codes`, hardcoded PostHog keys, and install/owner identity persistence from `apps/server/src/telemetry/` (replaced with typed no-op facades).
-- **Zero Axiom Relay Tracing:** Stripped all Axiom OTLP export endpoints, dataset headers, and mobile connection trace senders across `packages/shared/src/relayTracing.ts`, server, web, and mobile.
+- **Zero Product Usage Analytics:** Zero HTTP delivery, event batching, retries, `ingest.t3.codes`, hardcoded PostHog keys, or install/owner identity persistence across `crates/*`, `apps/*`, `packages/*`, and `native/*`.
+- **Zero Axiom Relay Tracing:** Stripped all Axiom OTLP export endpoints, dataset headers, and mobile connection trace senders across `packages/shared/src/relayTracing.ts`, Rust backend, Astro web, and mobile.
 - **Zero Mobile Crash Reporting & Upstream OTA:** Removed `expo-observe` from `apps/mobile` and disabled upstream Expo OTA update checks (`u.expo.dev`) by default.
-- **Zero Remote Agent Feedback Uploads:** Hard-disabled at the capability, service, and store layers (`agentFeedback: false`).
-- **Offline-First Model Manifest:** Serves the bundled `model-manifest.json` with zero startup network calls unless you explicitly opt in via `ROMULUS_REMOTE_MODEL_MANIFEST=true`.
-- **Redacted Local Process Diagnostics:** Local CPU/RAM/process inspection (`native/resource-monitor` in Rust + `apps/server/src/resourceTelemetry/`) stays strictly on your machine and redacts sensitive flags, `KEY=VALUE` secrets, bearer headers, URL credentials, and API keys to `[REDACTED]`.
-- **Automated CI Privacy Guardrail (`pnpm run audit:privacy`):** Runs on every push, pull request, and release build to fail CI immediately if any banned telemetry host, PostHog key, Axiom exporter, `expo-observe` call, upstream Expo OTA URL, or auth-file telemetry read is ever reintroduced.
+- **Zero Remote Agent Feedback Uploads:** Hard-disabled at the capability, RPC, MCP toolkit, and storage layers (`agentFeedback: false`).
+- **Offline-First Model Manifest:** Serves the bundled `crates/rom-providers/assets/model-manifest.json` with zero startup network calls unless you explicitly opt in via `ROMULUS_REMOTE_MODEL_MANIFEST=true`.
+- **Redacted Local Process Diagnostics:** In-process Rust host/process inspection (`crates/rom-runtime/src/monitor` + `native/resource-monitor`) stays strictly on your machine and redacts sensitive flags, `KEY=VALUE` secrets, `Authorization: Bearer/DPoP` headers, URL credentials, and API keys to `[REDACTED]`.
+- **Automated CI Privacy Guardrail (`pnpm run audit:privacy`):** Scans `apps/`, `packages/`, `native/`, and `crates/` (`.rs`, `.toml`, `.astro`, `.ts`, `.tsx`, `.swift`, `.kt`, `.c`, `.h`) on every push, PR, and release build to fail CI immediately if any banned telemetry host, PostHog key, Axiom exporter, `expo-observe` call, upstream Expo OTA URL, or auth-file telemetry read is ever reintroduced.
 
 See [docs/user/telemetry.md](./docs/user/telemetry.md) and [docs/internals/08_product-analytics.md](./docs/internals/08_product-analytics.md) for full technical details.
 
@@ -120,17 +120,32 @@ Every tagged release (`v*`) or manual release dispatch runs on free GitHub-hoste
 ## Development
 
 ```sh
-pnpm install
-pnpm run audit:privacy
-pnpm run dev
+# Zero-telemetry guardrail
+node scripts/audit-privacy.ts
+
+# Astro + React frontend (Bun)
+bun --cwd apps/web-astro install
+bun --cwd apps/web-astro test
+bun --cwd apps/web-astro run build
+
+# Tauri v2 Desktop app (embedded Rust backend + Astro UI)
+bun --cwd apps/desktop-tauri install
+bun --cwd apps/desktop-tauri run dev
+
+# Standalone native Rust server / CLI
+cargo run -p rom-cli -- start
 ```
 
 ### Verification & Tests
 
 ```sh
-pnpm run audit:privacy
-pnpm run test:resource-monitor
-pnpm exec vp test run <test-files>
+node scripts/audit-privacy.ts
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+bun --cwd apps/web-astro test
+bun --cwd apps/web-astro run typecheck
+pnpm exec vp test run packages/contracts/src/rpc.test.ts apps/mobile/app.config.test.ts
 ```
 
 ### Regenerating Icons

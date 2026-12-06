@@ -1,0 +1,14 @@
+﻿{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "ROMULUS.com.lucasram20.romulus",
+          "ROMULUS.com.lucasram20.romulus.preview",
+          "ROMULUS.com.lucasram20.romulus.dev"
+        ],
+        "components": [{ "/": "/threads/*" }]
+      }
+    ]
+  }
+}

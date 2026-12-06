@@ -17,42 +17,9 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
-const EXPORT_WORKSPACES = [
-  "apps/server",
-  "apps/desktop",
-  "apps/web",
-  "packages/client-runtime",
-  "packages/contracts",
-  "packages/effect-acp",
-  "packages/effect-codex-app-server",
-  "packages/shared",
-  "packages/ssh",
-  "packages/tailscale",
-  "packages/provider-core",
-  "packages/provider-acp",
-  "packages/provider-acp-registry",
-  "packages/provider-testing",
-  "packages/provider-pi",
-  "packages/provider-muse",
-  "packages/provider-opencode",
-  "packages/provider-cursor",
-  "packages/provider-fx",
-  "packages/provider-kiro",
-  "packages/secret-provider-core",
-  "packages/secret-provider-definitions",
-  "packages/secret-provider-onepassword",
-  "packages/source-control-core",
-  "packages/source-control-cursor-origin",
-  "packages/source-control-definitions",
-  "packages/source-control-azure-devops",
-  "packages/source-control-bitbucket",
-  "packages/source-control-forgejo",
-  "packages/source-control-gitcafe",
-  "packages/source-control-github",
-  "packages/source-control-gitlab",
-  "packages/source-control-tanstack-source",
-  "packages/source-control-testing",
-];
+// Shared packages (`packages/{contracts,client-runtime,shared}`) serve as canonical cross-surface
+// contract libraries consumed by Rust (`crates/*`), Astro (`apps/web-astro`), and Mobile (`apps/mobile`).
+const EXPORT_WORKSPACES: ReadonlyArray<string> = [];
 
 // Files that decide how an import resolves or what Knip reports, beyond the
 // source file that holds the import.

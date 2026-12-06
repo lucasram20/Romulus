@@ -27,7 +27,7 @@ pub const HYPRLAND_CAPTURE_EXECUTABLE: &str = "t3-hyprland-snap-shot";
 /// Bundled native helper binary for KDE Plasma Wayland window capture.
 pub const KDE_CAPTURE_EXECUTABLE: &str = "t3-kde-snap-shot";
 
-/// GNOME Shell extension UUID shipped under `apps/desktop/gnome-extension`.
+/// GNOME Shell extension UUID shipped under `apps/desktop-tauri/gnome-extension`.
 pub const GNOME_EXTENSION_UUID: &str = "snap-shot@t3.codes";
 
 /// Global shortcut action name registered with Hyprland (`<appId>:capture-window`).
