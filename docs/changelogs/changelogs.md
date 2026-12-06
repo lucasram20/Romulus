@@ -4,7 +4,18 @@ All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/
 
 ## Romulus `v0.2.3` — Full `0.1.15` Frontend Parity on Tauri v2 + Pure Rust, Obsidian-Prism Theme Studio, Frameless Window Chrome & Wire Alignment
 
-> Replaces `v0.2.1`, `v0.2.2`, and the earlier `v0.2.3` pre-fix build as the unified Tauri v2 + pure Rust desktop release (`apps/mobile` remains on its unchanged React Native / Expo + Kotlin / Swift stack).
+### Published Release: [`v0.2.3`](https://github.com/lucasram20/Romulus/releases/tag/v0.2.3)
+
+> Replaces `v0.2.1`, `v0.2.2`, and the earlier `v0.2.3` pre-fix build (those releases and tags have been removed) as the unified Tauri v2 + pure Rust desktop release (`apps/mobile` remains on its unchanged React Native / Expo + Kotlin / Swift stack).
+
+- **GitHub Actions CI Runs:** [#47643625962](https://github.com/lucasram20/Romulus/actions/runs/47643625962) (`dev-nightly`) & [#47643648499](https://github.com/lucasram20/Romulus/actions/runs/47643648499) (`main`) — **7/7 green** across Linux, macOS, Windows, Web Astro, Typecheck, Mobile Contracts, and Privacy Audit (`0` violations across 6,137 files).
+- **GitHub Actions Release Run:** [#47643681086](https://github.com/lucasram20/Romulus/actions/runs/47643681086) (**7/7 green**, `SHA256SUMS` verified across all 10 published artifacts):
+  - **Windows (x64):** `Romulus-Setup-0.2.3-x64.exe` (**96.09 MB**, branded NSIS installer), `rom-0.2.3-win32-x64.zip` (**5.74 MB**)
+  - **macOS (arm64):** `Romulus-0.2.3-arm64.dmg` (**98.28 MB**, branded DMG), `Romulus-0.2.3-arm64.zip` (**98.20 MB**), `rom-0.2.3-darwin-arm64.tar.gz` (**5.27 MB**)
+  - **Linux (x64):** `Romulus-0.2.3-amd64.deb` (**99.82 MB**), `Romulus-0.2.3-x86_64.AppImage` (**174.21 MB**), `rom-0.2.3-linux-x64.tar.gz` (**6.10 MB**)
+  - **Android (arm64):** `Romulus-0.2.3-android-arm64.apk` (**103.05 MB**)
+  - **iOS (arm64 unsigned IPA):** `Romulus-0.2.3-ios-unsigned.ipa` (**44.64 MB**)
+  - **Integrity:** `SHA256SUMS` (934 bytes)
 
 - **Restored Full `0.1.15` React 19 Frontend on Tauri v2 (`apps/web`, `apps/desktop-tauri`):**
   - Replaced the minimal desktop UI bundle with the full `0.1.15` React 19 desktop frontend (`apps/web`, with `@clerk/electron` removed and bridged to Tauri v2 via `tauriDesktopBridge.ts` + `tauriWindowChrome.tsx`), keeping Tauri v2 + pure Rust (`crates/*`) with zero Electron and zero bundled Node.js runtime.
