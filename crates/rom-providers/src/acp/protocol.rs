@@ -573,6 +573,7 @@ pub fn token_usage_from(value: &Value) -> Option<TokenUsage> {
         cache_read_tokens: counter("cacheReadTokens"),
         cache_write_tokens: counter("cacheWriteTokens"),
         cost_usd: usage.get("costUsd").and_then(Value::as_f64),
+        reasoning_tokens: usage.get("thoughtTokens").and_then(Value::as_u64),
     })
 }
 
@@ -617,6 +618,8 @@ pub fn models_from(value: &Value) -> Vec<ProviderModelInfo> {
                 supports_images: false,
                 supports_streaming: true,
                 context_window: entry.get("contextWindow").and_then(Value::as_u64),
+                max_output_tokens: entry.get("maxOutputTokens").and_then(Value::as_u64),
+                ..ProviderModelInfo::default()
             })
         })
         .collect()
@@ -647,6 +650,9 @@ pub fn modes_from(value: &Value) -> Vec<String> {
 }
 
 /// Maps one `session/update` notification into normalized provider events.
+///
+/// A `usage_update` (`{ "used": 53000, "size": 200000 }`) becomes
+/// [`ProviderEvent::ContextUsage`], so live context-window occupancy reaches the server.
 pub fn session_update_events(
     driver_kind: ProviderDriverKind,
     frame: &Value,
@@ -732,4 +738,93 @@ pub fn classify_acp_error(error: &ProviderError) -> (String, bool) {
         sanitize_acp_error_message(&error.to_string()),
         is_transient_acp_error(error),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn usage_update(update: Value) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "method": SESSION_UPDATE_METHOD,
+            "params": { "sessionId": "acp-1", "update": update }
+        })
+    }
+
+    #[test]
+    fn usage_update_notifications_become_context_usage_events() {
+        let events = session_update_events(
+            ProviderDriverKind::AcpLocal,
+            &usage_update(json!({
+                "sessionUpdate": "usage_update",
+                "used": 53_000,
+                "size": 1_048_576
+            })),
+            "turn-1",
+        )
+        .expect("usage update maps");
+        assert_eq!(
+            events,
+            vec![ProviderEvent::ContextUsage {
+                turn_id: "turn-1".to_string(),
+                used: 53_000,
+                size: Some(1_048_576),
+                max_output: None,
+            }]
+        );
+
+        // A zero size is unknown, not a full window.
+        let unsized_update = session_update_events(
+            ProviderDriverKind::Antigravity,
+            &usage_update(json!({ "sessionUpdate": "usage_update", "used": 12, "size": 0 })),
+            "turn-2",
+        )
+        .expect("unsized usage update maps");
+        assert!(matches!(
+            unsized_update.first(),
+            Some(ProviderEvent::ContextUsage {
+                used: 12,
+                size: None,
+                ..
+            })
+        ));
+
+        // Without `used`, there is nothing a context meter can show.
+        let empty = session_update_events(
+            ProviderDriverKind::AcpLocal,
+            &usage_update(json!({ "sessionUpdate": "usage_update", "size": 200_000 })),
+            "turn-3",
+        )
+        .expect("empty usage update maps");
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn advertised_models_carry_live_limits_and_prompt_usage_keeps_reasoning() {
+        let models = models_from(&json!({
+            "models": {
+                "currentModelId": "gemini-4-neon",
+                "availableModels": [
+                    {
+                        "modelId": "gemini-4-neon",
+                        "name": "Gemini 4 Neon",
+                        "contextWindow": 1_048_576,
+                        "maxOutputTokens": 65_536
+                    },
+                    { "modelId": "plain" }
+                ]
+            }
+        }));
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].context_window, Some(1_048_576));
+        assert_eq!(models[0].max_output_tokens, Some(65_536));
+        assert_eq!(models[1].context_window, None);
+
+        let usage = token_usage_from(&json!({
+            "usage": { "inputTokens": 3, "outputTokens": 4, "thoughtTokens": 2 }
+        }))
+        .expect("usage");
+        assert_eq!(usage.reasoning_tokens, Some(2));
+    }
 }

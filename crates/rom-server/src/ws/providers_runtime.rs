@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use chrono::{TimeDelta, Utc};
 use rom_mcp::McpCallerContext;
 use rom_mcp::toolkits::FEEDBACK_DISABLED_REASON;
+use rom_orchestrator::state as usage_keys;
+use rom_orchestrator::{TurnTiming, TurnTokenUsage};
 use rom_protocol::AuthMcpClientAccess;
 use rom_protocol::scopes::AuthEnvironmentScope;
 use rom_providers::manifest::ModelManifest;
@@ -31,7 +33,7 @@ use uuid::Uuid;
 
 use crate::error::{ServerError, ServerResult};
 use crate::state::{ServerServices, ServerState};
-use crate::ws::orchestration::{opt_bool, opt_str, opt_u64, parse_json_str, req_str};
+use crate::ws::orchestration::{opt_bool, opt_str, opt_typed, opt_u64, parse_json_str, req_str};
 
 const SETTINGS_FILE_NAME: &str = "settings.json";
 const KEYBINDINGS_FILE_NAME: &str = "keybindings.json";
@@ -312,6 +314,9 @@ pub(crate) async fn server_list_text_generator_models(
                     "supportsImages": model.supports_images,
                     "supportsStreaming": model.supports_streaming,
                     "contextWindow": model.context_window,
+                    "maxInputTokens": model.max_input_tokens,
+                    "maxOutputTokens": model.max_output_tokens,
+                    "sharedOutputBudget": model.shared_output_budget,
                 }));
             }
         }
@@ -494,11 +499,253 @@ pub(crate) fn server_get_usage_summary(
         }
     }
     let sources = deduplicate_quota_sources(&raw_sources);
+    let now = Utc::now();
+    let since = now - usage_window(USAGE_WINDOWS[USAGE_WINDOW_COUNT - 1].1);
+    let turns = services
+        .storage
+        .read(|conn| projections::list_turns_completed_since(conn, &iso8601(since)))?;
+    let registered: Vec<(String, String)> = services
+        .providers
+        .list()
+        .iter()
+        .map(|adapter| {
+            (
+                adapter.provider_instance_id().to_owned(),
+                adapter.driver_kind().as_str().to_owned(),
+            )
+        })
+        .collect();
     Ok(json!({
-        "providers": [],
+        "providers": summarize_provider_usage(&turns, &registered, now),
         "sources": sources,
-        "updatedAt": iso8601(Utc::now()),
+        "localOnly": true,
+        "updatedAt": iso8601(now),
     }))
+}
+
+/// Number of rolling usage windows.
+const USAGE_WINDOW_COUNT: usize = 3;
+
+/// Rolling windows local usage is totalled over, as `(label, seconds)`, narrowest first.
+const USAGE_WINDOWS: [(&str, i64); USAGE_WINDOW_COUNT] = [
+    ("5h", 5 * 60 * 60),
+    ("weekly", 7 * 24 * 60 * 60),
+    ("monthly", 30 * 24 * 60 * 60),
+];
+
+fn usage_window(seconds: i64) -> TimeDelta {
+    TimeDelta::seconds(seconds)
+}
+
+/// Token totals over a set of finished turns.
+#[derive(Debug, Default, Clone, Copy)]
+struct TokenTally {
+    turns: u64,
+    input: u64,
+    cached: u64,
+    cache_creation: u64,
+    output: u64,
+    reasoning: u64,
+}
+
+impl TokenTally {
+    fn add(&mut self, usage: Option<&TurnTokenUsage>) {
+        self.turns += 1;
+        if let Some(usage) = usage {
+            self.input = self.input.saturating_add(usage.input_tokens);
+            self.cached = self
+                .cached
+                .saturating_add(usage.cached_input_tokens.unwrap_or_default());
+            self.cache_creation = self
+                .cache_creation
+                .saturating_add(usage.cache_creation_tokens.unwrap_or_default());
+            self.output = self.output.saturating_add(usage.output_tokens);
+            self.reasoning = self
+                .reasoning
+                .saturating_add(usage.reasoning_tokens.unwrap_or_default());
+        }
+    }
+
+    fn to_json(self) -> Value {
+        json!({
+            "turns": self.turns,
+            "inputTokens": self.input,
+            "cachedInputTokens": self.cached,
+            "cacheCreationTokens": self.cache_creation,
+            "outputTokens": self.output,
+            "reasoningTokens": self.reasoning,
+            "totalTokens": self.input.saturating_add(self.output),
+        })
+    }
+}
+
+/// The latest finished turn seen for one provider.
+#[derive(Debug)]
+struct LatestTurn {
+    completed_at: chrono::DateTime<Utc>,
+    status: String,
+    model: Option<String>,
+}
+
+/// Local usage aggregates for one provider instance.
+#[derive(Debug, Default)]
+struct ProviderUsage {
+    driver: Option<String>,
+    windows: [TokenTally; USAGE_WINDOW_COUNT],
+    completed: u64,
+    failed: u64,
+    interrupted: u64,
+    timed_output_tokens: u64,
+    output_ms: u64,
+    first_output_ms_total: u64,
+    first_output_samples: u64,
+    latest: Option<LatestTurn>,
+}
+
+impl ProviderUsage {
+    fn to_json(&self, provider_instance_id: &str) -> Value {
+        let monthly = self.windows[USAGE_WINDOW_COUNT - 1];
+        let health = match &self.latest {
+            None => "idle",
+            Some(latest) if latest.status == "failed" => "failing",
+            Some(_) => "ok",
+        };
+        let ratio = |numerator: u64, denominator: u64| {
+            (denominator > 0).then(|| numerator as f64 / denominator as f64)
+        };
+        json!({
+            "providerInstanceId": provider_instance_id,
+            "driver": self.driver,
+            "activeModel": self.latest.as_ref().and_then(|latest| latest.model.clone()),
+            "lastTurnAt": self.latest.as_ref().map(|latest| iso8601(latest.completed_at)),
+            "health": {
+                "status": health,
+                "completedTurns": self.completed,
+                "failedTurns": self.failed,
+                "interruptedTurns": self.interrupted,
+            },
+            "totals": monthly.to_json(),
+            "cacheHitRate": ratio(monthly.cached, monthly.input),
+            "throughput": {
+                "outputTokensPerSecond": ratio(self.timed_output_tokens.saturating_mul(1000), self.output_ms),
+                "averageFirstOutputMs": ratio(self.first_output_ms_total, self.first_output_samples),
+            },
+            "localWindows": USAGE_WINDOWS
+                .iter()
+                .zip(self.windows.iter())
+                .map(|((label, seconds), tally)| {
+                    let mut entry = tally.to_json();
+                    if let Some(object) = entry.as_object_mut() {
+                        object.insert("window".to_owned(), json!(label));
+                        object.insert("durationSeconds".to_owned(), json!(seconds));
+                    }
+                    entry
+                })
+                .collect::<Vec<_>>(),
+            // No provider CLI reports its quota windows to Romulus locally, so none are shown;
+            // quota numbers are never estimated.
+            "windowsSupported": false,
+            "windows": [],
+        })
+    }
+}
+
+/// Aggregates finished turns into per-provider local usage, including idle registered providers.
+///
+/// Every number comes from turns recorded on this machine: token counts the provider reported
+/// and timing measured locally. Turns older than the widest window are ignored.
+pub(crate) fn summarize_provider_usage(
+    turns: &[projections::Turn],
+    registered: &[(String, String)],
+    now: chrono::DateTime<Utc>,
+) -> Vec<Value> {
+    use std::collections::BTreeMap;
+
+    let mut by_provider: BTreeMap<String, ProviderUsage> = BTreeMap::new();
+    for (provider_instance_id, driver) in registered {
+        by_provider
+            .entry(provider_instance_id.clone())
+            .or_default()
+            .driver = Some(driver.clone());
+    }
+    for turn in turns {
+        let Some(completed_at) = turn
+            .completed_at
+            .as_deref()
+            .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+            .map(|instant| instant.with_timezone(&Utc))
+        else {
+            continue;
+        };
+        let age = now.signed_duration_since(completed_at);
+        if age > usage_window(USAGE_WINDOWS[USAGE_WINDOW_COUNT - 1].1) {
+            continue;
+        }
+        let key = usage_provider_key(turn, registered);
+        let payload = parse_json_str(&turn.payload_json, json!({}));
+        let usage = opt_typed::<TurnTokenUsage>(&payload, &[usage_keys::TURN_TOKEN_USAGE_KEY]);
+        let timing = opt_typed::<TurnTiming>(&payload, &[usage_keys::TURN_TIMING_KEY]);
+        let entry = by_provider.entry(key).or_default();
+        if entry.driver.is_none() {
+            entry.driver = Some(turn.provider.clone());
+        }
+        for (tally, (_, seconds)) in entry.windows.iter_mut().zip(USAGE_WINDOWS.iter()) {
+            if age <= usage_window(*seconds) {
+                tally.add(usage.as_ref());
+            }
+        }
+        match turn.status.as_str() {
+            "completed" => entry.completed += 1,
+            "failed" => entry.failed += 1,
+            "interrupted" | "cancelled" => entry.interrupted += 1,
+            _ => {}
+        }
+        if let Some(timing) = timing {
+            if let (Some(usage), Some(output_ms)) = (usage, timing.output_ms.filter(|ms| *ms > 0)) {
+                entry.timed_output_tokens = entry
+                    .timed_output_tokens
+                    .saturating_add(usage.output_tokens);
+                entry.output_ms = entry.output_ms.saturating_add(output_ms);
+            }
+            if let Some(first_output_ms) = timing.first_output_ms {
+                entry.first_output_ms_total =
+                    entry.first_output_ms_total.saturating_add(first_output_ms);
+                entry.first_output_samples += 1;
+            }
+        }
+        if entry
+            .latest
+            .as_ref()
+            .is_none_or(|latest| latest.completed_at <= completed_at)
+        {
+            entry.latest = Some(LatestTurn {
+                completed_at,
+                status: turn.status.clone(),
+                model: opt_str(&payload, &[usage_keys::TURN_MODEL_KEY]).map(str::to_owned),
+            });
+        }
+    }
+    by_provider
+        .iter()
+        .map(|(provider_instance_id, usage)| usage.to_json(provider_instance_id))
+        .collect()
+}
+
+/// The provider instance a turn counts against: its own instance, else the driver's default one.
+fn usage_provider_key(turn: &projections::Turn, registered: &[(String, String)]) -> String {
+    if let Some(instance) = turn
+        .provider_instance_id
+        .as_deref()
+        .filter(|instance| !instance.trim().is_empty())
+    {
+        return instance.to_owned();
+    }
+    let default_instance = format!("{}:default", turn.provider);
+    if registered.iter().any(|(id, _)| *id == default_instance) {
+        default_instance
+    } else {
+        turn.provider.clone()
+    }
 }
 
 pub(crate) fn server_get_host_resources(services: &ServerServices) -> Value {
@@ -1830,5 +2077,103 @@ mod tests {
             .expect("private source stays distinct");
         assert_eq!(private["label"], "Linux Box · Private Hub");
         assert!(private.get("managementKey").is_none());
+    }
+
+    fn finished_turn(
+        run_id: &str,
+        instance: Option<&str>,
+        status: &str,
+        completed_at: chrono::DateTime<Utc>,
+        payload: Value,
+    ) -> projections::Turn {
+        projections::Turn {
+            run_id: run_id.to_owned(),
+            thread_id: "thr-1".to_owned(),
+            provider: "codex".to_owned(),
+            provider_instance_id: instance.map(str::to_owned),
+            status: status.to_owned(),
+            completed_at: Some(iso8601(completed_at)),
+            payload_json: payload.to_string(),
+            ..projections::Turn::default()
+        }
+    }
+
+    #[test]
+    fn usage_summary_aggregates_local_turns_without_inventing_quota_windows() {
+        let now = Utc::now();
+        let usage = |input: u64, cached: u64, output: u64| {
+            json!({
+                "usageScope": "main_agent",
+                "usageStatus": "complete",
+                "inputTokens": input,
+                "cachedInputTokens": cached,
+                "outputTokens": output,
+                "hasSubagents": false
+            })
+        };
+        let turns = vec![
+            finished_turn(
+                "run-old",
+                None,
+                "completed",
+                now - TimeDelta::days(10),
+                json!({ "turnTokenUsage": usage(1000, 500, 100), "model": "gpt-6-luna" }),
+            ),
+            finished_turn(
+                "run-recent",
+                Some("codex:default"),
+                "completed",
+                now - TimeDelta::hours(1),
+                json!({
+                    "turnTokenUsage": usage(3000, 2500, 400),
+                    "timing": { "firstOutputMs": 300, "outputMs": 2000 },
+                    "model": "gpt-6-astra"
+                }),
+            ),
+            finished_turn(
+                "run-ancient",
+                None,
+                "failed",
+                now - TimeDelta::days(45),
+                json!({ "turnTokenUsage": usage(9, 0, 9) }),
+            ),
+        ];
+        let registered = vec![
+            ("codex:default".to_owned(), "codex".to_owned()),
+            ("claude:default".to_owned(), "claude".to_owned()),
+        ];
+        let providers = summarize_provider_usage(&turns, &registered, now);
+        assert_eq!(providers.len(), 2);
+
+        let claude = &providers[0];
+        assert_eq!(claude["providerInstanceId"], "claude:default");
+        assert_eq!(claude["health"]["status"], "idle");
+        assert_eq!(claude["totals"]["turns"], 0);
+        assert_eq!(claude["cacheHitRate"], Value::Null);
+
+        let codex = &providers[1];
+        assert_eq!(codex["driver"], "codex");
+        assert_eq!(codex["activeModel"], "gpt-6-astra");
+        assert_eq!(codex["health"]["status"], "ok");
+        assert_eq!(codex["health"]["completedTurns"], 2);
+        assert_eq!(
+            codex["health"]["failedTurns"], 0,
+            "turns outside the window are ignored"
+        );
+        assert_eq!(codex["totals"]["inputTokens"], 4000);
+        assert_eq!(codex["totals"]["totalTokens"], 4500);
+        assert_eq!(codex["cacheHitRate"], 0.75);
+        assert_eq!(codex["throughput"]["outputTokensPerSecond"], 200.0);
+        assert_eq!(codex["throughput"]["averageFirstOutputMs"], 300.0);
+        let windows = codex["localWindows"].as_array().expect("local windows");
+        assert_eq!(windows[0]["window"], "5h");
+        assert_eq!(windows[0]["turns"], 1);
+        assert_eq!(windows[1]["window"], "weekly");
+        assert_eq!(windows[1]["turns"], 1);
+        assert_eq!(windows[2]["window"], "monthly");
+        assert_eq!(windows[2]["turns"], 2);
+        // No provider exposes quota windows locally, so none are reported.
+        assert_eq!(codex["windowsSupported"], false);
+        assert_eq!(codex["windows"], json!([]));
     }
 }

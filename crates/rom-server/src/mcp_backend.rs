@@ -7,6 +7,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::Utc;
 use rom_mcp::toolkits::ToolRegistry;
+use rom_mcp::toolkits::theme::{
+    APPEARANCE_IDS, BUILTIN_THEMES, DEFAULT_THEME_ID, is_builtin_theme, is_valid_theme_id,
+};
 use rom_mcp::{McpBackend, McpError, McpResult, McpToolResult};
 use rom_orchestrator::{CommandEnvelope, OrchestrationActor, OrchestrationCommand};
 use rom_runtime::auth::iso8601;
@@ -119,6 +122,7 @@ impl ServerMcpBackend {
                     .to_owned();
                 let provider_instance_id =
                     opt_str(&target, &["providerInstanceId"]).map(str::to_owned);
+                let parent_thread_id = opt_str(&args, &["parentThreadId"]).map(str::to_owned);
 
                 let task_id = format!("task-{}", Uuid::new_v4());
                 let thread_id = format!("thr-{}", Uuid::new_v4());
@@ -165,6 +169,7 @@ impl ServerMcpBackend {
                     "mode": mode,
                     "provider": provider,
                     "providerInstanceId": provider_instance_id,
+                    "parentThreadId": parent_thread_id,
                     "workState": "working",
                     "status": "running",
                     "task": task,
@@ -833,29 +838,40 @@ impl ServerMcpBackend {
             }
 
             // ---- Theme toolkit ----
-            "t3_theme_read" => {
-                let settings = read_settings(services)?;
-                let current = settings
-                    .get("theme")
-                    .and_then(Value::as_str)
-                    .unwrap_or("system");
-                Ok(McpToolResult::json(json!({
-                    "theme": current,
-                    "available": ["system", "dark", "light"],
-                })))
-            }
+            "t3_theme_read" => Ok(McpToolResult::json(theme_snapshot(&read_settings(
+                services,
+            )?))),
             "t3_theme_set" => {
-                let theme = opt_str(&args, &["theme", "id"])
-                    .ok_or_else(|| ServerError::InvalidRequest("`theme` is required".to_owned()))?;
+                let theme_id = opt_str(&args, &["themeId", "theme", "id"]).ok_or_else(|| {
+                    ServerError::InvalidRequest("`themeId` is required".to_owned())
+                })?;
+                let is_appearance = APPEARANCE_IDS.contains(&theme_id);
+                if !is_appearance && !is_valid_theme_id(theme_id) {
+                    return Err(ServerError::InvalidRequest(format!(
+                        "`{theme_id}` is not a theme id: use lowercase letters, digits, and dashes"
+                    )));
+                }
+                let now = iso8601(Utc::now());
                 let mut settings = read_settings(services)?;
                 if let Some(obj) = settings.as_object_mut() {
-                    obj.insert("theme".to_owned(), Value::String(theme.to_owned()));
+                    // Appearance keywords pick light or dark; anything else picks a theme preset.
+                    let (value_key, set_at_key) = if is_appearance {
+                        ("defaultAppearance", "defaultAppearanceSetAt")
+                    } else {
+                        ("defaultTheme", "defaultThemeSetAt")
+                    };
+                    obj.insert(value_key.to_owned(), Value::String(theme_id.to_owned()));
+                    obj.insert(set_at_key.to_owned(), Value::String(now.clone()));
+                    // Builds that only read `theme` keep following the selection.
+                    obj.insert("theme".to_owned(), Value::String(theme_id.to_owned()));
                 }
                 write_settings(services, &settings)?;
-                Ok(McpToolResult::json(json!({
-                    "theme": theme,
-                    "updated": true,
-                })))
+                let mut result = theme_snapshot(&settings);
+                if let Some(obj) = result.as_object_mut() {
+                    obj.insert("updated".to_owned(), Value::Bool(true));
+                    obj.insert("setAt".to_owned(), Value::String(now));
+                }
+                Ok(McpToolResult::json(result))
             }
 
             // ---- Message toolkit ----
@@ -898,6 +914,72 @@ impl ServerMcpBackend {
     }
 }
 
+/// The theme state `t3_theme_read` reports: the active selection, every built-in Romulus
+/// preset, and the environment's own themes.
+fn theme_snapshot(settings: &Value) -> Value {
+    let setting = |key: &str| {
+        settings
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    // `defaultTheme` wins; a legacy `theme` value counts only when it names a theme, not an
+    // appearance, so older settings files keep the Romulus look.
+    let active = setting("defaultTheme")
+        .or_else(|| setting("theme").filter(|theme| !APPEARANCE_IDS.contains(theme)))
+        .unwrap_or(DEFAULT_THEME_ID);
+    let appearance = setting("defaultAppearance")
+        .or_else(|| setting("theme").filter(|theme| APPEARANCE_IDS.contains(theme)))
+        .unwrap_or("system");
+    let environment_themes: Vec<Value> = settings
+        .get("environmentThemes")
+        .and_then(Value::as_array)
+        .map(|themes| {
+            themes
+                .iter()
+                .filter_map(|theme| {
+                    let id = theme
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|id| is_valid_theme_id(id) && !APPEARANCE_IDS.contains(id))?;
+                    Some(json!({
+                        "id": id,
+                        "name": theme.get("name").and_then(Value::as_str).unwrap_or(id),
+                        "appearance": theme.get("appearance").cloned().unwrap_or(Value::Null),
+                    }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let builtin_themes: Vec<Value> = BUILTIN_THEMES
+        .iter()
+        .map(|theme| json!({ "id": theme.id, "name": theme.name, "builtin": true }))
+        .collect();
+    let mut available: Vec<String> = BUILTIN_THEMES
+        .iter()
+        .map(|theme| theme.id.to_owned())
+        .collect();
+    available.extend(
+        environment_themes
+            .iter()
+            .filter_map(|theme| theme.get("id").and_then(Value::as_str))
+            .map(str::to_owned),
+    );
+    available.extend(APPEARANCE_IDS.iter().map(|id| (*id).to_owned()));
+    json!({
+        "themeId": active,
+        "theme": active,
+        "defaultTheme": active,
+        "defaultThemeSetAt": setting("defaultThemeSetAt"),
+        "appearance": appearance,
+        "isBuiltin": is_builtin_theme(active),
+        "builtinThemes": builtin_themes,
+        "environmentThemes": environment_themes,
+        "available": available,
+    })
+}
+
 fn resolve_or_create_project_id(
     services: &ServerServices,
     explicit: Option<&str>,
@@ -928,5 +1010,164 @@ impl McpBackend for ServerMcpBackend {
         self.dispatch_tool(tool, arguments)
             .await
             .map_err(|error| McpError::backend(tool, error.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ServerConfig;
+    use crate::state::ServerState;
+
+    async fn call(backend: &ServerMcpBackend, tool: &str, args: Value) -> Value {
+        backend
+            .invoke(tool, args)
+            .await
+            .unwrap_or_else(|error| panic!("{tool} failed: {error}"))
+            .structured_content
+            .unwrap_or(Value::Null)
+    }
+
+    #[tokio::test]
+    async fn theme_tools_read_builtins_and_persist_default_theme() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = ServerState::initialize(ServerConfig::ephemeral_for_tests(dir.path()))
+            .expect("server state");
+        let backend = ServerMcpBackend::new(Arc::clone(state.services()));
+
+        let initial = call(&backend, "t3_theme_read", json!({})).await;
+        assert_eq!(
+            initial["themeId"], "rom-default",
+            "the Romulus look stays the default"
+        );
+        assert_eq!(initial["appearance"], "system");
+        let builtin_ids: Vec<&str> = initial["builtinThemes"]
+            .as_array()
+            .expect("builtin themes")
+            .iter()
+            .filter_map(|theme| theme["id"].as_str())
+            .collect();
+        assert_eq!(
+            builtin_ids,
+            vec![
+                "rom-default",
+                "rom-prism",
+                "rom-midnight",
+                "rom-warm-carbon",
+                "rom-slate-emerald",
+                "rom-frost",
+                "rom-parchment",
+            ]
+        );
+
+        let set = call(&backend, "t3_theme_set", json!({ "themeId": "rom-prism" })).await;
+        assert_eq!(set["themeId"], "rom-prism");
+        assert_eq!(set["isBuiltin"], true);
+        assert_eq!(set["updated"], true);
+        let settings = read_settings(state.services()).expect("settings");
+        assert_eq!(settings["defaultTheme"], "rom-prism");
+        assert_eq!(
+            settings["theme"], "rom-prism",
+            "the legacy key stays in sync"
+        );
+        assert!(settings["defaultThemeSetAt"].is_string());
+
+        // `theme` remains accepted as a fallback key, and appearances set the appearance only.
+        call(&backend, "t3_theme_set", json!({ "theme": "dark" })).await;
+        let after_appearance = call(&backend, "t3_theme_read", json!({})).await;
+        assert_eq!(after_appearance["themeId"], "rom-prism");
+        assert_eq!(after_appearance["appearance"], "dark");
+
+        assert!(
+            backend
+                .invoke("t3_theme_set", json!({ "themeId": "Not A Theme" }))
+                .await
+                .is_err()
+        );
+        assert!(backend.invoke("t3_theme_set", json!({})).await.is_err());
+    }
+
+    #[test]
+    fn theme_snapshot_reads_legacy_settings_and_environment_themes() {
+        let legacy = theme_snapshot(&json!({ "theme": "dark" }));
+        assert_eq!(legacy["themeId"], "rom-default");
+        assert_eq!(legacy["appearance"], "dark");
+
+        let custom = theme_snapshot(&json!({
+            "defaultTheme": "grove",
+            "environmentThemes": [
+                { "id": "grove", "name": "Grove", "appearance": "dark", "css": "body{}" },
+                { "id": "system", "name": "Reserved" },
+                { "name": "No id" }
+            ]
+        }));
+        assert_eq!(custom["themeId"], "grove");
+        assert_eq!(custom["isBuiltin"], false);
+        assert_eq!(
+            custom["environmentThemes"],
+            json!([{ "id": "grove", "name": "Grove", "appearance": "dark" }])
+        );
+        let available = custom["available"].as_array().expect("available");
+        assert!(available.contains(&json!("grove")));
+        assert!(available.contains(&json!("rom-prism")));
+        assert!(available.contains(&json!("system")));
+    }
+
+    #[tokio::test]
+    async fn delegated_tasks_show_up_as_subagents_of_their_parent_thread() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = ServerState::initialize(ServerConfig::ephemeral_for_tests(dir.path()))
+            .expect("server state");
+        let services = Arc::clone(state.services());
+        let backend = ServerMcpBackend::new(Arc::clone(&services));
+        for command in [
+            OrchestrationCommand::ProjectCreate {
+                project_id: "proj-1".to_owned(),
+                title: "Romulus".to_owned(),
+                workspace_root: dir.path().to_string_lossy().into_owned(),
+            },
+            OrchestrationCommand::ThreadCreate {
+                thread_id: "thr-parent".to_owned(),
+                project_id: "proj-1".to_owned(),
+                title: "Parent".to_owned(),
+                provider: "replay".to_owned(),
+                provider_instance_id: None,
+                runtime_mode: "auto-accept-edits".to_owned(),
+                interaction_mode: "default".to_owned(),
+            },
+        ] {
+            services
+                .orchestrator
+                .dispatch(&CommandEnvelope::from_client(
+                    format!("cmd-{}", Uuid::new_v4()),
+                    OrchestrationActor::User,
+                    Utc::now(),
+                    command,
+                ))
+                .expect("seed command");
+        }
+
+        let task = call(
+            &backend,
+            "delegate_task",
+            json!({
+                "task": "review the diff",
+                "parentThreadId": "thr-parent",
+                "target": { "projectId": "proj-1", "driverKind": "codex", "providerInstanceId": "codex:default" }
+            }),
+        )
+        .await;
+        assert_eq!(task["parentThreadId"], "thr-parent");
+
+        let projection = build_thread_projection(&services, "thr-parent").expect("projection");
+        let subagents = projection["thread"]["subagents"]
+            .as_array()
+            .expect("subagents");
+        assert_eq!(subagents.len(), 1);
+        assert_eq!(subagents[0]["id"], task["taskId"]);
+        assert_eq!(subagents[0]["driver"], "codex");
+        assert_eq!(subagents[0]["providerInstanceId"], "codex:default");
+        // The child's turn has not started, so the subagent is still pending.
+        assert_eq!(subagents[0]["status"], "pending");
     }
 }

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
+use rom_protocol::metrics::TurnTokenUsage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -69,7 +70,10 @@ pub struct ModelOptionSpec {
 }
 
 /// Descriptor for one model exposed by a provider adapter.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Limit fields come from the live provider when it reports them, otherwise from the offline
+/// model manifest (see [`crate::manifest::ModelContextLimits`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderModelInfo {
     pub id: String,
@@ -83,6 +87,13 @@ pub struct ProviderModelInfo {
     pub supports_streaming: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    /// True when output tokens count against the context window instead of a separate budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_output_budget: Option<bool>,
 }
 
 /// Capability flags declared by a provider adapter.
@@ -208,6 +219,9 @@ pub struct PermissionDecision {
 }
 
 /// Token & cost accounting reported by a provider at turn boundaries.
+///
+/// Drivers normalize to one convention: `input_tokens` includes cache reads and cache writes,
+/// and `output_tokens` includes reasoning tokens.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenUsage {
@@ -219,6 +233,20 @@ pub struct TokenUsage {
     pub cache_write_tokens: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+}
+
+impl TokenUsage {
+    /// Converts the provider counters into the `TurnTokenUsage` wire shape.
+    pub fn to_turn_token_usage(&self) -> TurnTokenUsage {
+        TurnTokenUsage {
+            cached_input_tokens: (self.cache_read_tokens > 0).then_some(self.cache_read_tokens),
+            cache_creation_tokens: (self.cache_write_tokens > 0).then_some(self.cache_write_tokens),
+            reasoning_tokens: self.reasoning_tokens,
+            ..TurnTokenUsage::complete(self.input_tokens, self.output_tokens)
+        }
+    }
 }
 
 /// Normalized streaming event emitted by every `ProviderAdapter`.
@@ -274,6 +302,15 @@ pub enum ProviderEvent {
     },
     SlashCommandsDiscovered {
         commands: Vec<String>,
+    },
+    /// Live context-window occupancy: `used` tokens out of a `size`-token window.
+    ContextUsage {
+        turn_id: String,
+        used: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        size: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_output: Option<u64>,
     },
     TurnCompleted {
         turn_id: String,

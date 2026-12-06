@@ -10,10 +10,11 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use proptest::prelude::*;
 use rom_orchestrator::{
-    ClaimedEffect, CommandEnvelope, CommitOutcome, DeltaField, DomainEvent, EffectExecutor,
-    EffectFailure, EffectFuture, EffectKind, EngineConfig, EventKind, LiveEvent, LiveEventKind,
-    LiveStreamHub, OrchestrationActor, OrchestrationCommand, OrchestrationEngine,
-    OrchestratorError, StreamConfig, TurnStatus, coalesce_deltas, iso8601,
+    ClaimedEffect, CommandEnvelope, CommitOutcome, ContextUsage, DeltaField, DomainEvent,
+    EffectExecutor, EffectFailure, EffectFuture, EffectKind, EngineConfig, EventKind, LiveEvent,
+    LiveEventKind, LiveStreamHub, OrchestrationActor, OrchestrationCommand, OrchestrationEngine,
+    OrchestratorError, StreamConfig, ThreadActivity, TurnMetrics, TurnStatus, TurnTiming,
+    TurnTokenUsage, coalesce_deltas, iso8601,
 };
 use rom_storage::StorageEngine;
 use rom_storage::StorageError;
@@ -170,6 +171,7 @@ fn turn_complete(thread_id: &str, run_id: &str, summary: Option<&str>) -> Orches
         thread_id: thread_id.to_owned(),
         run_id: run_id.to_owned(),
         summary: summary.map(ToOwned::to_owned),
+        metrics: TurnMetrics::default(),
     }
 }
 
@@ -966,6 +968,131 @@ async fn a_failing_effect_is_retried_until_the_attempt_limit() {
     assert_eq!(effect.attempt_count, 2);
     assert_eq!(effect.last_error.as_deref(), Some("boom"));
     assert_eq!(recorder.calls().len(), 2);
+}
+
+// ---------------------------------------------------------------- local turn metrics
+
+#[test]
+fn turn_metrics_and_live_state_persist_through_the_sink() {
+    let (engine, _recorder) = engine();
+    seed_project_and_thread(&engine, THREAD_ID);
+    applied(
+        engine
+            .dispatch(&command(
+                "cmd-dispatch",
+                2,
+                turn_dispatch(THREAD_ID, "run-1"),
+            ))
+            .expect("dispatch"),
+    );
+    applied(
+        engine
+            .dispatch(&command("cmd-start", 3, turn_start(THREAD_ID, "run-1")))
+            .expect("start"),
+    );
+
+    let server = |command_id: &str, seconds: i64, command: OrchestrationCommand| {
+        CommandEnvelope::from_server(command_id, later(seconds), command)
+    };
+    applied(
+        engine
+            .dispatch(&server(
+                "srv-activity",
+                4,
+                OrchestrationCommand::ThreadActivityUpdate {
+                    thread_id: THREAD_ID.to_owned(),
+                    run_id: "run-1".to_owned(),
+                    activity: ThreadActivity::Thinking,
+                    detail: None,
+                },
+            ))
+            .expect("activity"),
+    );
+    applied(
+        engine
+            .dispatch(&server(
+                "srv-usage",
+                5,
+                OrchestrationCommand::ThreadContextUsageUpdate {
+                    thread_id: THREAD_ID.to_owned(),
+                    run_id: Some("run-1".to_owned()),
+                    context_usage: ContextUsage::new(12_000, Some(1_000_000), None),
+                },
+            ))
+            .expect("context usage"),
+    );
+    let thread = engine
+        .storage()
+        .read(|connection| projections::get_v2_thread(connection, THREAD_ID))
+        .expect("read the thread")
+        .expect("the thread row exists");
+    let payload: Value = serde_json::from_str(&thread.payload_json).expect("thread payload");
+    assert_eq!(payload["activity"]["state"], "thinking");
+    assert_eq!(payload["contextUsage"]["usedTokens"], 12_000);
+
+    let metrics = TurnMetrics {
+        token_usage: Some(TurnTokenUsage::complete(12_000, 600)),
+        timing: Some(TurnTiming {
+            first_output_ms: Some(180),
+            output_ms: Some(3_000),
+        }),
+        context_usage: Some(ContextUsage::new(12_600, Some(1_000_000), Some(128_000))),
+        model: Some("replay-echo".to_owned()),
+    };
+    applied(
+        engine
+            .dispatch(&server(
+                "srv-complete",
+                6,
+                OrchestrationCommand::TurnComplete {
+                    thread_id: THREAD_ID.to_owned(),
+                    run_id: "run-1".to_owned(),
+                    summary: Some("done".to_owned()),
+                    metrics,
+                },
+            ))
+            .expect("complete"),
+    );
+
+    let turn = engine
+        .storage()
+        .read(|connection| projections::get_turn(connection, "run-1"))
+        .expect("read the turn")
+        .expect("the turn row exists");
+    assert_eq!(turn.status, "completed");
+    let turn_payload: Value = serde_json::from_str(&turn.payload_json).expect("turn payload");
+    assert_eq!(turn_payload["prompt"], "do the thing");
+    assert_eq!(turn_payload["turnTokenUsage"]["outputTokens"], 600);
+    assert_eq!(turn_payload["timing"]["outputMs"], 3_000);
+    assert_eq!(turn_payload["model"], "replay-echo");
+
+    let thread = engine
+        .storage()
+        .read(|connection| projections::get_v2_thread(connection, THREAD_ID))
+        .expect("read the thread")
+        .expect("the thread row exists");
+    let payload: Value = serde_json::from_str(&thread.payload_json).expect("thread payload");
+    assert!(
+        payload.get("activity").is_none(),
+        "activity ends with the turn"
+    );
+    assert_eq!(payload["contextUsage"]["maxOutputTokens"], 128_000);
+    assert_eq!(payload["lastTurnTiming"]["firstOutputMs"], 180);
+
+    // Clients can never forge provider-observed state.
+    let forged = command(
+        "forged-usage",
+        7,
+        OrchestrationCommand::ThreadContextUsageUpdate {
+            thread_id: THREAD_ID.to_owned(),
+            run_id: None,
+            context_usage: ContextUsage::new(1, None, None),
+        },
+    );
+    assert!(matches!(
+        engine.dispatch(&forged),
+        Err(OrchestratorError::ServerInternalCommand { .. })
+    ));
 }
 
 // ---------------------------------------------------------------- crash recovery

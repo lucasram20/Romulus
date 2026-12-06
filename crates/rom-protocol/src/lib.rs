@@ -10,6 +10,7 @@ pub mod error;
 pub mod frames;
 pub mod handshake;
 pub mod http;
+pub mod metrics;
 pub mod scopes;
 
 pub use codec::{
@@ -27,6 +28,9 @@ pub use handshake::{
     ORCHESTRATION_PROTOCOL_VERSION, ORCHESTRATION_PROTOCOL_VERSION_TEXT,
     SETTINGS_SECRET_REFERENCES_CAPABILITY, WsHandshakeQuery, validate_protocol_header,
     validate_protocol_version,
+};
+pub use metrics::{
+    ContextUsage, SubagentSummary, TokenUsageScope, TokenUsageStatus, TurnTiming, TurnTokenUsage,
 };
 pub use scopes::{
     AuthEnvironmentScope, AuthMcpClientAccess, CLIENT_GUARDED_RPC_SCOPES, client_guarded_scope,

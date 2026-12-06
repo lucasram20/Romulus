@@ -381,6 +381,8 @@ fn live_events(events: &[DomainEvent]) -> Vec<LiveEvent> {
                 | EventKind::ThreadSnoozed
                 | EventKind::ThreadDeleted
                 | EventKind::ThreadTitleUpdated
+                | EventKind::ThreadContextUsageUpdated
+                | EventKind::ThreadActivityUpdated
                 | EventKind::CheckpointRollbackRequested
                 | EventKind::CheckpointRollbackFailed => LiveEventKind::ThreadUpdated,
             };

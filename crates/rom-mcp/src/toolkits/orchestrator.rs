@@ -17,7 +17,7 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::new(
             "delegate_task",
-            "Run one task on another provider, model, or linked environment and answer with its result. Use it for a different provider, user-asked settings, a separate checkout (`isolation: \"worktree\"`), or delegation by name. A running task wakes this thread when it ends.",
+            "Run one task on another provider, model, or linked environment and answer with its result. Use it for a different provider, user-asked settings, a separate checkout (`isolation: \"worktree\"`), or delegation by name. Pass `parentThreadId` so the delegating thread lists the task as a subagent. A running task wakes this thread when it ends.",
             Toolkit::Orchestrator,
             OPERATE,
             || {
@@ -52,6 +52,7 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
                         ),
                         ("isolation", string_enum(&["shared", "worktree"])),
                         ("mode", string_enum(&["async", "sync"])),
+                        ("parentThreadId", string()),
                     ],
                     &["task"],
                 )

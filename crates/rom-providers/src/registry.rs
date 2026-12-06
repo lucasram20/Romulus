@@ -18,7 +18,7 @@ use crate::adapter::{
 };
 use crate::drivers;
 use crate::error::{ProviderError, ProviderResult};
-use crate::manifest::ModelManifest;
+use crate::manifest::{ModelContextLimits, ModelManifest};
 use crate::replay::{ReplayProviderAdapter, ReplayScenario};
 
 /// Idle TTL for provider sessions that can resume natively after release (2 minutes).
@@ -70,6 +70,23 @@ pub fn manifest_key_for_kind(kind: ProviderDriverKind) -> &'static str {
         ProviderDriverKind::Claude => "claudeAgent",
         ProviderDriverKind::AcpRegistry | ProviderDriverKind::AcpLocal => "acp",
         other => other.as_str(),
+    }
+}
+
+/// Fills catalog token limits into the model rows a driver reported, matching by slug.
+///
+/// Live values always win: the catalog only fills fields the driver left empty, so a provider
+/// that reports its own window is never overridden by a hardcoded number.
+pub fn hydrate_model_limits(
+    manifest: &ModelManifest,
+    kind: ProviderDriverKind,
+    models: &mut [ProviderModelInfo],
+) {
+    let key = manifest_key_for_kind(kind);
+    for model in models.iter_mut() {
+        if let Some(limits) = manifest.resolve_limits(key, &model.id, None) {
+            limits.fill_missing(model);
+        }
     }
 }
 
@@ -365,7 +382,26 @@ impl ProviderRegistry {
         let adapter = self
             .get(provider_instance_id)
             .ok_or_else(|| ProviderError::NotFound(provider_instance_id.to_string()))?;
-        adapter.probe().await
+        let mut descriptor = adapter.probe().await?;
+        self.hydrate_descriptor(&mut descriptor);
+        Ok(descriptor)
+    }
+
+    /// Catalog token limits for one model of one driver kind, when the manifest records any.
+    pub fn model_limits_for(
+        &self,
+        kind: ProviderDriverKind,
+        model: &str,
+    ) -> Option<ModelContextLimits> {
+        self.manifest
+            .as_ref()?
+            .resolve_limits(manifest_key_for_kind(kind), model, None)
+    }
+
+    fn hydrate_descriptor(&self, descriptor: &mut ProviderDescriptor) {
+        if let Some(manifest) = self.manifest.as_ref() {
+            hydrate_model_limits(manifest, descriptor.driver_kind, &mut descriptor.models);
+        }
     }
 
     /// Probes every adapter concurrently, ordered by instance id.
@@ -381,7 +417,10 @@ impl ProviderRegistry {
         let mut descriptors: Vec<ProviderDescriptor> = Vec::new();
         for (provider_instance_id, driver_kind, outcome) in join_all(probes).await {
             match outcome {
-                Ok(descriptor) => descriptors.push(descriptor),
+                Ok(mut descriptor) => {
+                    self.hydrate_descriptor(&mut descriptor);
+                    descriptors.push(descriptor);
+                }
                 Err(error) => {
                     tracing::warn!(
                         target: "rom_providers::registry",
@@ -512,5 +551,56 @@ mod tests {
             .await;
         assert_eq!(later, vec!["non-resumable-idle".to_string()]);
         assert!(registry.tracked_session("resumable-active").is_some());
+    }
+
+    #[test]
+    fn hydrates_live_driver_models_with_catalog_limits_by_slug() {
+        let manifest = ModelManifest::bundled().expect("bundled manifest must parse");
+        let mut models = vec![
+            ProviderModelInfo {
+                id: "claude-sonnet-4-6".to_string(),
+                ..ProviderModelInfo::default()
+            },
+            ProviderModelInfo {
+                id: "claude-opus-4-6[1m]".to_string(),
+                ..ProviderModelInfo::default()
+            },
+            ProviderModelInfo {
+                id: "claude-opus-5-5".to_string(),
+                context_window: Some(555),
+                ..ProviderModelInfo::default()
+            },
+            ProviderModelInfo {
+                id: "not-in-the-catalog".to_string(),
+                ..ProviderModelInfo::default()
+            },
+        ];
+        hydrate_model_limits(&manifest, ProviderDriverKind::Claude, &mut models);
+        assert_eq!(models[0].context_window, Some(200_000));
+        assert_eq!(models[1].context_window, Some(1_000_000));
+        assert_eq!(models[2].context_window, Some(555), "a live window wins");
+        assert_eq!(models[2].max_output_tokens, Some(128_000));
+        assert_eq!(models[3].context_window, None);
+        assert_eq!(models[3].max_output_tokens, None);
+
+        // Grok Build resolves the Grok models the Cursor catalog lists.
+        let mut grok = vec![ProviderModelInfo {
+            id: "grok-4.7".to_string(),
+            ..ProviderModelInfo::default()
+        }];
+        hydrate_model_limits(&manifest, ProviderDriverKind::Grok, &mut grok);
+        assert_eq!(grok[0].context_window, Some(256_000));
+
+        let registry = ProviderRegistry::with_manifest(manifest);
+        let limits = registry
+            .model_limits_for(ProviderDriverKind::Antigravity, "gemini-4-neon")
+            .expect("antigravity limits");
+        assert_eq!(limits.context_window, Some(1_048_576));
+        assert_eq!(limits.shared_output_budget, Some(true));
+        assert!(
+            ProviderRegistry::new()
+                .model_limits_for(ProviderDriverKind::Claude, "claude-opus-5-5")
+                .is_none()
+        );
     }
 }

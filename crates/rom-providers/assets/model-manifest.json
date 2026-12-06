@@ -132,7 +132,14 @@
     ],
     "claudeAgent": ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
     "antigravity": [
+      "gemini-4-neon",
       "gemini-4-carbon",
+      "gemini-4-hydrogen",
+      "orchestrator-neon",
+      "orchestrator-carbon",
+      "orchestrator-argon",
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
       "gemini-4-argon",
       "gemini-3.8-flash",
       "gemini-3.8-flash-high",
@@ -149,19 +156,48 @@
           "slug": "gpt-6.1-sol",
           "name": "GPT-6.1 Sol",
           "status": "current",
-          "adapter": { "codex": { "minVersion": "0.153.0" } }
+          "adapter": {
+            "codex": {
+              "minVersion": "0.153.0",
+              "fixedContextWindowTokens": 500000,
+              "maxOutputTokens": 128000
+            }
+          }
         },
         {
           "slug": "gpt-6-astra",
           "name": "GPT-6 Astra",
           "status": "current",
-          "adapter": { "codex": { "minVersion": "0.153.0" } }
+          "adapter": {
+            "codex": {
+              "minVersion": "0.153.0",
+              "fixedContextWindowTokens": 272000,
+              "maxInputTokens": 922000,
+              "maxOutputTokens": 128000
+            }
+          }
         },
         {
           "slug": "gpt-6-luna",
           "name": "GPT-6 Luna",
           "status": "current",
-          "adapter": { "codex": { "minVersion": "0.155.0" } }
+          "adapter": {
+            "codex": {
+              "minVersion": "0.155.0",
+              "fixedContextWindowTokens": 272000,
+              "maxOutputTokens": 128000
+            }
+          }
+        },
+        {
+          "slug": "gpt-daybreak-blue-latest",
+          "name": "GPT Daybreak Blue",
+          "status": "current"
+        },
+        {
+          "slug": "gpt-daybreak-red-latest",
+          "name": "GPT Daybreak Red",
+          "status": "current"
         },
         { "slug": "gpt-6-sol", "name": "GPT-6 Sol", "status": "legacy" },
         { "slug": "gpt-5.6-sol", "name": "GPT-5.6 Sol", "status": "legacy" },
@@ -316,7 +352,8 @@
           "adapter": {
             "claudeCode": {
               "effortMap": { "ultracode": "xhigh", "ultrathink": null },
-              "fixedContextWindowTokens": 1000000
+              "fixedContextWindowTokens": 1000000,
+              "maxOutputTokens": 128000
             }
           }
         },
@@ -374,7 +411,8 @@
                 "ultracode": "xhigh",
                 "ultrathink": null
               },
-              "fixedContextWindowTokens": 1000000
+              "fixedContextWindowTokens": 1000000,
+              "maxOutputTokens": 128000
             }
           }
         },
@@ -642,7 +680,8 @@
               "effortMap": {
                 "ultrathink": null
               },
-              "fixedContextWindowTokens": 1000000
+              "fixedContextWindowTokens": 1000000,
+              "maxOutputTokens": 128000
             }
           }
         },
@@ -692,7 +731,8 @@
           "adapter": {
             "claudeCode": {
               "effortMap": { "ultrathink": null },
-              "fixedContextWindowTokens": 1000000
+              "fixedContextWindowTokens": 1000000,
+              "maxOutputTokens": 128000
             }
           }
         },
@@ -947,10 +987,99 @@
       "profiles": {},
       "models": [
         {
+          "slug": "gemini-4-neon",
+          "name": "Gemini 4 Neon",
+          "status": "current",
+          "adapter": {
+            "antigravity": {
+              "fixedContextWindowTokens": 1048576,
+              "maxOutputTokens": 65536,
+              "sharedOutputBudget": true
+            }
+          }
+        },
+        {
           "slug": "gemini-4-carbon",
           "name": "Gemini 4 Carbon",
           "status": "current",
-          "releasedAt": "2026-11-10"
+          "releasedAt": "2026-11-10",
+          "adapter": {
+            "antigravity": {
+              "fixedContextWindowTokens": 1048576,
+              "maxOutputTokens": 65536,
+              "sharedOutputBudget": true
+            }
+          }
+        },
+        {
+          "slug": "gemini-4-hydrogen",
+          "name": "Gemini 4 Hydrogen",
+          "status": "current",
+          "adapter": {
+            "antigravity": {
+              "fixedContextWindowTokens": 1048576,
+              "maxOutputTokens": 65536,
+              "sharedOutputBudget": true
+            }
+          }
+        },
+        {
+          "slug": "orchestrator-neon",
+          "name": "Orchestrator Neon",
+          "status": "current",
+          "adapter": {
+            "antigravity": {
+              "fixedContextWindowTokens": 1048576,
+              "maxOutputTokens": 65536,
+              "sharedOutputBudget": true
+            }
+          }
+        },
+        {
+          "slug": "orchestrator-carbon",
+          "name": "Orchestrator Carbon",
+          "status": "current",
+          "adapter": {
+            "antigravity": {
+              "fixedContextWindowTokens": 1048576,
+              "maxOutputTokens": 65536,
+              "sharedOutputBudget": true
+            }
+          }
+        },
+        {
+          "slug": "orchestrator-argon",
+          "name": "Orchestrator Argon",
+          "status": "current",
+          "adapter": {
+            "antigravity": {
+              "fixedContextWindowTokens": 1048576,
+              "maxOutputTokens": 65536,
+              "sharedOutputBudget": true
+            }
+          }
+        },
+        {
+          "slug": "claude-opus-5-5",
+          "name": "Claude Opus 5.5",
+          "status": "current",
+          "adapter": {
+            "antigravity": {
+              "fixedContextWindowTokens": 1000000,
+              "maxOutputTokens": 128000
+            }
+          }
+        },
+        {
+          "slug": "claude-sonnet-5-5",
+          "name": "Claude Sonnet 5.5",
+          "status": "current",
+          "adapter": {
+            "antigravity": {
+              "fixedContextWindowTokens": 1000000,
+              "maxOutputTokens": 128000
+            }
+          }
         },
         { "slug": "gemini-4-argon", "name": "Gemini 4 Argon", "status": "current" },
         { "slug": "gemini-3.8-flash", "name": "Gemini 3.8 Flash", "status": "current" },
@@ -997,13 +1126,30 @@
           "slug": "composer-2.5",
           "name": "Composer 2.5",
           "aliases": ["composer", "composer-2"],
-          "status": "current"
+          "status": "current",
+          "adapter": { "cursor": { "fixedContextWindowTokens": 200000 } }
         },
         {
           "slug": "composer-1.5",
           "name": "Composer 1.5",
           "aliases": ["composer-1"],
-          "status": "legacy"
+          "status": "legacy",
+          "adapter": { "cursor": { "fixedContextWindowTokens": 200000 } }
+        },
+        {
+          "slug": "grok-4.7",
+          "name": "Grok 4.7",
+          "adapter": { "cursor": { "fixedContextWindowTokens": 256000 } }
+        },
+        {
+          "slug": "grok-4.6",
+          "name": "Grok 4.6",
+          "adapter": { "cursor": { "fixedContextWindowTokens": 256000 } }
+        },
+        {
+          "slug": "grok-4.5",
+          "name": "Grok 4.5",
+          "adapter": { "cursor": { "fixedContextWindowTokens": 256000 } }
         }
       ]
     }

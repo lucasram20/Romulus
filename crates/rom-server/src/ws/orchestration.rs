@@ -5,11 +5,14 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::Utc;
+use rom_orchestrator::state as state_keys;
 use rom_orchestrator::{
     CommandEnvelope, CommitOutcome, LiveEvent, OrchestrationActor, OrchestrationCommand,
+    SubagentSummary, TurnMetrics, TurnTiming, TurnTokenUsage,
 };
 use rom_providers::adapter::{ProviderEvent, RuntimeMode, SessionStartRequest, TurnRequest};
 use rom_runtime::auth::iso8601;
+use rom_storage::StorageResult;
 use rom_storage::stores::events::{self, EventQuery, StoredEvent};
 use rom_storage::stores::projections::{
     self, Checkpoint, Project, ThreadMessage, Turn, TurnItem, V2Thread,
@@ -18,12 +21,14 @@ use rom_vcs::{
     CheckpointStore, DiffEngine, DiffOptions, DiffSummary, FileDiff, FileStatus, GitClient,
     VcsError, canonicalize, load_project_file,
 };
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::error::{ServerError, ServerResult};
 use crate::state::ServerServices;
+use crate::ws::turn_events::TurnRecorder;
 
 const MAX_READ_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_WRITE_FILE_BYTES: usize = 8 * 1024 * 1024;
@@ -67,6 +72,12 @@ pub(crate) fn opt_u64(payload: &Value, keys: &[&str]) -> Option<u64> {
     None
 }
 
+/// Decodes the first key that holds a value of type `T`, ignoring values of another shape.
+pub(crate) fn opt_typed<T: DeserializeOwned>(payload: &Value, keys: &[&str]) -> Option<T> {
+    keys.iter()
+        .find_map(|key| T::deserialize(payload.get(*key)?).ok())
+}
+
 pub(crate) fn parse_json_str(raw: &str, fallback: Value) -> Value {
     serde_json::from_str(raw).unwrap_or(fallback)
 }
@@ -101,6 +112,7 @@ pub(crate) fn project_to_json(project: &Project) -> Value {
 
 pub(crate) fn v2_thread_to_json(thread: &V2Thread) -> Value {
     let extra = parse_json_str(&thread.payload_json, json!({}));
+    let member = |key: &str| extra.get(key).cloned().unwrap_or(Value::Null);
     json!({
         "id": thread.thread_id,
         "threadId": thread.thread_id,
@@ -116,21 +128,127 @@ pub(crate) fn v2_thread_to_json(thread: &V2Thread) -> Value {
         "updatedAt": thread.updated_at,
         "archivedAt": thread.archived_at,
         "deletedAt": thread.deleted_at,
-        "branch": extra.get("branch").cloned().unwrap_or(Value::Null),
-        "worktreePath": extra.get("worktreePath").cloned().unwrap_or(Value::Null),
-        "pinnedAt": extra.get("pinnedAt").cloned().unwrap_or(Value::Null),
-        "settledAt": extra.get("settledAt").cloned().unwrap_or(Value::Null),
-        "snoozedUntil": extra.get("snoozedUntil").cloned().unwrap_or(Value::Null),
-        "parentThreadId": extra.get("parentThreadId").cloned().unwrap_or(Value::Null),
+        "branch": member("branch"),
+        "worktreePath": member("worktreePath"),
+        "pinnedAt": member("pinnedAt"),
+        "settledAt": member("settledAt"),
+        "snoozedUntil": member("snoozedUntil"),
+        "parentThreadId": member("parentThreadId"),
         "forkRunIds": thread
             .fork_run_ids_json
             .as_deref()
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok()),
+        "contextUsage": member(state_keys::CONTEXT_USAGE_KEY),
+        "activity": member(state_keys::ACTIVITY_KEY),
+        "timing": member(state_keys::LAST_TURN_TIMING_KEY),
+        "tokenUsage": member(state_keys::LAST_TURN_TOKEN_USAGE_KEY),
+        "tokensPerSecond": tokens_per_second(
+            &extra,
+            state_keys::LAST_TURN_TIMING_KEY,
+            state_keys::LAST_TURN_TOKEN_USAGE_KEY,
+        ),
+        "subagents": extra
+            .get(state_keys::SUBAGENTS_KEY)
+            .filter(|subagents| subagents.is_array())
+            .cloned()
+            .unwrap_or_else(|| json!([])),
         "payload": extra,
     })
 }
 
+/// Output tokens per second recorded under `timing_key` and `usage_key`, or `null`.
+fn tokens_per_second(payload: &Value, timing_key: &str, usage_key: &str) -> Value {
+    let timing = opt_typed::<TurnTiming>(payload, &[timing_key]);
+    let usage = opt_typed::<TurnTokenUsage>(payload, &[usage_key]);
+    timing
+        .zip(usage)
+        .and_then(|(timing, usage)| timing.tokens_per_second(usage.output_tokens))
+        .map_or(Value::Null, |rate| json!((rate * 10.0).round() / 10.0))
+}
+
+/// Maps a child thread's latest turn status onto a subagent status.
+fn subagent_status_for_turn(status: &str) -> &'static str {
+    match status {
+        "queued" | "preparing" => "pending",
+        "waiting" => "waiting",
+        "completed" => "completed",
+        "failed" => "failed",
+        "interrupted" | "cancelled" => "cancelled",
+        _ => "running",
+    }
+}
+
+/// Subagent summaries for tasks delegated over MCP, keyed by the thread that delegated them.
+///
+/// A task's status follows its child thread's latest turn, so a finished delegate stops showing
+/// as running without anyone having to report back.
+fn delegated_subagents(
+    services: &ServerServices,
+    conn: &rusqlite::Connection,
+    parent_filter: Option<&str>,
+) -> StorageResult<BTreeMap<String, Vec<SubagentSummary>>> {
+    // Copy the records out first so no map shard stays locked across SQLite reads.
+    let records: Vec<Value> = services
+        .delegated_tasks
+        .iter()
+        .map(|entry| entry.value().clone())
+        .collect();
+    let mut by_parent: BTreeMap<String, Vec<SubagentSummary>> = BTreeMap::new();
+    for record in &records {
+        let Some(parent) = opt_str(record, &["parentThreadId"]) else {
+            continue;
+        };
+        if parent_filter.is_some_and(|wanted| wanted != parent) {
+            continue;
+        }
+        let child = opt_str(record, &["threadId"]);
+        let mut status = opt_str(record, &["status"]).unwrap_or("running").to_owned();
+        if status != "cancelled"
+            && let Some(child) = child
+            && let Some(turn) = projections::list_turns(conn, child)?.last()
+        {
+            status = subagent_status_for_turn(&turn.status).to_owned();
+        }
+        by_parent
+            .entry(parent.to_owned())
+            .or_default()
+            .push(SubagentSummary {
+                id: opt_str(record, &["taskId"]).unwrap_or_default().to_owned(),
+                child_thread_id: child.map(str::to_owned),
+                driver: opt_str(record, &["provider"]).map(str::to_owned),
+                provider_instance_id: opt_str(record, &["providerInstanceId"]).map(str::to_owned),
+                status,
+            });
+    }
+    Ok(by_parent)
+}
+
+/// Appends delegated-task subagents a thread JSON does not list yet.
+fn with_delegated_subagents(
+    mut thread_json: Value,
+    delegated: Option<&[SubagentSummary]>,
+) -> Value {
+    let Some(delegated) = delegated.filter(|summaries| !summaries.is_empty()) else {
+        return thread_json;
+    };
+    if let Some(listed) = thread_json
+        .get_mut("subagents")
+        .and_then(Value::as_array_mut)
+    {
+        for summary in delegated {
+            let known = listed
+                .iter()
+                .any(|entry| entry.get("id").and_then(Value::as_str) == Some(summary.id.as_str()));
+            if !known && let Ok(value) = serde_json::to_value(summary) {
+                listed.push(value);
+            }
+        }
+    }
+    thread_json
+}
+
 pub(crate) fn turn_to_json(turn: &Turn) -> Value {
+    let payload = parse_json_str(&turn.payload_json, json!({}));
     json!({
         "id": turn.run_id,
         "runId": turn.run_id,
@@ -142,7 +260,17 @@ pub(crate) fn turn_to_json(turn: &Turn) -> Value {
         "status": turn.status,
         "requestedAt": turn.requested_at,
         "completedAt": turn.completed_at,
-        "payload": parse_json_str(&turn.payload_json, json!({})),
+        "timing": payload.get(state_keys::TURN_TIMING_KEY).cloned().unwrap_or(Value::Null),
+        "tokenUsage": payload
+            .get(state_keys::TURN_TOKEN_USAGE_KEY)
+            .cloned()
+            .unwrap_or(Value::Null),
+        "tokensPerSecond": tokens_per_second(
+            &payload,
+            state_keys::TURN_TIMING_KEY,
+            state_keys::TURN_TOKEN_USAGE_KEY,
+        ),
+        "payload": payload,
     })
 }
 
@@ -236,6 +364,7 @@ pub(crate) fn build_shell_snapshot(
 ) -> ServerResult<Value> {
     let (sequence, projects, threads) = services.storage.read(|conn| {
         let sequence = events::latest_sequence(conn)?;
+        let delegated = delegated_subagents(services, conn, None)?;
         let all_projects = projections::list_projects(conn)?;
         let mut selected_projects = Vec::new();
         let mut selected_threads = Vec::new();
@@ -254,7 +383,10 @@ pub(crate) fn build_shell_snapshot(
                 }
                 let thread_is_archived = thread.archived_at.is_some();
                 if archived == thread_is_archived {
-                    selected_threads.push(v2_thread_to_json(&thread));
+                    selected_threads.push(with_delegated_subagents(
+                        v2_thread_to_json(&thread),
+                        delegated.get(&thread.thread_id).map(Vec::as_slice),
+                    ));
                 }
             }
         }
@@ -287,6 +419,7 @@ pub(crate) fn build_thread_projection(
         let checkpoints = projections::list_checkpoints(conn, thread_id)?;
         let messages = projections::list_messages(conn, thread_id)?;
         let item_count = projections::turn_item_count(conn, thread_id)?;
+        let delegated = delegated_subagents(services, conn, Some(thread_id))?;
         Ok(Some((
             sequence,
             project,
@@ -295,12 +428,20 @@ pub(crate) fn build_thread_projection(
             turn_items,
             checkpoints,
             messages,
-            item_count,
+            (item_count, delegated),
         )))
     })?;
 
-    let Some((sequence, project, thread, turns, turn_items, checkpoints, messages, item_count)) =
-        data
+    let Some((
+        sequence,
+        project,
+        thread,
+        turns,
+        turn_items,
+        checkpoints,
+        messages,
+        (item_count, delegated),
+    )) = data
     else {
         return Err(ServerError::NotFound(format!(
             "thread `{thread_id}` not found"
@@ -308,6 +449,10 @@ pub(crate) fn build_thread_projection(
     };
 
     let messages_json: Vec<Value> = messages.iter().map(message_to_json).collect();
+    let thread_json = with_delegated_subagents(
+        v2_thread_to_json(&thread),
+        delegated.get(thread_id).map(Vec::as_slice),
+    );
 
     Ok(json!({
         "snapshotSequence": sequence,
@@ -315,7 +460,7 @@ pub(crate) fn build_thread_projection(
         "threadId": thread.thread_id,
         "projectId": thread.project_id,
         "project": project.as_ref().map(project_to_json),
-        "thread": v2_thread_to_json(&thread),
+        "thread": thread_json,
         "runs": turns.iter().map(turn_to_json).collect::<Vec<_>>(),
         "turns": turns.iter().map(turn_to_json).collect::<Vec<_>>(),
         "turnItems": turn_items.iter().map(turn_item_to_json).collect::<Vec<_>>(),
@@ -475,6 +620,12 @@ pub(crate) fn parse_orchestration_command(
             thread_id: req_str(command_obj, &["threadId"], "threadId")?.to_owned(),
             run_id: req_str(command_obj, &["runId", "turnId"], "runId")?.to_owned(),
             summary: opt_str(command_obj, &["summary"]).map(str::to_owned),
+            metrics: TurnMetrics {
+                token_usage: opt_typed(command_obj, &["tokenUsage", "turnTokenUsage"]),
+                timing: opt_typed(command_obj, &["timing"]),
+                context_usage: opt_typed(command_obj, &["contextUsage"]),
+                model: opt_str(command_obj, &["model"]).map(str::to_owned),
+            },
         },
         "turn.fail" => OrchestrationCommand::TurnFail {
             thread_id: req_str(command_obj, &["threadId"], "threadId")?.to_owned(),
@@ -558,6 +709,12 @@ pub(crate) fn parse_orchestration_command(
                 .map_or_else(|| format!("node-{}", Uuid::new_v4()), str::to_owned),
             child_thread_id: req_str(command_obj, &["childThreadId"], "childThreadId")?.to_owned(),
             task: req_str(command_obj, &["task"], "task")?.to_owned(),
+            driver: opt_str(command_obj, &["driver", "driverKind", "provider"]).map(str::to_owned),
+            provider_instance_id: opt_str(
+                command_obj,
+                &["providerInstanceId", "provider_instance_id"],
+            )
+            .map(str::to_owned),
         },
         "subagent.complete" => OrchestrationCommand::SubagentComplete {
             parent_thread_id: req_str(command_obj, &["parentThreadId"], "parentThreadId")?
@@ -686,6 +843,7 @@ fn maybe_drive_replay_turn(
 
     let cwd = resolve_thread_cwd(&services, &thread_id)
         .unwrap_or_else(|_| services.config.state_dir.clone());
+    let driver_kind = adapter.driver_kind();
 
     tokio::spawn(async move {
         let (tx, mut rx) = mpsc::channel::<ProviderEvent>(64);
@@ -701,9 +859,9 @@ fn maybe_drive_replay_turn(
             mcp_servers: Vec::new(),
             resume_provider_session_id: None,
         };
-        if adapter.start_session(start_req, tx.clone()).await.is_err() {
+        let Ok(handle) = adapter.start_session(start_req, tx.clone()).await else {
             return;
-        }
+        };
         let turn_req = TurnRequest {
             session_id: session_id.clone(),
             turn_id: run_id.clone(),
@@ -712,94 +870,28 @@ fn maybe_drive_replay_turn(
             options: BTreeMap::new(),
             attachments: Vec::new(),
         };
+        // The clock starts as the prompt leaves for the provider.
+        let mut recorder = TurnRecorder::new(
+            services,
+            thread_id,
+            run_id,
+            driver_kind,
+            handle.active_model,
+        );
         let adapter_for_run = Arc::clone(&adapter);
         let run_handle = tokio::spawn(async move {
             let _ = adapter_for_run.run_turn(turn_req, tx).await;
         });
 
-        let mut active_item_id: Option<String> = None;
-        let mut accumulated = String::new();
+        let mut finished = false;
         while let Some(event) = rx.recv().await {
-            match event {
-                ProviderEvent::TextDelta { text, .. } => {
-                    let item_id = match active_item_id.as_ref() {
-                        Some(existing) => existing.clone(),
-                        None => {
-                            let new_id = format!("item-{}", Uuid::new_v4());
-                            let _ = services
-                                .orchestrator
-                                .dispatch(&CommandEnvelope::from_server(
-                                    format!("srv-{}", Uuid::new_v4()),
-                                    Utc::now(),
-                                    OrchestrationCommand::TurnItemStart {
-                                        thread_id: thread_id.clone(),
-                                        run_id: run_id.clone(),
-                                        turn_item_id: new_id.clone(),
-                                        item_type: "assistant_message".to_owned(),
-                                    },
-                                ));
-                            active_item_id = Some(new_id.clone());
-                            new_id
-                        }
-                    };
-                    accumulated.push_str(&text);
-                    let _ = services
-                        .orchestrator
-                        .dispatch(&CommandEnvelope::from_server(
-                            format!("srv-{}", Uuid::new_v4()),
-                            Utc::now(),
-                            OrchestrationCommand::TurnItemDelta {
-                                thread_id: thread_id.clone(),
-                                run_id: run_id.clone(),
-                                turn_item_id: item_id,
-                                delta: text,
-                            },
-                        ));
-                }
-                ProviderEvent::TurnCompleted { .. } => {
-                    if let Some(item_id) = active_item_id.take() {
-                        let _ = services
-                            .orchestrator
-                            .dispatch(&CommandEnvelope::from_server(
-                                format!("srv-{}", Uuid::new_v4()),
-                                Utc::now(),
-                                OrchestrationCommand::TurnItemComplete {
-                                    thread_id: thread_id.clone(),
-                                    run_id: run_id.clone(),
-                                    turn_item_id: item_id,
-                                },
-                            ));
-                    }
-                    let summary = (!accumulated.is_empty()).then_some(accumulated.clone());
-                    let _ = services
-                        .orchestrator
-                        .dispatch(&CommandEnvelope::from_server(
-                            format!("srv-{}", Uuid::new_v4()),
-                            Utc::now(),
-                            OrchestrationCommand::TurnComplete {
-                                thread_id: thread_id.clone(),
-                                run_id: run_id.clone(),
-                                summary,
-                            },
-                        ));
-                    break;
-                }
-                ProviderEvent::TurnFailed { message, .. } => {
-                    let _ = services
-                        .orchestrator
-                        .dispatch(&CommandEnvelope::from_server(
-                            format!("srv-{}", Uuid::new_v4()),
-                            Utc::now(),
-                            OrchestrationCommand::TurnFail {
-                                thread_id: thread_id.clone(),
-                                run_id: run_id.clone(),
-                                error: message,
-                            },
-                        ));
-                    break;
-                }
-                _ => {}
+            if recorder.handle(event) {
+                finished = true;
+                break;
             }
+        }
+        if !finished {
+            recorder.abandon();
         }
         let _ = run_handle.await;
         let _ = adapter.close_session(&session_id).await;
@@ -2981,6 +3073,153 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn thread_and_turn_json_expose_local_metrics_and_subagents() {
+        let thread = V2Thread {
+            thread_id: "thr-1".to_owned(),
+            project_id: "proj-1".to_owned(),
+            title: "Metrics".to_owned(),
+            payload_json: json!({
+                "contextUsage": { "usedTokens": 53000, "maxTokens": 1000000 },
+                "activity": { "state": "waiting", "runId": "run-1", "updatedAt": "t" },
+                "lastTurnTiming": { "firstOutputMs": 400, "outputMs": 2000 },
+                "lastTurnTokenUsage": {
+                    "usageScope": "main_agent",
+                    "usageStatus": "complete",
+                    "inputTokens": 900,
+                    "outputTokens": 500,
+                    "hasSubagents": false
+                },
+                "subagents": [{
+                    "id": "node-1",
+                    "driver": "codex",
+                    "providerInstanceId": null,
+                    "status": "running"
+                }]
+            })
+            .to_string(),
+            ..V2Thread::default()
+        };
+        let value = v2_thread_to_json(&thread);
+        assert_eq!(value["contextUsage"]["maxTokens"], 1_000_000);
+        assert_eq!(value["activity"]["state"], "waiting");
+        assert_eq!(value["timing"]["firstOutputMs"], 400);
+        assert_eq!(value["tokenUsage"]["outputTokens"], 500);
+        assert_eq!(value["tokensPerSecond"], 250.0);
+        assert_eq!(value["subagents"][0]["id"], "node-1");
+
+        let merged = with_delegated_subagents(
+            value,
+            Some(&[
+                SubagentSummary {
+                    id: "node-1".to_owned(),
+                    status: "completed".to_owned(),
+                    ..SubagentSummary::default()
+                },
+                SubagentSummary {
+                    id: "task-9".to_owned(),
+                    driver: Some("claude".to_owned()),
+                    status: "pending".to_owned(),
+                    ..SubagentSummary::default()
+                },
+            ]),
+        );
+        let subagents = merged["subagents"].as_array().expect("subagents array");
+        assert_eq!(subagents.len(), 2, "a listed subagent is not duplicated");
+        assert_eq!(subagents[0]["status"], "running");
+        assert_eq!(subagents[1]["driver"], "claude");
+
+        // A thread without live state still answers with stable, empty members.
+        let bare = v2_thread_to_json(&V2Thread {
+            thread_id: "thr-2".to_owned(),
+            payload_json: "{}".to_owned(),
+            ..V2Thread::default()
+        });
+        assert_eq!(bare["contextUsage"], Value::Null);
+        assert_eq!(bare["tokensPerSecond"], Value::Null);
+        assert_eq!(bare["subagents"], json!([]));
+
+        let turn = Turn {
+            run_id: "run-1".to_owned(),
+            thread_id: "thr-1".to_owned(),
+            status: "completed".to_owned(),
+            payload_json: json!({
+                "timing": { "firstOutputMs": 120, "outputMs": 500 },
+                "turnTokenUsage": {
+                    "usageScope": "main_agent",
+                    "usageStatus": "complete",
+                    "inputTokens": 10,
+                    "outputTokens": 33,
+                    "hasSubagents": false
+                }
+            })
+            .to_string(),
+            ..Turn::default()
+        };
+        let value = turn_to_json(&turn);
+        assert_eq!(value["timing"]["outputMs"], 500);
+        assert_eq!(value["tokenUsage"]["inputTokens"], 10);
+        assert_eq!(value["tokensPerSecond"], 66.0);
+        assert_eq!(subagent_status_for_turn("preparing"), "pending");
+        assert_eq!(subagent_status_for_turn("interrupted"), "cancelled");
+        assert_eq!(subagent_status_for_turn("running"), "running");
+    }
+
+    #[test]
+    fn turn_complete_commands_parse_optional_metrics() {
+        let (_, _, command) = parse_orchestration_command(&json!({
+            "command": {
+                "type": "turn.complete",
+                "threadId": "thr-1",
+                "runId": "run-1",
+                "timing": { "firstOutputMs": 90 },
+                "contextUsage": { "usedTokens": 12 },
+                "tokenUsage": "not an object"
+            }
+        }))
+        .expect("turn.complete parses");
+        match command {
+            OrchestrationCommand::TurnComplete { metrics, .. } => {
+                assert_eq!(
+                    metrics.timing.and_then(|timing| timing.first_output_ms),
+                    Some(90)
+                );
+                assert_eq!(
+                    metrics.context_usage.map(|usage| usage.used_tokens),
+                    Some(12)
+                );
+                assert_eq!(metrics.token_usage, None, "a malformed value is ignored");
+            }
+            other => panic!("unexpected command {other:?}"),
+        }
+
+        let (_, _, launch) = parse_orchestration_command(&json!({
+            "command": {
+                "type": "subagent.launch",
+                "parentThreadId": "thr-1",
+                "parentRunId": "run-1",
+                "childThreadId": "thr-2",
+                "task": "review",
+                "driver": "codex",
+                "providerInstanceId": "codex:default"
+            }
+        }))
+        .expect("subagent.launch parses");
+        assert!(matches!(
+            launch,
+            OrchestrationCommand::SubagentLaunch { driver: Some(ref driver), provider_instance_id: Some(_), .. }
+                if driver == "codex"
+        ));
+
+        // Provider-observed state is never accepted from a client.
+        assert!(
+            parse_orchestration_command(&json!({
+                "command": { "type": "thread.context-usage.update", "threadId": "thr-1" }
+            }))
+            .is_err()
+        );
+    }
 
     #[test]
     fn content_search_highlights_and_whole_word_stay_accurate_on_non_utf8_lines() {
