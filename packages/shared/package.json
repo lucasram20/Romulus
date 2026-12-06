@@ -215,6 +215,10 @@
       "types": "./src/romProjectFile.ts",
       "import": "./src/romProjectFile.ts"
     },
+    "./romPets": {
+      "types": "./src/romPets.ts",
+      "import": "./src/romPets.ts"
+    },
     "./orchestrationTiming": {
       "types": "./src/orchestrationTiming.ts",
       "import": "./src/orchestrationTiming.ts"
