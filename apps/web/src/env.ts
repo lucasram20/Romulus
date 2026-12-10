@@ -1,2 +1,5 @@
-// Preload installs desktopBridge before web code runs, so module-load detection is reliable.
-export const isElectron = typeof window !== "undefined" && window.desktopBridge !== undefined;
+import { isDesktop } from "./bridge/environment";
+
+// Tauri injects `__TAURI_INTERNALS__` before any page script runs and bootstrap installs
+// `window.desktopBridge` before `./main` loads, so module-load detection is reliable.
+export const isElectron = isDesktop();

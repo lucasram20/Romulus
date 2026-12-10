@@ -13,7 +13,7 @@ use parking_lot::Mutex;
 use reqwest::header::ACCEPT;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::AsyncWriteExt;
 use url::Url;
 use uuid::Uuid;
@@ -21,6 +21,7 @@ use uuid::Uuid;
 use crate::ROMULUS_GITHUB_REPO;
 use crate::error::{DesktopError, DesktopResult};
 use crate::events;
+use crate::server::EmbeddedServerManager;
 use crate::state::DesktopState;
 
 /// Canonical GitHub Releases API endpoint for Romulus (never upstream repositories).
@@ -35,8 +36,30 @@ pub const UPDATE_INSTALL_RECORD_FILE: &str = "desktop-update-install.json";
 
 const UPDATER_HTTP_TIMEOUT_SECS: u64 = 30;
 const UPDATER_DOWNLOAD_TIMEOUT_SECS: u64 = 300;
+const UPDATER_STARTUP_DELAY_SECS: u64 = 10;
+const UPDATER_RETRY_DELAY_SECS: u64 = 120;
+const UPDATER_POLL_INTERVAL_SECS: u64 = 3600;
+const UPDATER_RELEASES_PER_PAGE: &str = "20";
 const UPDATER_USER_AGENT: &str = concat!("Romulus/", env!("CARGO_PKG_VERSION"));
 const MAX_RELEASE_NOTE_ITEMS: usize = 24;
+const MAX_RELEASE_NOTES_INCLUDED: usize = 5;
+
+/// Linux desktop installation package format used to select the fitting release asset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinuxPackageKind {
+    AppImage,
+    Deb,
+}
+
+/// Detects whether the current Linux process is running from an AppImage or a `.deb` installation.
+#[must_use]
+pub fn detect_linux_package_kind() -> LinuxPackageKind {
+    if std::env::var_os("APPIMAGE").is_some_and(|value| !value.is_empty()) {
+        LinuxPackageKind::AppImage
+    } else {
+        LinuxPackageKind::Deb
+    }
+}
 
 // -----------------------------------------------------------------------------
 // Wire contract types matching `packages/contracts/src/ipc.ts`
@@ -454,7 +477,9 @@ fn validate_romulus_url_inner(raw_url: &str, allow_github_cdn: bool) -> DesktopR
                 )))
             }
         }
-        "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
+        "objects.githubusercontent.com"
+        | "release-assets.githubusercontent.com"
+        | "github-releases.githubusercontent.com"
             if allow_github_cdn =>
         {
             Ok(parsed)
@@ -589,6 +614,8 @@ pub struct GitHubRelease {
 pub struct SelectedRelease {
     pub version: String,
     pub release_note: DesktopUpdateReleaseNote,
+    pub release_notes: Vec<DesktopUpdateReleaseNote>,
+    pub omitted_release_count: usize,
     pub asset_name: Option<String>,
     pub download_url: Option<String>,
     pub expected_sha256: Option<String>,
@@ -605,6 +632,28 @@ pub fn select_candidate_release(
     target_os: &str,
     target_arch: DesktopRuntimeArch,
 ) -> DesktopResult<Option<SelectedRelease>> {
+    select_candidate_release_for_package(
+        releases,
+        current_version,
+        channel,
+        minimum_version,
+        target_os,
+        target_arch,
+        LinuxPackageKind::Deb,
+    )
+}
+
+/// Selects the newest eligible release from `releases` for `channel`, preferring the fitting
+/// desktop installer asset for `(target_os, target_arch, linux_kind)`.
+pub fn select_candidate_release_for_package(
+    releases: &[GitHubRelease],
+    current_version: &str,
+    channel: DesktopUpdateChannel,
+    minimum_version: Option<&str>,
+    target_os: &str,
+    target_arch: DesktopRuntimeArch,
+    linux_kind: LinuxPackageKind,
+) -> DesktopResult<Option<SelectedRelease>> {
     let current = SemVer::parse(current_version)?;
     let minimum = match minimum_version
         .map(str::trim)
@@ -613,8 +662,10 @@ pub fn select_candidate_release(
         Some(raw) => Some(SemVer::parse(raw)?),
         None => None,
     };
+    let build_channel = DesktopUpdateChannel::default_for_version(current_version);
+    let allow_track_switch_floor = minimum.is_some() && channel != build_channel;
 
-    let mut best: Option<(SemVer, &GitHubRelease)> = None;
+    let mut eligible: Vec<(SemVer, &GitHubRelease, Option<&GitHubReleaseAsset>)> = Vec::new();
 
     for release in releases {
         if release.draft {
@@ -628,37 +679,47 @@ pub fn select_candidate_release(
         if channel.is_stable() && is_prerelease {
             continue;
         }
-        if candidate_ver <= current {
-            continue;
-        }
-        if let Some(ref min_ver) = minimum
-            && candidate_ver < *min_ver
-        {
+        if let Some(ref min_ver) = minimum {
+            if candidate_ver < *min_ver {
+                continue;
+            }
+            if !allow_track_switch_floor && candidate_ver <= current {
+                continue;
+            }
+        } else if candidate_ver <= current {
             continue;
         }
 
-        let is_newer = match &best {
-            None => true,
-            Some((best_ver, _)) => candidate_ver > *best_ver,
-        };
-        if is_newer {
-            best = Some((candidate_ver, release));
-        }
+        let matched_asset = select_platform_asset_with_linux_kind(
+            &release.assets,
+            target_os,
+            target_arch,
+            linux_kind,
+        );
+        eligible.push((candidate_ver, release, matched_asset));
     }
 
-    let Some((_, chosen)) = best else {
+    if eligible.is_empty() {
         return Ok(None);
-    };
+    }
 
-    let normalized_version = chosen
-        .tag_name
-        .trim()
-        .strip_prefix('v')
-        .or_else(|| chosen.tag_name.trim().strip_prefix('V'))
-        .unwrap_or(chosen.tag_name.trim())
-        .to_owned();
+    // Sort newest SemVer first.
+    eligible.sort_by(|left, right| right.0.cmp(&left.0));
 
-    let asset = select_platform_asset(&chosen.assets, target_os, target_arch);
+    // Prefer the newest release that actually published a fitting installer for this platform/arch
+    // (protecting against partially-uploaded releases while still allowing asset-less test fixtures).
+    let chosen_index = eligible
+        .iter()
+        .position(|(_, _, asset)| asset.is_some())
+        .or_else(|| {
+            eligible
+                .iter()
+                .position(|(_, release, _)| release.assets.is_empty())
+        })
+        .unwrap_or(0);
+
+    let (_, chosen, asset) = eligible[chosen_index];
+    let normalized_version = normalize_release_version(&chosen.tag_name);
     let checksums_asset = find_checksums_asset(&chosen.assets, asset.map(|a| a.name.as_str()));
 
     let download_url = asset
@@ -679,14 +740,37 @@ pub fn select_candidate_release(
         chosen.published_at.as_deref(),
     );
 
+    let relevant = &eligible[chosen_index..];
+    let mut release_notes = Vec::with_capacity(relevant.len().min(MAX_RELEASE_NOTES_INCLUDED));
+    for (_, release, _) in relevant.iter().take(MAX_RELEASE_NOTES_INCLUDED) {
+        let ver = normalize_release_version(&release.tag_name);
+        release_notes.push(parse_release_note(
+            &ver,
+            release.body.as_deref(),
+            release.published_at.as_deref(),
+        ));
+    }
+    let omitted_release_count = relevant.len().saturating_sub(release_notes.len());
+
     Ok(Some(SelectedRelease {
         version: normalized_version,
         release_note,
+        release_notes,
+        omitted_release_count,
         asset_name: asset.map(|a| a.name.clone()),
         download_url,
         expected_sha256,
         checksums_url,
     }))
+}
+
+fn normalize_release_version(tag_name: &str) -> String {
+    let trimmed = tag_name.trim();
+    trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed)
+        .to_owned()
 }
 
 /// Parses a `SHA256SUMS` / `checksums.txt` document for the digest matching `asset_name`.
@@ -728,45 +812,99 @@ pub fn parse_sha256sums_for_asset(checksums_text: &str, asset_name: &str) -> Opt
     None
 }
 
-fn select_platform_asset<'a>(
+/// Selects the fitting desktop release asset for `(target_os, target_arch, linux_kind)`.
+#[must_use]
+pub fn select_platform_asset_with_linux_kind<'a>(
     assets: &'a [GitHubReleaseAsset],
     target_os: &str,
     target_arch: DesktopRuntimeArch,
+    linux_kind: LinuxPackageKind,
 ) -> Option<&'a GitHubReleaseAsset> {
     let extensions: &[&str] = match target_os {
         "windows" => &[".exe", ".msi"],
-        "macos" => &[".dmg", ".app.tar.gz"],
-        "linux" => &[".deb", ".appimage"],
+        // Prefer `.zip` (ditto-packaged `Romulus.app`) or `.app.tar.gz` for 1-click in-place
+        // replacement + auto-relaunch on macOS, falling back to `.dmg`.
+        "macos" => &[".zip", ".app.tar.gz", ".dmg"],
+        "linux" => match linux_kind {
+            LinuxPackageKind::AppImage => &[".appimage", ".deb"],
+            LinuxPackageKind::Deb => &[".deb", ".appimage"],
+        },
         _ => return None,
     };
 
-    let arch_tokens: &[&str] = match target_arch {
-        DesktopRuntimeArch::Arm64 => &["arm64", "aarch64"],
-        DesktopRuntimeArch::X64 => &["x64", "x86_64", "amd64"],
-        DesktopRuntimeArch::Other => &[],
-    };
-
-    let candidates: Vec<&GitHubReleaseAsset> = assets
-        .iter()
-        .filter(|asset| {
-            let lower = asset.name.to_ascii_lowercase();
-            !lower.ends_with(".sig")
-                && !lower.ends_with(".sha256")
-                && !lower.ends_with(".txt")
-                && extensions.iter().any(|ext| lower.ends_with(ext))
-        })
-        .collect();
-
-    if !arch_tokens.is_empty()
-        && let Some(matched) = candidates.iter().copied().find(|asset| {
-            let lower = asset.name.to_ascii_lowercase();
-            arch_tokens.iter().any(|token| lower.contains(token))
-        })
-    {
-        return Some(matched);
+    for &ext in extensions {
+        let tier_candidates: Vec<&GitHubReleaseAsset> = assets
+            .iter()
+            .filter(|asset| is_candidate_desktop_asset(&asset.name, target_os, ext))
+            .collect();
+        if tier_candidates.is_empty() {
+            continue;
+        }
+        if let Some(matched) = pick_best_arch_asset(&tier_candidates, target_arch) {
+            return Some(matched);
+        }
     }
 
-    candidates.first().copied()
+    None
+}
+
+fn is_candidate_desktop_asset(name: &str, target_os: &str, required_ext: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".sig")
+        || lower.ends_with(".sha256")
+        || lower.ends_with(".txt")
+        || lower.ends_with(".blockmap")
+        || lower.ends_with(".apk")
+        || lower.ends_with(".ipa")
+    {
+        return false;
+    }
+    if !lower.ends_with(required_ext) {
+        return false;
+    }
+    // Exclude standalone CLI archives (`rom-<ver>-<platform>-<arch>.{zip,tar.gz}`).
+    if lower.starts_with("rom-") || lower.starts_with("rom_") {
+        return false;
+    }
+    if lower.contains("android") || lower.contains("-ios") {
+        return false;
+    }
+    if target_os == "macos"
+        && required_ext == ".zip"
+        && (lower.contains("win32") || lower.contains("windows") || lower.contains("linux"))
+    {
+        return false;
+    }
+    true
+}
+
+fn pick_best_arch_asset<'a>(
+    candidates: &[&'a GitHubReleaseAsset],
+    target_arch: DesktopRuntimeArch,
+) -> Option<&'a GitHubReleaseAsset> {
+    const ARM64_TOKENS: &[&str] = &["arm64", "aarch64"];
+    const X64_TOKENS: &[&str] = &["x64", "x86_64", "amd64"];
+
+    let (preferred_tokens, opposite_tokens): (&[&str], &[&str]) = match target_arch {
+        DesktopRuntimeArch::Arm64 => (ARM64_TOKENS, X64_TOKENS),
+        DesktopRuntimeArch::X64 => (X64_TOKENS, ARM64_TOKENS),
+        DesktopRuntimeArch::Other => (&[], &[]),
+    };
+
+    if !preferred_tokens.is_empty()
+        && let Some(exact) = candidates.iter().copied().find(|asset| {
+            let lower = asset.name.to_ascii_lowercase();
+            preferred_tokens.iter().any(|token| lower.contains(token))
+        })
+    {
+        return Some(exact);
+    }
+
+    // Fall back only to universal or arch-agnostic assets (never install an explicit opposite-arch binary).
+    candidates.iter().copied().find(|asset| {
+        let lower = asset.name.to_ascii_lowercase();
+        lower.contains("universal") || !opposite_tokens.iter().any(|token| lower.contains(token))
+    })
 }
 
 fn find_checksums_asset<'a>(
@@ -842,6 +980,7 @@ struct UpdaterInner {
     prefs: PersistedUpdaterPreferences,
     state: DesktopUpdateState,
     selected: Option<SelectedRelease>,
+    install_in_flight: bool,
 }
 
 /// Manages desktop update channel preferences, release checks, verified downloads, and staging.
@@ -850,6 +989,7 @@ pub struct UpdaterManager {
     prefs_path: PathBuf,
     api_url: String,
     inner: Mutex<UpdaterInner>,
+    check_lock: tokio::sync::Mutex<()>,
     http_client: reqwest::Client,
 }
 
@@ -866,7 +1006,7 @@ impl UpdaterManager {
         let current_version = current_version.into();
         let prefs_path = state_dir.join(UPDATER_PREFERENCES_FILE);
         let default_channel = DesktopUpdateChannel::default_for_version(&current_version);
-        let prefs = load_preferences(&prefs_path, default_channel);
+        let mut prefs = load_preferences(&prefs_path, default_channel);
         let not_applied_version = load_not_applied_version(&state_dir, &current_version);
 
         let arch = DesktopRuntimeArch::current();
@@ -878,6 +1018,20 @@ impl UpdaterManager {
         let mut downloaded_version = None;
         let mut available_version = None;
         let mut download_percent = None;
+
+        // Clean up any staged update artifact that has already been applied (or is no longer newer).
+        if let Some(ref staged_ver) = prefs.staged_version
+            && compare_versions(staged_ver, &current_version)
+                .is_ok_and(|ord| ord != Ordering::Greater)
+        {
+            if let Some(ref staged_path) = prefs.staged_path {
+                let _ = std::fs::remove_file(staged_path);
+            }
+            prefs.staged_version = None;
+            prefs.staged_path = None;
+            prefs.staged_sha256 = None;
+            let _ = persist_preferences_atomic(&prefs_path, &prefs);
+        }
 
         if enabled
             && let Some(ref staged_ver) = prefs.staged_version
@@ -924,7 +1078,9 @@ impl UpdaterManager {
                 prefs,
                 state,
                 selected: None,
+                install_in_flight: false,
             }),
+            check_lock: tokio::sync::Mutex::new(()),
             http_client,
         }
     }
@@ -1028,13 +1184,14 @@ impl UpdaterManager {
             )
         };
 
-        let selected = select_candidate_release(
+        let selected = select_candidate_release_for_package(
             releases,
             &current_version,
             channel,
             minimum_version.as_deref(),
             std::env::consts::OS,
             arch,
+            detect_linux_package_kind(),
         )?;
 
         let (prefs_snapshot, state_snapshot) = {
@@ -1064,8 +1221,8 @@ impl UpdaterManager {
                     } else {
                         guard.state.download_percent = Some(100.0);
                     }
-                    guard.state.release_notes = vec![candidate.release_note.clone()];
-                    guard.state.omitted_release_count = 0;
+                    guard.state.release_notes = candidate.release_notes.clone();
+                    guard.state.omitted_release_count = candidate.omitted_release_count;
                     guard.state.can_retry = already_downloaded;
                     guard.selected = Some(candidate);
                 }
@@ -1102,12 +1259,15 @@ impl UpdaterManager {
         &self,
         app: Option<&AppHandle>,
     ) -> DesktopResult<DesktopUpdateCheckResult> {
-        let enabled = self.inner.lock().state.enabled;
-        if !enabled {
-            return Ok(DesktopUpdateCheckResult {
-                checked: false,
-                state: self.state(),
-            });
+        let _check_guard = self.check_lock.lock().await;
+        {
+            let guard = self.inner.lock();
+            if !guard.state.enabled || guard.state.status == DesktopUpdateStatus::Downloading {
+                return Ok(DesktopUpdateCheckResult {
+                    checked: false,
+                    state: guard.state.clone(),
+                });
+            }
         }
 
         let validated_api = validate_romulus_release_url(&self.api_url)?;
@@ -1126,6 +1286,7 @@ impl UpdaterManager {
         let response = match self
             .http_client
             .get(validated_api)
+            .query(&[("per_page", UPDATER_RELEASES_PER_PAGE)])
             .header(ACCEPT, "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .send()
@@ -1401,14 +1562,99 @@ impl UpdaterManager {
         expected_version: Option<String>,
         app: Option<&AppHandle>,
     ) -> DesktopResult<DesktopUpdateActionResult> {
-        let (current_version, downloaded_version, staged_path, staged_sha256) = {
-            let guard = self.inner.lock();
-            if !guard.state.enabled || guard.state.status != DesktopUpdateStatus::Downloaded {
+        match self.verify_and_record_install(expected_version, app)? {
+            InstallPreparation::Rejected(result) => Ok(result),
+            InstallPreparation::Ready(_) => Ok(DesktopUpdateActionResult {
+                accepted: true,
+                completed: true,
+                state: self.state(),
+            }),
+        }
+    }
+
+    /// Re-verifies the staged update on disk, launches the platform-native installer/updater for
+    /// Windows, macOS, or Linux, shuts down the embedded `rom-server`, and exits Romulus cleanly so
+    /// the upgraded version installs and relaunches automatically.
+    pub async fn install_and_restart(
+        &self,
+        expected_version: Option<String>,
+        app: &AppHandle,
+    ) -> DesktopResult<DesktopUpdateActionResult> {
+        {
+            let mut guard = self.inner.lock();
+            if guard.install_in_flight {
                 return Ok(DesktopUpdateActionResult {
                     accepted: false,
                     completed: false,
                     state: guard.state.clone(),
                 });
+            }
+            guard.install_in_flight = true;
+        }
+
+        let outcome = self.install_and_restart_inner(expected_version, app).await;
+        self.inner.lock().install_in_flight = false;
+        outcome
+    }
+
+    async fn install_and_restart_inner(
+        &self,
+        expected_version: Option<String>,
+        app: &AppHandle,
+    ) -> DesktopResult<DesktopUpdateActionResult> {
+        let prepared = match self.verify_and_record_install(expected_version, Some(app))? {
+            InstallPreparation::Rejected(result) => return Ok(result),
+            InstallPreparation::Ready(prepared) => prepared,
+        };
+
+        let record_path = self.state_dir.join(UPDATE_INSTALL_RECORD_FILE);
+        match execute_platform_install(&prepared.staged_path, app).await {
+            Ok(PlatformInstallOutcome::HandedOffAndShouldExit) => {
+                let state = self.state();
+                let exit_handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    exit_handle.exit(0);
+                });
+                Ok(DesktopUpdateActionResult {
+                    accepted: true,
+                    completed: true,
+                    state,
+                })
+            }
+            Ok(PlatformInstallOutcome::OpenedManually) => {
+                let _ = std::fs::remove_file(&record_path);
+                Ok(DesktopUpdateActionResult {
+                    accepted: true,
+                    completed: true,
+                    state: self.state(),
+                })
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&record_path);
+                let failed = self.record_install_failure(error.to_string(), Some(app));
+                Ok(DesktopUpdateActionResult {
+                    accepted: true,
+                    completed: false,
+                    state: failed,
+                })
+            }
+        }
+    }
+
+    fn verify_and_record_install(
+        &self,
+        expected_version: Option<String>,
+        app: Option<&AppHandle>,
+    ) -> DesktopResult<InstallPreparation> {
+        let (current_version, downloaded_version, staged_path, staged_sha256) = {
+            let guard = self.inner.lock();
+            if !guard.state.enabled || guard.state.status != DesktopUpdateStatus::Downloaded {
+                return Ok(InstallPreparation::Rejected(DesktopUpdateActionResult {
+                    accepted: false,
+                    completed: false,
+                    state: guard.state.clone(),
+                }));
             }
             (
                 guard.state.current_version.clone(),
@@ -1419,21 +1665,21 @@ impl UpdaterManager {
         };
 
         let Some(target_version) = downloaded_version else {
-            return Ok(DesktopUpdateActionResult {
+            return Ok(InstallPreparation::Rejected(DesktopUpdateActionResult {
                 accepted: false,
                 completed: false,
                 state: self.state(),
-            });
+            }));
         };
 
         if let Some(ref expected) = expected_version
             && expected.trim() != target_version
         {
-            return Ok(DesktopUpdateActionResult {
+            return Ok(InstallPreparation::Rejected(DesktopUpdateActionResult {
                 accepted: false,
                 completed: false,
                 state: self.state(),
-            });
+            }));
         }
 
         let (Some(path), Some(sha256)) = (staged_path, staged_sha256) else {
@@ -1441,11 +1687,11 @@ impl UpdaterManager {
                 "Staged update artifact metadata is missing; re-download the update.".to_owned(),
                 app,
             );
-            return Ok(DesktopUpdateActionResult {
+            return Ok(InstallPreparation::Rejected(DesktopUpdateActionResult {
                 accepted: true,
                 completed: false,
                 state: failed,
-            });
+            }));
         };
 
         if !path.is_file() {
@@ -1453,20 +1699,20 @@ impl UpdaterManager {
                 "Staged update artifact is no longer on disk; re-download the update.".to_owned(),
                 app,
             );
-            return Ok(DesktopUpdateActionResult {
+            return Ok(InstallPreparation::Rejected(DesktopUpdateActionResult {
                 accepted: true,
                 completed: false,
                 state: failed,
-            });
+            }));
         }
 
         if let Err(error) = verify_file_sha256(&path, &sha256) {
             let failed = self.record_install_failure(error.to_string(), app);
-            return Ok(DesktopUpdateActionResult {
+            return Ok(InstallPreparation::Rejected(DesktopUpdateActionResult {
                 accepted: true,
                 completed: false,
                 state: failed,
-            });
+            }));
         }
 
         let record = DesktopUpdateInstallRecord {
@@ -1475,11 +1721,9 @@ impl UpdaterManager {
         };
         persist_install_record(&self.state_dir.join(UPDATE_INSTALL_RECORD_FILE), &record)?;
 
-        Ok(DesktopUpdateActionResult {
-            accepted: true,
-            completed: true,
-            state: self.state(),
-        })
+        Ok(InstallPreparation::Ready(PreparedInstall {
+            staged_path: path,
+        }))
     }
 
     async fn fetch_expected_sha256(
@@ -1776,6 +2020,477 @@ fn persist_install_record(path: &Path, record: &DesktopUpdateInstallRecord) -> D
     Ok(())
 }
 
+struct PreparedInstall {
+    staged_path: PathBuf,
+}
+
+enum InstallPreparation {
+    Ready(PreparedInstall),
+    Rejected(DesktopUpdateActionResult),
+}
+
+enum PlatformInstallOutcome {
+    HandedOffAndShouldExit,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    OpenedManually,
+}
+
+async fn stop_embedded_server_before_update(app: &AppHandle) {
+    if let Some(manager) = app.try_state::<EmbeddedServerManager>() {
+        let manager = manager.inner().clone();
+        let _ = manager.stop().await;
+    }
+}
+
+#[cfg(target_os = "windows")]
+async fn execute_platform_install(
+    staged_path: &Path,
+    app: &AppHandle,
+) -> DesktopResult<PlatformInstallOutcome> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+    let ext = staged_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if ext != "exe" && ext != "msi" {
+        return Err(DesktopError::InvalidInput(format!(
+            "Unsupported Windows update installer format: `{}`",
+            staged_path.display()
+        )));
+    }
+
+    stop_embedded_server_before_update(app).await;
+
+    let script = if ext == "msi" {
+        concat!(
+            "$waitPid = [int]$env:ROMULUS_UPDATE_WAIT_PID; ",
+            "$deadline = (Get-Date).AddSeconds(20); ",
+            "while ((Get-Date) -lt $deadline) { ",
+            "if (-not (Get-Process -Id $waitPid -ErrorAction SilentlyContinue)) { break } ",
+            "Start-Sleep -Milliseconds 200 ",
+            "} ",
+            "Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $env:ROMULUS_UPDATE_INSTALLER_PATH, '/passive')"
+        )
+    } else {
+        // Tauri v2's NSIS template honors `/UPDATE /P /R`: passive progress bar, in-place upgrade
+        // preserving `~/.rom/userdata/statev2.sqlite` (via `nsis/hooks.nsh`), and automatic relaunch.
+        concat!(
+            "$waitPid = [int]$env:ROMULUS_UPDATE_WAIT_PID; ",
+            "$deadline = (Get-Date).AddSeconds(20); ",
+            "while ((Get-Date) -lt $deadline) { ",
+            "if (-not (Get-Process -Id $waitPid -ErrorAction SilentlyContinue)) { break } ",
+            "Start-Sleep -Milliseconds 200 ",
+            "} ",
+            "Start-Process -FilePath $env:ROMULUS_UPDATE_INSTALLER_PATH -ArgumentList @('/UPDATE', '/P', '/R')"
+        )
+    };
+
+    let powershell = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .map(|root| {
+            root.join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe")
+        })
+        .filter(|candidate| candidate.is_file())
+        .unwrap_or_else(|| PathBuf::from("powershell.exe"));
+
+    std::process::Command::new(powershell)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .env("ROMULUS_UPDATE_WAIT_PID", std::process::id().to_string())
+        .env("ROMULUS_UPDATE_INSTALLER_PATH", staged_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .spawn()
+        .map_err(|error| {
+            DesktopError::Internal(format!(
+                "Failed to launch Romulus Windows update installer: {error}"
+            ))
+        })?;
+
+    Ok(PlatformInstallOutcome::HandedOffAndShouldExit)
+}
+
+#[cfg(target_os = "macos")]
+async fn execute_platform_install(
+    staged_path: &Path,
+    app: &AppHandle,
+) -> DesktopResult<PlatformInstallOutcome> {
+    let lower_name = staged_path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+
+    if lower_name.ends_with(".dmg") {
+        spawn_macos_open(staged_path)?;
+        return Ok(PlatformInstallOutcome::OpenedManually);
+    }
+
+    if !lower_name.ends_with(".zip") && !lower_name.ends_with(".app.tar.gz") {
+        return Err(DesktopError::InvalidInput(format!(
+            "Unsupported macOS update archive format: `{}`",
+            staged_path.display()
+        )));
+    }
+
+    let Some(target_app) = current_macos_app_bundle() else {
+        spawn_macos_open(staged_path)?;
+        return Ok(PlatformInstallOutcome::OpenedManually);
+    };
+
+    let Some(target_parent) = target_app.parent() else {
+        spawn_macos_open(staged_path)?;
+        return Ok(PlatformInstallOutcome::OpenedManually);
+    };
+
+    if !is_directory_writable(target_parent) {
+        return Err(DesktopError::Forbidden(format!(
+            "Cannot replace `{}` without write permissions. Move Romulus.app to a writable Applications folder or install manually from GitHub Releases.",
+            target_app.display()
+        )));
+    }
+
+    let extract_dir = staged_path
+        .parent()
+        .unwrap_or_else(|| Path::new("/tmp"))
+        .join(format!("extracted-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&extract_dir)?;
+
+    let extract_status = if lower_name.ends_with(".zip") {
+        tokio::process::Command::new("/usr/bin/ditto")
+            .args(["-x", "-k"])
+            .arg(staged_path)
+            .arg(&extract_dir)
+            .status()
+            .await
+    } else {
+        tokio::process::Command::new("/usr/bin/tar")
+            .args(["-xzf"])
+            .arg(staged_path)
+            .arg("-C")
+            .arg(&extract_dir)
+            .status()
+            .await
+    }
+    .map_err(|error| {
+        let _ = std::fs::remove_dir_all(&extract_dir);
+        DesktopError::Internal(format!("Failed to extract macOS update archive: {error}"))
+    })?;
+
+    if !extract_status.success() {
+        let _ = std::fs::remove_dir_all(&extract_dir);
+        return Err(DesktopError::Internal(format!(
+            "macOS update archive extraction exited with status {extract_status}"
+        )));
+    }
+
+    let Some(extracted_app) = find_app_bundle_in_dir(&extract_dir) else {
+        let _ = std::fs::remove_dir_all(&extract_dir);
+        return Err(DesktopError::Internal(
+            "Extracted macOS update archive does not contain a `.app` bundle.".to_owned(),
+        ));
+    };
+
+    stop_embedded_server_before_update(app).await;
+
+    let script = concat!(
+        "i=0; ",
+        "while kill -0 \"$ROMULUS_UPDATE_WAIT_PID\" 2>/dev/null && [ \"$i\" -lt 100 ]; do ",
+        "sleep 0.2; i=$((i + 1)); ",
+        "done; ",
+        "BACKUP=\"${ROMULUS_UPDATE_DST_APP}.romulus-backup\"; ",
+        "rm -rf \"$BACKUP\"; ",
+        "if mv \"$ROMULUS_UPDATE_DST_APP\" \"$BACKUP\"; then ",
+        "  if mv \"$ROMULUS_UPDATE_SRC_APP\" \"$ROMULUS_UPDATE_DST_APP\"; then ",
+        "    rm -rf \"$BACKUP\"; ",
+        "    xattr -dr com.apple.quarantine \"$ROMULUS_UPDATE_DST_APP\" 2>/dev/null || true; ",
+        "    rm -rf \"$ROMULUS_UPDATE_EXTRACT_DIR\" 2>/dev/null || true; ",
+        "    open -n \"$ROMULUS_UPDATE_DST_APP\"; ",
+        "  else ",
+        "    mv \"$BACKUP\" \"$ROMULUS_UPDATE_DST_APP\" 2>/dev/null || true; ",
+        "    open -n \"$ROMULUS_UPDATE_DST_APP\"; ",
+        "  fi; ",
+        "fi"
+    );
+
+    std::process::Command::new("/bin/sh")
+        .args(["-c", script])
+        .env("ROMULUS_UPDATE_WAIT_PID", std::process::id().to_string())
+        .env("ROMULUS_UPDATE_SRC_APP", &extracted_app)
+        .env("ROMULUS_UPDATE_DST_APP", &target_app)
+        .env("ROMULUS_UPDATE_EXTRACT_DIR", &extract_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            let _ = std::fs::remove_dir_all(&extract_dir);
+            DesktopError::Internal(format!("Failed to start macOS update handoff: {error}"))
+        })?;
+
+    Ok(PlatformInstallOutcome::HandedOffAndShouldExit)
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_macos_open(path: &Path) -> DesktopResult<()> {
+    std::process::Command::new("/usr/bin/open")
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            DesktopError::Internal(format!("Failed to open update package: {error}"))
+        })?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn current_macos_app_bundle() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    for ancestor in exe.ancestors() {
+        if ancestor
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn find_app_bundle_in_dir(dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn is_directory_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".romulus-write-probe-{}", Uuid::new_v4()));
+    match std::fs::File::create(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn execute_platform_install(
+    staged_path: &Path,
+    app: &AppHandle,
+) -> DesktopResult<PlatformInstallOutcome> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let lower_name = staged_path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+
+    if lower_name.ends_with(".appimage") {
+        let target_appimage = std::env::var_os("APPIMAGE")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                DesktopError::InvalidInput(
+                    "Cannot self-replace AppImage because `APPIMAGE` is not set.".to_owned(),
+                )
+            })?;
+
+        let mut perms = std::fs::metadata(staged_path)?.permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(staged_path, perms)?;
+
+        stop_embedded_server_before_update(app).await;
+
+        // Close extra inherited FDs so the previous AppImage FUSE mount exits cleanly.
+        let script = concat!(
+            "for fd in /proc/self/fd/*; do ",
+            "  fd=${fd##*/}; ",
+            "  case \"$fd\" in *[!0-9]*|0|1|2) ;; *) eval \"exec $fd>&-\" 2>/dev/null || true ;; esac; ",
+            "done; ",
+            "i=0; ",
+            "while kill -0 \"$ROMULUS_UPDATE_WAIT_PID\" 2>/dev/null && [ \"$i\" -lt 100 ]; do ",
+            "  sleep 0.2; i=$((i + 1)); ",
+            "done; ",
+            "TMP_DST=\"${ROMULUS_UPDATE_DST}.romulus-new\"; ",
+            "if cp -f \"$ROMULUS_UPDATE_SRC\" \"$TMP_DST\" && chmod +x \"$TMP_DST\" && mv -f \"$TMP_DST\" \"$ROMULUS_UPDATE_DST\"; then ",
+            "  nohup \"$ROMULUS_UPDATE_DST\" >/dev/null 2>&1 & ",
+            "else ",
+            "  rm -f \"$TMP_DST\" 2>/dev/null || true; ",
+            "  nohup \"$ROMULUS_UPDATE_DST\" >/dev/null 2>&1 & ",
+            "fi"
+        );
+
+        std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .env("ROMULUS_UPDATE_WAIT_PID", std::process::id().to_string())
+            .env("ROMULUS_UPDATE_SRC", staged_path)
+            .env("ROMULUS_UPDATE_DST", &target_appimage)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|error| {
+                DesktopError::Internal(format!("Failed to launch AppImage update helper: {error}"))
+            })?;
+
+        return Ok(PlatformInstallOutcome::HandedOffAndShouldExit);
+    }
+
+    if lower_name.ends_with(".deb") {
+        // Install the Debian package asynchronously before quitting so polkit cancellation leaves
+        // the app running and reports a clean error toast.
+        let pkexec = which::which("pkexec").map_err(|_| {
+            DesktopError::Unavailable(
+                "Could not find `pkexec` to install the `.deb` update. Install the downloaded package manually.".to_owned(),
+            )
+        })?;
+
+        let output = if which::which("apt-get").is_ok() {
+            tokio::process::Command::new(&pkexec)
+                .args(["apt-get", "install", "-y", "--allow-downgrades"])
+                .arg(staged_path)
+                .output()
+                .await
+        } else if which::which("dpkg").is_ok() {
+            tokio::process::Command::new(&pkexec)
+                .args(["dpkg", "-i"])
+                .arg(staged_path)
+                .output()
+                .await
+        } else {
+            return Err(DesktopError::Unavailable(
+                "Neither `apt-get` nor `dpkg` was found to install the `.deb` update.".to_owned(),
+            ));
+        }
+        .map_err(|error| {
+            DesktopError::Internal(format!(
+                "Failed to execute Linux package installer: {error}"
+            ))
+        })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            let detail = if stderr.is_empty() {
+                format!("Package installer exited with status {}", output.status)
+            } else {
+                stderr
+            };
+            return Err(DesktopError::Internal(detail));
+        }
+
+        let relaunch_exe = std::env::current_exe()
+            .ok()
+            .filter(|path| path.is_file())
+            .unwrap_or_else(|| PathBuf::from("/usr/bin/romulus"));
+
+        stop_embedded_server_before_update(app).await;
+
+        let script = concat!(
+            "i=0; ",
+            "while kill -0 \"$ROMULUS_UPDATE_WAIT_PID\" 2>/dev/null && [ \"$i\" -lt 100 ]; do ",
+            "  sleep 0.2; i=$((i + 1)); ",
+            "done; ",
+            "nohup \"$ROMULUS_UPDATE_RELAUNCH_EXE\" >/dev/null 2>&1 &"
+        );
+
+        std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .env("ROMULUS_UPDATE_WAIT_PID", std::process::id().to_string())
+            .env("ROMULUS_UPDATE_RELAUNCH_EXE", relaunch_exe)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|error| {
+                DesktopError::Internal(format!("Failed to schedule Romulus relaunch: {error}"))
+            })?;
+
+        return Ok(PlatformInstallOutcome::HandedOffAndShouldExit);
+    }
+
+    Err(DesktopError::InvalidInput(format!(
+        "Unsupported Linux update package format: `{}`",
+        staged_path.display()
+    )))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+async fn execute_platform_install(
+    _staged_path: &Path,
+    _app: &AppHandle,
+) -> DesktopResult<PlatformInstallOutcome> {
+    Err(DesktopError::Unavailable(
+        "Automatic desktop update installation is not supported on this platform.".to_owned(),
+    ))
+}
+
+/// Starts the background desktop update poller for production builds: checks GitHub Releases
+/// shortly after launch, retries once on transient startup failure, and re-checks hourly.
+pub fn start_background_update_poller(app: AppHandle, state: DesktopState) {
+    if state.is_dev() {
+        return;
+    }
+    let manager = manager_for(&state);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(UPDATER_STARTUP_DELAY_SECS)).await;
+
+        let first = manager.check_for_update(Some(&app)).await;
+        if matches!(
+            first,
+            Ok(DesktopUpdateCheckResult {
+                checked: false,
+                state: DesktopUpdateState {
+                    status: DesktopUpdateStatus::Error,
+                    ..
+                },
+            })
+        ) {
+            tokio::time::sleep(Duration::from_secs(UPDATER_RETRY_DELAY_SECS)).await;
+            let _ = manager.check_for_update(Some(&app)).await;
+        }
+
+        loop {
+            tokio::time::sleep(Duration::from_secs(UPDATER_POLL_INTERVAL_SECS)).await;
+            let _ = manager.check_for_update(Some(&app)).await;
+        }
+    });
+}
+
 // -----------------------------------------------------------------------------
 // Tauri IPC commands (5 total)
 // -----------------------------------------------------------------------------
@@ -1798,7 +2513,16 @@ pub async fn desktop_set_update_channel(
     minimum_version: Option<String>,
 ) -> DesktopResult<DesktopUpdateState> {
     let manager = manager_for(&state);
-    manager.set_channel(channel, minimum_version, Some(&app))
+    let has_minimum = minimum_version
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty());
+    let updated = manager.set_channel(channel, minimum_version, Some(&app))?;
+    let build_channel = DesktopUpdateChannel::default_for_version(&updated.current_version);
+    if updated.enabled && !state.is_dev() && (has_minimum || channel != build_channel) {
+        let checked = manager.check_for_update(Some(&app)).await?;
+        return Ok(checked.state);
+    }
+    Ok(updated)
 }
 
 /// Checks `https://api.github.com/repos/lucasram20/Romulus/releases` for a newer release.
@@ -1821,7 +2545,7 @@ pub async fn desktop_download_update(
     manager.download_update(Some(&app)).await
 }
 
-/// Re-verifies the staged Romulus update artifact and prepares installation.
+/// Re-verifies the staged Romulus update artifact, launches the native installer, and exits.
 #[tauri::command]
 pub async fn desktop_install_update(
     state: State<'_, DesktopState>,
@@ -1829,5 +2553,5 @@ pub async fn desktop_install_update(
     expected_version: Option<String>,
 ) -> DesktopResult<DesktopUpdateActionResult> {
     let manager = manager_for(&state);
-    manager.install_update(expected_version, Some(&app))
+    manager.install_and_restart(expected_version, &app).await
 }

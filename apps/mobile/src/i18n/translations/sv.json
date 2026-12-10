@@ -5864,6 +5864,10 @@
   "f24e1d71b62d1ed7": "Medieåtgärder",
   "646ebaacca16926c": "Försök med videon igen",
   "9fb98cdaf4b1fde3": "Läser in video",
+  "206e7ded56e57bd0": "Sparat i Bilder",
+  "c8e72948aaef7156": "Sparad",
+  "3d7f0127e2fee356": "Sparar…",
+  "d7607321ec3bd1a8": "Spara",
   "ea076b9ec2c7dd1b": ["Videon är inte tillgänglig. ", ["detail"]],
   "7695b309fcb3dad0": "Videon är inte tillgänglig",
   "144142ac0ee6dd52": ["Spela upp ", ["name"]],
@@ -6436,6 +6440,7 @@
       }
     ]
   ],
+  "758c8f730c4e347f": "Arkiverade trådar kan inte ta emot meddelanden. Avarkivera tråden för att skicka detta.",
   "464f5bbba5191b93": "Vissa köade meddelanden kunde inte läsas in",
   "b46a3ef705cfc770": "Oläsbara poster och bilagefiler är fortfarande sparade. Andra meddelanden kan fortfarande skickas.",
   "a9c009ddc444e832": "Stäng",
@@ -6489,6 +6494,7 @@
   "629d11d746318d75": "Redan uppdaterad",
   "2376abb5040f2fe6": ["Pullade senaste på ", ["branch"]],
   "9ca21d8f7622f31a": "Bilagorna är inte klara",
+  "42e35a6d1296e101": "För många bilagor",
   "e8e508394f9ae7ab": "Vänta tills uppladdningarna är klara, eller försök igen med misslyckade uppladdningar.",
   "477da4673de3dc5d": "För många kontextobjekt",
   "b8e9427dcf37abec": "Ta bort viss kontext från utkastet och försök igen.",
@@ -6514,7 +6520,6 @@
   ],
   "452f59906fb9d03b": "Lägg till ett meddelande",
   "bbc3826324ee9807": "Ett köat meddelande får inte vara tomt.",
-  "42e35a6d1296e101": "För många bilagor",
   "f080d6e3b4b5fd44": ["Ta bort bilagor tills det finns högst ", ["max"], "."],
   "84c79b5ed7054100": "Det köade meddelandet uppdaterades inte",
   "d73ffe0a484114e2": [
@@ -6940,6 +6945,17 @@
     ". Godkänn den bara om koden stämmer."
   ],
   "25ac3bfd75b701a9": ["Ny enhet inloggad på ", ["environment"]],
+  "eafabd7f251f7a5b": [
+    "Ny enhet inloggad på ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " miljö"],
+        "other": [["count"], " miljöer"]
+      }
+    ]
+  ],
   "263b61720d3a0b35": [
     ["device"],
     " connected through ",
@@ -6958,6 +6974,25 @@
     " connected through ",
     ["product"],
     ". If this was not you, remove them in Settings → Access in Romulus on that computer."
+  ],
+  "ca920c2a0ebe4d47": [
+    ["device"],
+    " anslöt via ",
+    ["product"],
+    ". Om det inte var du, ta bort den under Inställningar → Åtkomst i Romulus på varje dator."
+  ],
+  "fb73caa84ea783e6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " enhet"],
+        "other": [["count"], " enheter"]
+      }
+    ],
+    " anslöt via ",
+    ["product"],
+    ". Om det inte var du, ta bort dem under Inställningar → Åtkomst i Romulus på varje dator."
   ],
   "f4482215b2e1d77f": "Begäran väntar inte längre",
   "e6ba1e177afbaf94": "Den har gått ut eller besvarats någon annanstans.",
@@ -7538,7 +7573,6 @@
   "bd9638c8c6126488": "Svara kunden",
   "133d7c7d7e275e56": "Redigera titel",
   "5409427d66947407": "Redigera beskrivning",
-  "3d7f0127e2fee356": "Sparar…",
   "3ae8121f7b01bef0": "Ärendets titel",
   "5339ba60011cc1f8": "Ärendets beskrivning",
   "a08dc15d5a75f0af": "Titel",
@@ -9603,12 +9637,19 @@
   "fcb54082db0cc3b1": "integritet",
   "d6707b91ee1c9dbe": "villkor",
   "580025218a9dbc7d": "licenser för öppen källkod",
+  "bc180ba81f137d59": "Uppdatering tillgänglig",
+  "385e2f6787ac8d9d": ["Romulus v", ["version"], " finns på GitHub Releases."],
+  "e821adbeb7085e2f": "Senare",
+  "a2574f8f3909bcee": "Ladda ned",
+  "ff98238d55935e08": "Kunde inte söka efter uppdateringar",
+  "97a91b57553b03dc": "Kunde inte kontrollera GitHub-utgåvor.",
   "048f1619c9b7a71d": "Uppdateringen misslyckades",
   "98221e86b713e652": "Kontrollerar…",
   "bff2cac3aec08574": "Laddar ned…",
   "e53efea34895f488": "Uppdatering klar",
   "e0f68c2e11d6a0a1": "Startar om…",
   "2db0c95613f59c24": "App",
+  "97dcca36e3cc3021": "Ladda ned uppdatering",
   "c96df3b8700b0161": "Romulus is a privacy-hardened open-source fork with product telemetry, analytics, and crash reporting stripped out.",
   "18040c4f55f3b533": "Version",
   "89607fc089432360": ["Rensa cache för ", ["environment"], "?"],
@@ -11777,8 +11818,8 @@
   "2c04f3c4fc32a199": "Kunde inte spara väntande tillstånd.",
   "e73066565ec617af": "Nedladdad, men appen kunde inte startas om.",
   "33ceaf55cd028504": "En ny version har laddats ned och installeras automatiskt nästa gång du lämnar appen. Vill du installera den nu i stället?",
-  "e821adbeb7085e2f": "Senare",
   "f6b7dae49b652100": "Installera nu",
+  "1a6d9a349b638fa6": ["Kunde inte kontrollera GitHub-utgåvor (", ["status"], "). Försök igen."],
   "6753deea17e91bf5": "Delad användning i ChatGPT",
   "6548d89073d94bb4": [
     {
@@ -12675,39 +12716,5 @@
   "729aee320c60dae6": "Dölj alla",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Verktygsanrop i chatten",
-  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
-  "206e7ded56e57bd0": "Sparat i Bilder",
-  "c8e72948aaef7156": "Sparad",
-  "d7607321ec3bd1a8": "Spara",
-  "758c8f730c4e347f": "Arkiverade trådar kan inte ta emot meddelanden. Avarkivera tråden för att skicka detta.",
-  "eafabd7f251f7a5b": [
-    "Ny enhet inloggad på ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " miljö"],
-        "other": [["count"], " miljöer"]
-      }
-    ]
-  ],
-  "ca920c2a0ebe4d47": [
-    ["device"],
-    " anslöt via ",
-    ["product"],
-    ". Om det inte var du, ta bort den under Inställningar → Åtkomst i Romulus på varje dator."
-  ],
-  "fb73caa84ea783e6": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " enhet"],
-        "other": [["count"], " enheter"]
-      }
-    ],
-    " anslöt via ",
-    ["product"],
-    ". Om det inte var du, ta bort dem under Inställningar → Åtkomst i Romulus på varje dator."
-  ]
+  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid."
 }

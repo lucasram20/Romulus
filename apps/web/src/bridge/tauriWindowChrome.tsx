@@ -2,10 +2,14 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
 
-import { isWindowsPlatform } from "~/lib/utils";
-
 import { isTauriRuntime } from "./environment";
 import { TAURI_BRIDGE_COMMANDS } from "./tauriDesktopBridge";
+
+// Keep this helper local so `bootstrap.ts` stays decoupled from app modules before
+// `installTauriDesktopBridge()` installs `window.desktopBridge`.
+function isWindowsPlatform(platform: string): boolean {
+  return /^win(dows)?/i.test(platform);
+}
 
 const TAURI_WINDOWS_TITLEBAR_HEIGHT = 40;
 const TAURI_WINDOWS_CONTROLS_WIDTH = 138;

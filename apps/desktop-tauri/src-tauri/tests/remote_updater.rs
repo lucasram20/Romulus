@@ -18,8 +18,9 @@ use rom_desktop::ssh::{
 };
 use rom_desktop::updater::{
     DesktopRuntimeArch, DesktopUpdateChannel, DesktopUpdateStatus, GitHubRelease,
-    GitHubReleaseAsset, ROMULUS_RELEASES_API_URL, UpdaterManager, compare_versions,
-    compute_sha256_hex, parse_sha256sums_for_asset, select_candidate_release,
+    GitHubReleaseAsset, LinuxPackageKind, ROMULUS_RELEASES_API_URL, UpdaterManager,
+    compare_versions, compute_sha256_hex, parse_sha256sums_for_asset, select_candidate_release,
+    select_candidate_release_for_package, select_platform_asset_with_linux_kind,
     validate_romulus_download_url, validate_romulus_release_url, verify_sha256_digest,
 };
 use rom_desktop::wsl::{WslManager, parse_wsl_list_output};
@@ -792,6 +793,7 @@ fn packaging_upgrade_hooks_preserve_userdata_and_forbid_pattern_kills() -> TestR
     assert!(lib_rs.contains("#[cfg(target_os = \"macos\")]"));
     assert!(lib_rs.contains("windows_frame::install_borderless_native_frame"));
     assert!(lib_rs.contains("desktop_start_window_drag"));
+    assert!(lib_rs.contains("updater::start_background_update_poller"));
     assert!(lib_rs.contains("window.set_background_color"));
     assert!(lib_rs.contains("fallback_window"));
     assert!(manifest_dir.join("nsis").join("sidebar.bmp").is_file());
@@ -808,5 +810,174 @@ fn packaging_upgrade_hooks_preserve_userdata_and_forbid_pattern_kills() -> TestR
             .join("com.lucasram20.romulus.metainfo.xml")
             .is_file()
     );
+    Ok(())
+}
+
+#[test]
+fn updater_selects_fitting_platform_and_format_assets_from_full_release_matrix() -> TestResult {
+    let mk_asset = |name: &str| GitHubReleaseAsset {
+        name: name.to_owned(),
+        browser_download_url: format!(
+            "https://github.com/lucasram20/Romulus/releases/download/v0.2.8/{name}"
+        ),
+        size: 1024,
+        content_type: None,
+        digest: Some(format!("sha256:{}", compute_sha256_hex(name.as_bytes()))),
+    };
+
+    // Mirrors the exact alphabetical asset list uploaded by `.github/workflows/release.yml`.
+    let full_matrix = vec![
+        mk_asset("rom-0.2.8-darwin-arm64.tar.gz"),
+        mk_asset("rom-0.2.8-linux-x64.tar.gz"),
+        mk_asset("rom-0.2.8-win32-x64.zip"),
+        mk_asset("Romulus-0.2.8-amd64.deb"),
+        mk_asset("Romulus-0.2.8-android-arm64.apk"),
+        mk_asset("Romulus-0.2.8-arm64.dmg"),
+        mk_asset("Romulus-0.2.8-arm64.zip"),
+        mk_asset("Romulus-0.2.8-ios-unsigned.ipa"),
+        mk_asset("Romulus-0.2.8-x86_64.AppImage"),
+        mk_asset("Romulus-Setup-0.2.8-x64.exe"),
+        mk_asset("SHA256SUMS"),
+    ];
+
+    // Windows x64 picks the NSIS installer, never the CLI zip or mobile builds.
+    let win = select_platform_asset_with_linux_kind(
+        &full_matrix,
+        "windows",
+        DesktopRuntimeArch::X64,
+        LinuxPackageKind::Deb,
+    )
+    .ok_or("expected Windows x64 asset")?;
+    assert_eq!(win.name, "Romulus-Setup-0.2.8-x64.exe");
+
+    // macOS arm64 prefers the `.zip` `.app` bundle for seamless in-place swap, never the CLI archive.
+    let mac = select_platform_asset_with_linux_kind(
+        &full_matrix,
+        "macos",
+        DesktopRuntimeArch::Arm64,
+        LinuxPackageKind::Deb,
+    )
+    .ok_or("expected macOS arm64 asset")?;
+    assert_eq!(mac.name, "Romulus-0.2.8-arm64.zip");
+
+    // macOS falls back to `.dmg` when `.zip` is absent.
+    let mac_dmg_only: Vec<GitHubReleaseAsset> = full_matrix
+        .iter()
+        .filter(|asset| asset.name != "Romulus-0.2.8-arm64.zip")
+        .cloned()
+        .collect();
+    let mac_fallback = select_platform_asset_with_linux_kind(
+        &mac_dmg_only,
+        "macos",
+        DesktopRuntimeArch::Arm64,
+        LinuxPackageKind::Deb,
+    )
+    .ok_or("expected macOS arm64 DMG fallback")?;
+    assert_eq!(mac_fallback.name, "Romulus-0.2.8-arm64.dmg");
+
+    // Linux AppImage prefers `.AppImage` even though `.deb` sorts earlier alphabetically.
+    let linux_appimage = select_platform_asset_with_linux_kind(
+        &full_matrix,
+        "linux",
+        DesktopRuntimeArch::X64,
+        LinuxPackageKind::AppImage,
+    )
+    .ok_or("expected Linux x64 AppImage asset")?;
+    assert_eq!(linux_appimage.name, "Romulus-0.2.8-x86_64.AppImage");
+
+    // Linux Deb installation prefers `.deb`.
+    let linux_deb = select_platform_asset_with_linux_kind(
+        &full_matrix,
+        "linux",
+        DesktopRuntimeArch::X64,
+        LinuxPackageKind::Deb,
+    )
+    .ok_or("expected Linux x64 Deb asset")?;
+    assert_eq!(linux_deb.name, "Romulus-0.2.8-amd64.deb");
+
+    // Opposite architecture is never mistakenly selected.
+    assert!(
+        select_platform_asset_with_linux_kind(
+            &full_matrix,
+            "macos",
+            DesktopRuntimeArch::X64,
+            LinuxPackageKind::Deb,
+        )
+        .is_none()
+    );
+    assert!(
+        select_platform_asset_with_linux_kind(
+            &full_matrix,
+            "windows",
+            DesktopRuntimeArch::Arm64,
+            LinuxPackageKind::Deb,
+        )
+        .is_none()
+    );
+
+    // Partially uploaded newer release without a Windows asset is skipped in favor of the newest
+    // release that actually has a fitting Windows installer.
+    let releases = vec![
+        GitHubRelease {
+            tag_name: "v0.2.9".to_owned(),
+            name: Some("Romulus v0.2.9".to_owned()),
+            body: Some("- macOS only so far".to_owned()),
+            draft: false,
+            prerelease: false,
+            published_at: Some("2026-12-11T00:00:00Z".to_owned()),
+            html_url: None,
+            assets: vec![mk_asset("Romulus-0.2.9-arm64.zip")],
+        },
+        GitHubRelease {
+            tag_name: "v0.2.8".to_owned(),
+            name: Some("Romulus v0.2.8".to_owned()),
+            body: Some("- Full cross-platform release".to_owned()),
+            draft: false,
+            prerelease: false,
+            published_at: Some("2026-12-10T00:00:00Z".to_owned()),
+            html_url: None,
+            assets: full_matrix,
+        },
+    ];
+
+    let selected = select_candidate_release_for_package(
+        &releases,
+        "0.2.7",
+        DesktopUpdateChannel::Latest,
+        None,
+        "windows",
+        DesktopRuntimeArch::X64,
+        LinuxPackageKind::Deb,
+    )?
+    .ok_or("expected v0.2.8 for Windows x64")?;
+    assert_eq!(selected.version, "0.2.8");
+    assert_eq!(
+        selected.asset_name.as_deref(),
+        Some("Romulus-Setup-0.2.8-x64.exe")
+    );
+    assert_eq!(selected.release_notes.len(), 1);
+
+    // Startup cleans up stale staged files once the app has upgraded to that version.
+    let temp = tempfile::tempdir()?;
+    let payload = b"staged-v028";
+    let hash = compute_sha256_hex(payload);
+    let old_manager = UpdaterManager::new(temp.path(), "0.2.7", true);
+    old_manager.stage_verified_bytes(
+        "0.2.8",
+        "Romulus-Setup-0.2.8-x64.exe",
+        payload,
+        &hash,
+        None,
+    )?;
+    let staged_path = old_manager
+        .preferences()
+        .staged_path
+        .ok_or("expected staged path")?;
+    assert!(staged_path.is_file());
+
+    let upgraded_manager = UpdaterManager::new(temp.path(), "0.2.8", true);
+    assert_eq!(upgraded_manager.state().status, DesktopUpdateStatus::Idle);
+    assert!(upgraded_manager.preferences().staged_version.is_none());
+    assert!(!staged_path.exists());
     Ok(())
 }

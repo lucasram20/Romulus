@@ -5,18 +5,24 @@ import * as Application from "expo-application";
 import Constants from "expo-constants";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { useRef, useState } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useDeadlinePassed } from "../../lib/clock";
+import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import {
   type AppUpdateCheckState,
   isAppUpdateCheckAvailable,
   registerHiddenUpdateTap,
   runAppUpdateCheck,
 } from "../updates/app-updates";
+import {
+  checkMobileGitHubReleaseUpdate,
+  type MobileGitHubUpdateResult,
+  type MobileReleasePlatform,
+} from "../updates/github-release-updates";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -53,10 +59,20 @@ function AppSettingsSection() {
     // "Up to date" is a confirmation that fades back to idle.
     readonly settledUntil: number | null;
   }>({ state: "idle", settledUntil: null });
+  const [releaseCheckState, setReleaseCheckState] = useState<
+    | { readonly status: "idle" }
+    | { readonly status: "checking" }
+    | { readonly status: "current" }
+    | {
+        readonly status: "available";
+        readonly update: Extract<MobileGitHubUpdateResult, { status: "available" }>;
+      }
+  >({ status: "idle" });
   const confirmationExpired = useDeadlinePassed(checkState.settledUntil);
   const updateState =
     checkState.state === "current" && confirmationExpired ? "idle" : checkState.state;
   const updateInFlight = useRef(false);
+  const releaseCheckInFlight = useRef(false);
   const hiddenUpdateTapCount = useRef(0);
 
   const version = Constants.expoConfig?.version ?? "0.0.0";
@@ -70,6 +86,51 @@ function AppSettingsSection() {
   const updateCheckAvailable = isAppUpdateCheckAvailable();
   const busy =
     updateState === "checking" || updateState === "downloading" || updateState === "restarting";
+  const mobileReleasePlatform: MobileReleasePlatform | null =
+    Platform.OS === "android" || Platform.OS === "ios" ? Platform.OS : null;
+
+  async function checkForGitHubReleaseUpdate() {
+    if (mobileReleasePlatform === null || releaseCheckInFlight.current) return;
+    if (releaseCheckState.status === "available") {
+      await tryOpenWebLink(releaseCheckState.update.downloadUrl);
+      return;
+    }
+    releaseCheckInFlight.current = true;
+    setReleaseCheckState({ status: "checking" });
+    try {
+      const result = await checkMobileGitHubReleaseUpdate({
+        currentVersion: version,
+        platform: mobileReleasePlatform,
+      });
+      if (result.status === "available") {
+        setReleaseCheckState({ status: "available", update: result });
+        Dialog.alert(
+          gt`Update available`,
+          gt`Romulus v${{ version: result.version }} is available on GitHub Releases.`,
+          [
+            { style: "cancel", text: gt`Later` },
+            {
+              text: gt`Download`,
+              onPress: () => {
+                void tryOpenWebLink(result.downloadUrl);
+              },
+            },
+          ],
+          { cancelable: true },
+        );
+      } else {
+        setReleaseCheckState({ status: "current" });
+      }
+    } catch (error) {
+      setReleaseCheckState({ status: "idle" });
+      Dialog.alert(
+        gt`Update check failed`,
+        error instanceof Error ? error.message : gt`Could not check GitHub releases.`,
+      );
+    } finally {
+      releaseCheckInFlight.current = false;
+    }
+  }
 
   async function checkForUpdate() {
     // disabled updates next render; the ref blocks same-frame double taps.
@@ -142,6 +203,27 @@ function AppSettingsSection() {
         label={gt`Open source licenses`}
         target="SettingsOpenSourceLicenses"
       />
+      {mobileReleasePlatform !== null ? (
+        <SettingsRow
+          icon="arrow.down.circle"
+          label={
+            releaseCheckState.status === "available" ? gt`Download update` : gt`Check for updates`
+          }
+          value={
+            releaseCheckState.status === "checking"
+              ? gt`Checking…`
+              : releaseCheckState.status === "current"
+                ? gt`Up to date`
+                : releaseCheckState.status === "available"
+                  ? `v${releaseCheckState.update.version}`
+                  : undefined
+          }
+          disabled={releaseCheckState.status === "checking"}
+          onPress={() => {
+            void checkForGitHubReleaseUpdate();
+          }}
+        />
+      ) : null}
       {updateCheckAvailable ? (
         <Pressable
           accessibilityLabel={gt`Version ${{ version: versionLabel }}`}

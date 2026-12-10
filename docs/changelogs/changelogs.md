@@ -2,6 +2,20 @@
 
 All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/t3code`) are documented in this file.
 
+## Romulus `v0.2.8` — Native Tauri v2 + Rust Auto-Updater, Sidebar Update Button Restoration & Cross-Platform GitHub Releases Self-Update
+
+- **Sidebar Update Button & Tauri Desktop Detection Fix (`apps/web`, `apps/web-astro`):**
+  - Fixed a boot-order bug where `apps/web/src/bootstrap.ts` transitively imported `apps/web/src/env.ts` before `installTauriDesktopBridge()` ran, causing `isElectron` to evaluate to `false` across the desktop app and hiding `SidebarUpdatePill` (the bottom-right sidebar update button), `startDesktopUpdateLaunchNotice()`, and desktop chrome classes.
+  - Updated `apps/web/src/env.ts` to use `isDesktop()` (detecting Tauri's `__TAURI_INTERNALS__` as well as `window.desktopBridge`), decoupled `tauriWindowChrome.tsx` from `~/lib/utils` so `bootstrap.ts` installs `window.desktopBridge` ahead of all app modules, and resolved stable vs nightly build stage labels cleanly in `tauriDesktopBridge.ts`.
+- **End-to-End Tauri v2 + Rust Desktop Auto-Updater (`apps/desktop-tauri`):**
+  - Added automatic background update polling in `updater.rs` / `lib.rs` (initial check 10 seconds after launch, 2-minute retry on transient startup errors, hourly re-checks, and in-flight check coalescing) querying `https://api.github.com/repos/lucasram20/Romulus/releases` exclusively over HTTPS with SHA-256 verification.
+  - Upgraded platform & architecture asset selection across the full GitHub Releases matrix: Windows (`Romulus-Setup-<ver>-<arch>.exe` / `.msi`), macOS (`Romulus-<ver>-<arch>.zip` preferred for 1-click `.app` replacement with `.dmg` fallback), and Linux (detecting `$APPIMAGE` to pick `Romulus-<ver>-<arch>.AppImage` vs `Romulus-<ver>-<arch>.deb`), while rejecting CLI/mobile archives, opposite architectures, and partially uploaded releases missing a fitting asset.
+  - Replaced the `install_update` stub with real native installers that re-verify SHA-256 on disk, cleanly stop the embedded `rom-server` so `statev2.sqlite` checkpoints safely, hand off to a PID-waiting platform installer (Windows NSIS `/UPDATE /P /R`, macOS atomic `.app` swap + `open -n`, Linux AppImage atomic replace + FD-clean relaunch or async `pkexec apt-get`/`dpkg` + relaunch), exit cleanly, and prune stale staged installers after upgrade.
+- **Mobile GitHub Releases Update Check (`apps/mobile`):**
+  - Added `github-release-updates.ts` and wired a **Check for updates** row into Settings → About (`SettingsAboutRouteScreen.tsx`) that checks `lucasram20/Romulus` GitHub Releases and links directly to the fitting Android `.apk` or iOS `.ipa` build.
+
+---
+
 ## Romulus `v0.2.7` — Native Borderless Windows Frame & Reliable Multi-Monitor / Maximized Window Dragging
 
 - **Native Decorated Borderless Frame on Windows (`apps/desktop-tauri`):**

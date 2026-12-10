@@ -5930,6 +5930,10 @@
   "f24e1d71b62d1ed7": "Actions sur le média",
   "646ebaacca16926c": "Réessayer la vidéo",
   "9fb98cdaf4b1fde3": "Chargement de la vidéo",
+  "206e7ded56e57bd0": "Enregistré dans Photos",
+  "c8e72948aaef7156": "Enregistré",
+  "3d7f0127e2fee356": "Enregistrement…",
+  "d7607321ec3bd1a8": "Enregistrer",
   "ea076b9ec2c7dd1b": ["Vidéo indisponible. ", ["detail"]],
   "7695b309fcb3dad0": "Vidéo indisponible",
   "144142ac0ee6dd52": ["Lire ", ["name"]],
@@ -6514,6 +6518,7 @@
       }
     ]
   ],
+  "758c8f730c4e347f": "Les fils archivés ne peuvent pas recevoir de messages. Désarchivez le fil pour envoyer ceci.",
   "464f5bbba5191b93": "Certains messages en file d’attente n’ont pas pu être chargés",
   "b46a3ef705cfc770": "Les enregistrements illisibles et les fichiers joints sont toujours sauvegardés. Les autres messages peuvent encore être envoyés.",
   "a9c009ddc444e832": "Ignorer",
@@ -6567,6 +6572,7 @@
   "629d11d746318d75": "Déjà à jour",
   "2376abb5040f2fe6": ["Dernières modifications récupérées sur ", ["branch"]],
   "9ca21d8f7622f31a": "Les pièces jointes ne sont pas prêtes",
+  "42e35a6d1296e101": "Trop de pièces jointes",
   "e8e508394f9ae7ab": "Attendez la fin des envois, ou relancez les envois échoués.",
   "477da4673de3dc5d": "Trop d’éléments de contexte",
   "b8e9427dcf37abec": "Retirez du contexte du brouillon et réessayez.",
@@ -6592,7 +6598,6 @@
   ],
   "452f59906fb9d03b": "Ajoutez un message",
   "bbc3826324ee9807": "Un message en file d’attente ne peut pas rester vide.",
-  "42e35a6d1296e101": "Trop de pièces jointes",
   "f080d6e3b4b5fd44": ["Retirez des pièces jointes pour n’en garder que ", ["max"], " au maximum."],
   "84c79b5ed7054100": "Message en file d’attente non mis à jour",
   "d73ffe0a484114e2": [
@@ -7035,6 +7040,17 @@
     ". N’approuvez que si ce code correspond."
   ],
   "25ac3bfd75b701a9": ["Nouvel appareil connecté à ", ["environment"]],
+  "eafabd7f251f7a5b": [
+    "Nouvel appareil connecté à ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " environnement"],
+        "other": [["count"], " environnements"]
+      }
+    ]
+  ],
   "263b61720d3a0b35": [
     ["device"],
     " connected through ",
@@ -7053,6 +7069,25 @@
     " connected through ",
     ["product"],
     ". If this was not you, remove them in Settings → Access in Romulus on that computer."
+  ],
+  "ca920c2a0ebe4d47": [
+    ["device"],
+    " s’est connecté via ",
+    ["product"],
+    ". Si ce n’était pas vous, supprimez-le dans Paramètres → Accès de Romulus sur chaque ordinateur."
+  ],
+  "fb73caa84ea783e6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " appareil s’est connecté"],
+        "other": [["count"], " appareils se sont connectés"]
+      }
+    ],
+    " via ",
+    ["product"],
+    ". Si ce n’était pas vous, supprimez-les dans Paramètres → Accès de Romulus sur chaque ordinateur."
   ],
   "f4482215b2e1d77f": "La demande n’est plus en attente",
   "e6ba1e177afbaf94": "Elle a expiré ou a reçu une réponse ailleurs.",
@@ -7644,7 +7679,6 @@
   "bd9638c8c6126488": "Répondre au client",
   "133d7c7d7e275e56": "Modifier le titre",
   "5409427d66947407": "Modifier la description",
-  "3d7f0127e2fee356": "Enregistrement…",
   "3ae8121f7b01bef0": "Titre du ticket",
   "5339ba60011cc1f8": "Description du ticket",
   "a08dc15d5a75f0af": "Titre",
@@ -9733,12 +9767,19 @@
   "fcb54082db0cc3b1": "confidentialité",
   "d6707b91ee1c9dbe": "conditions",
   "580025218a9dbc7d": "licences open source",
+  "bc180ba81f137d59": "Mise à jour disponible",
+  "385e2f6787ac8d9d": ["Romulus v", ["version"], " est disponible sur GitHub Releases."],
+  "e821adbeb7085e2f": "Plus tard",
+  "a2574f8f3909bcee": "Télécharger",
+  "ff98238d55935e08": "Échec de la vérification des mises à jour",
+  "97a91b57553b03dc": "Impossible de vérifier les versions GitHub.",
   "048f1619c9b7a71d": "Échec de la mise à jour",
   "98221e86b713e652": "Vérification…",
   "bff2cac3aec08574": "Téléchargement…",
   "e53efea34895f488": "Mise à jour prête",
   "e0f68c2e11d6a0a1": "Redémarrage…",
   "2db0c95613f59c24": "App",
+  "97dcca36e3cc3021": "Télécharger la mise à jour",
   "c96df3b8700b0161": "Romulus is a privacy-hardened open-source fork with product telemetry, analytics, and crash reporting stripped out.",
   "18040c4f55f3b533": "Version",
   "89607fc089432360": ["Vider le cache de ", ["environment"], " ?"],
@@ -11923,8 +11964,8 @@
   "2c04f3c4fc32a199": "Impossible d’enregistrer l’état en attente.",
   "e73066565ec617af": "Téléchargée, mais impossible de redémarrer l’app.",
   "33ceaf55cd028504": "Une nouvelle version a été téléchargée et s’installera automatiquement la prochaine fois que vous quitterez l’app. L’installer maintenant ?",
-  "e821adbeb7085e2f": "Plus tard",
   "f6b7dae49b652100": "Installer maintenant",
+  "1a6d9a349b638fa6": ["Impossible de vérifier les versions GitHub (", ["status"], "). Réessayez."],
   "6753deea17e91bf5": "Utilisation partagée ChatGPT",
   "6548d89073d94bb4": [
     {
@@ -12854,39 +12895,5 @@
   "729aee320c60dae6": "Tout masquer",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Appels d’outils dans la discussion",
-  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours.",
-  "206e7ded56e57bd0": "Enregistré dans Photos",
-  "c8e72948aaef7156": "Enregistré",
-  "d7607321ec3bd1a8": "Enregistrer",
-  "758c8f730c4e347f": "Les fils archivés ne peuvent pas recevoir de messages. Désarchivez le fil pour envoyer ceci.",
-  "eafabd7f251f7a5b": [
-    "Nouvel appareil connecté à ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " environnement"],
-        "other": [["count"], " environnements"]
-      }
-    ]
-  ],
-  "ca920c2a0ebe4d47": [
-    ["device"],
-    " s’est connecté via ",
-    ["product"],
-    ". Si ce n’était pas vous, supprimez-le dans Paramètres → Accès de Romulus sur chaque ordinateur."
-  ],
-  "fb73caa84ea783e6": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " appareil s’est connecté"],
-        "other": [["count"], " appareils se sont connectés"]
-      }
-    ],
-    " via ",
-    ["product"],
-    ". Si ce n’était pas vous, supprimez-les dans Paramètres → Accès de Romulus sur chaque ordinateur."
-  ]
+  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours."
 }

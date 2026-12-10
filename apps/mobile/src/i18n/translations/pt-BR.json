@@ -5903,6 +5903,10 @@
   "f24e1d71b62d1ed7": "Ações de mídia",
   "646ebaacca16926c": "Tentar o vídeo novamente",
   "9fb98cdaf4b1fde3": "Carregando o vídeo",
+  "206e7ded56e57bd0": "Salvo em Fotos",
+  "c8e72948aaef7156": "Salvo",
+  "3d7f0127e2fee356": "Salvando…",
+  "d7607321ec3bd1a8": "Salvar",
   "ea076b9ec2c7dd1b": ["Vídeo indisponível. ", ["detail"]],
   "7695b309fcb3dad0": "Vídeo indisponível",
   "144142ac0ee6dd52": ["Reproduzir ", ["name"]],
@@ -6475,6 +6479,7 @@
       }
     ]
   ],
+  "758c8f730c4e347f": "Threads arquivadas não podem receber mensagens. Desarquive a thread para enviar isto.",
   "464f5bbba5191b93": "Algumas mensagens da fila não puderam ser carregadas",
   "b46a3ef705cfc770": "Os registros ilegíveis e os arquivos de anexo continuam salvos. As outras mensagens ainda podem ser enviadas.",
   "a9c009ddc444e832": "Dispensar",
@@ -6528,6 +6533,7 @@
   "629d11d746318d75": "Já está atualizado",
   "2376abb5040f2fe6": ["Pull mais recente feito em ", ["branch"]],
   "9ca21d8f7622f31a": "Os anexos não estão prontos",
+  "42e35a6d1296e101": "Anexos demais",
   "e8e508394f9ae7ab": "Aguarde os envios terminarem ou tente novamente os que falharam.",
   "477da4673de3dc5d": "Itens de contexto demais",
   "b8e9427dcf37abec": "Remova parte do contexto do rascunho e tente novamente.",
@@ -6553,7 +6559,6 @@
   ],
   "452f59906fb9d03b": "Adicione uma mensagem",
   "bbc3826324ee9807": "Uma mensagem da fila não pode ficar vazia.",
-  "42e35a6d1296e101": "Anexos demais",
   "f080d6e3b4b5fd44": ["Remova anexos até restarem no máximo ", ["max"], "."],
   "84c79b5ed7054100": "Mensagem na fila não atualizada",
   "d73ffe0a484114e2": [
@@ -6984,6 +6989,17 @@
     ". Aprove só se esse código corresponder."
   ],
   "25ac3bfd75b701a9": ["Novo dispositivo conectado a ", ["environment"]],
+  "eafabd7f251f7a5b": [
+    "Novo dispositivo conectado a ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " ambiente"],
+        "other": [["count"], " ambientes"]
+      }
+    ]
+  ],
   "263b61720d3a0b35": [
     ["device"],
     " connected through ",
@@ -7002,6 +7018,25 @@
     " connected through ",
     ["product"],
     ". If this was not you, remove them in Settings → Access in Romulus on that computer."
+  ],
+  "ca920c2a0ebe4d47": [
+    ["device"],
+    " se conectou pelo ",
+    ["product"],
+    ". Se não foi você, remova-o em Configurações → Acesso no Romulus de cada computador."
+  ],
+  "fb73caa84ea783e6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " dispositivo se conectou"],
+        "other": [["count"], " dispositivos se conectaram"]
+      }
+    ],
+    " pelo ",
+    ["product"],
+    ". Se não foi você, remova-os em Configurações → Acesso no Romulus de cada computador."
   ],
   "f4482215b2e1d77f": "A solicitação não está mais aguardando",
   "e6ba1e177afbaf94": "Ela expirou ou foi respondida em outro lugar.",
@@ -7593,7 +7628,6 @@
   "bd9638c8c6126488": "Responder ao cliente",
   "133d7c7d7e275e56": "Editar título",
   "5409427d66947407": "Editar descrição",
-  "3d7f0127e2fee356": "Salvando…",
   "3ae8121f7b01bef0": "Título da issue",
   "5339ba60011cc1f8": "Descrição da issue",
   "a08dc15d5a75f0af": "Título",
@@ -9694,12 +9728,19 @@
   "fcb54082db0cc3b1": "privacidade",
   "d6707b91ee1c9dbe": "termos",
   "580025218a9dbc7d": "licenças de código aberto",
+  "bc180ba81f137d59": "Atualização disponível",
+  "385e2f6787ac8d9d": ["Romulus v", ["version"], " está disponível no GitHub Releases."],
+  "e821adbeb7085e2f": "Depois",
+  "a2574f8f3909bcee": "Baixar",
+  "ff98238d55935e08": "Falha ao verificar atualizações",
+  "97a91b57553b03dc": "Não foi possível verificar os lançamentos do GitHub.",
   "048f1619c9b7a71d": "Falha na atualização",
   "98221e86b713e652": "Verificando…",
   "bff2cac3aec08574": "Baixando…",
   "e53efea34895f488": "Atualização pronta",
   "e0f68c2e11d6a0a1": "Reiniciando…",
   "2db0c95613f59c24": "App",
+  "97dcca36e3cc3021": "Baixar atualização",
   "c96df3b8700b0161": "Romulus is a privacy-hardened open-source fork with product telemetry, analytics, and crash reporting stripped out.",
   "18040c4f55f3b533": "Versão",
   "89607fc089432360": ["Limpar o cache de ", ["environment"], "?"],
@@ -11870,8 +11911,12 @@
   "2c04f3c4fc32a199": "Não foi possível salvar o estado pendente.",
   "e73066565ec617af": "Baixado, mas não foi possível reiniciar o app.",
   "33ceaf55cd028504": "Uma nova versão foi baixada e será instalada automaticamente na próxima vez que você sair do app. Instalar agora?",
-  "e821adbeb7085e2f": "Depois",
   "f6b7dae49b652100": "Instalar agora",
+  "1a6d9a349b638fa6": [
+    "Não foi possível verificar os lançamentos do GitHub (",
+    ["status"],
+    "). Tente novamente."
+  ],
   "6753deea17e91bf5": "Uso compartilhado do ChatGPT",
   "6548d89073d94bb4": [
     {
@@ -12801,39 +12846,5 @@
   "729aee320c60dae6": "Ocultar todas",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Chamadas de ferramentas no chat",
-  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem.",
-  "206e7ded56e57bd0": "Salvo em Fotos",
-  "c8e72948aaef7156": "Salvo",
-  "d7607321ec3bd1a8": "Salvar",
-  "758c8f730c4e347f": "Threads arquivadas não podem receber mensagens. Desarquive a thread para enviar isto.",
-  "eafabd7f251f7a5b": [
-    "Novo dispositivo conectado a ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " ambiente"],
-        "other": [["count"], " ambientes"]
-      }
-    ]
-  ],
-  "ca920c2a0ebe4d47": [
-    ["device"],
-    " se conectou pelo ",
-    ["product"],
-    ". Se não foi você, remova-o em Configurações → Acesso no Romulus de cada computador."
-  ],
-  "fb73caa84ea783e6": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " dispositivo se conectou"],
-        "other": [["count"], " dispositivos se conectaram"]
-      }
-    ],
-    " pelo ",
-    ["product"],
-    ". Se não foi você, remova-os em Configurações → Acesso no Romulus de cada computador."
-  ]
+  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem."
 }

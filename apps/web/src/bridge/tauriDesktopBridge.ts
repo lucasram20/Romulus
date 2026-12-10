@@ -328,16 +328,26 @@ interface TauriBridgeCache {
 const EMPTY_BOOTSTRAPS: readonly DesktopEnvironmentBootstrap[] = Object.freeze([]);
 
 /**
- * Static per-build branding. Phase 4 can refine it, but the shell needs a
- * synchronous non-null answer and "Romulus" is the app's identity on every
- * platform.
+ * Static per-build branding resolved from the build version/stage so stable
+ * releases report `"Latest"` (`"Romulus"`) while nightly/dev builds keep their
+ * distinct stage badge.
  */
-const ROMULUS_APP_BRANDING: DesktopAppBranding = Object.freeze({
-  baseName: "rom",
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- static desktop build stage identifier
-  stageLabel: "Nightly",
-  displayName: "Romulus",
-});
+function resolveRomulusAppBranding(): DesktopAppBranding {
+  const env = (
+    import.meta as { readonly env?: { readonly APP_VERSION?: unknown; readonly DEV?: unknown } }
+  ).env;
+  const version = typeof env?.APP_VERSION === "string" ? env.APP_VERSION : "";
+  const isNightly = version.toLowerCase().includes("-nightly");
+  const isDev = env?.DEV === true;
+  const stageLabel = isNightly ? "Nightly" : isDev ? "Dev" : "Latest";
+  return Object.freeze({
+    baseName: "Romulus",
+    stageLabel,
+    displayName: stageLabel === "Latest" ? "Romulus" : `Romulus (${stageLabel})`,
+  });
+}
+
+const ROMULUS_APP_BRANDING: DesktopAppBranding = resolveRomulusAppBranding();
 
 /** Relay telemetry is permanently stripped from Romulus; the answer is always false. */
 const RELAY_TELEMETRY_ENABLED = false;

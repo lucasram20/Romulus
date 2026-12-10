@@ -229,6 +229,7 @@ pub fn run() -> DesktopResult<()> {
                     }
                 });
             }
+            updater::start_background_update_poller(app.handle().clone(), desktop_state);
             if let Some(window) = app.get_webview_window("main") {
                 // Keep the native window dark and install the Win32 borderless-appearance frame
                 // hook (`WS_OVERLAPPEDWINDOW` + `WM_NCCALCSIZE` + DWM) before reveal so Windows
