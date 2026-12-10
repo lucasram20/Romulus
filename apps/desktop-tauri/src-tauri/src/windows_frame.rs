@@ -51,7 +51,7 @@ mod imp {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_ROUND, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+        DWMWCP_ROUND, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
     };
     use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC};
     use windows_sys::Win32::UI::Controls::MARGINS;
@@ -74,7 +74,7 @@ mod imp {
     use crate::error::DesktopResult;
 
     /// Legacy Windows 10 (1903/1909) attribute ID for immersive dark mode.
-    const DWMWA_USE_IMMERSIVE_DARK_MODE_LEGACY: DWMWINDOWATTRIBUTE = 19;
+    const DWMWA_USE_IMMERSIVE_DARK_MODE_LEGACY: u32 = 19;
     /// `#07090f` encoded as Win32 COLORREF (`0x00BBGGRR`).
     const DARK_BG_COLORREF: u32 = 0x000F_0907;
     /// `#ffffff` encoded as Win32 COLORREF (`0x00BBGGRR`).
@@ -147,7 +147,7 @@ mod imp {
         let hr = unsafe {
             DwmSetWindowAttribute(
                 hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
                 (&raw const dark_flag).cast::<c_void>(),
                 std::mem::size_of::<i32>() as u32,
             )
@@ -171,7 +171,7 @@ mod imp {
         let _ = unsafe {
             DwmSetWindowAttribute(
                 hwnd,
-                DWMWA_CAPTION_COLOR,
+                DWMWA_CAPTION_COLOR as u32,
                 (&raw const caption_color).cast::<c_void>(),
                 std::mem::size_of::<u32>() as u32,
             )
@@ -181,7 +181,7 @@ mod imp {
         let _ = unsafe {
             DwmSetWindowAttribute(
                 hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
                 (&raw const corner_pref).cast::<c_void>(),
                 std::mem::size_of_val(&corner_pref) as u32,
             )
