@@ -238,6 +238,7 @@ export const TAURI_BRIDGE_COMMANDS = {
     setTheme: "desktop_set_theme",
     getFullscreenState: "desktop_get_window_fullscreen_state",
     getZoomFactor: "desktop_get_window_zoom_factor",
+    startDrag: "desktop_start_window_drag",
   },
   wsl: {
     getState: "desktop_get_wsl_state",
@@ -333,6 +334,7 @@ const EMPTY_BOOTSTRAPS: readonly DesktopEnvironmentBootstrap[] = Object.freeze([
  */
 const ROMULUS_APP_BRANDING: DesktopAppBranding = Object.freeze({
   baseName: "rom",
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- static desktop build stage identifier
   stageLabel: "Nightly",
   displayName: "Romulus",
 });

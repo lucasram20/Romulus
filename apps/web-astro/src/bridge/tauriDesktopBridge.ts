@@ -238,6 +238,7 @@ export const TAURI_BRIDGE_COMMANDS = {
     setTheme: "desktop_set_theme",
     getFullscreenState: "desktop_get_window_fullscreen_state",
     getZoomFactor: "desktop_get_window_zoom_factor",
+    startDrag: "desktop_start_window_drag",
   },
   wsl: {
     getState: "desktop_get_wsl_state",

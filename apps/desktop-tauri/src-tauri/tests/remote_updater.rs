@@ -771,7 +771,7 @@ fn packaging_upgrade_hooks_preserve_userdata_and_forbid_pattern_kills() -> TestR
     assert!(tauri_conf.contains("\"headerImage\": \"./nsis/header.bmp\""));
     assert!(tauri_conf.contains("\"background\": \"./dmg/dmg-background.png\""));
     let tauri_win_conf = std::fs::read_to_string(manifest_dir.join("tauri.windows.conf.json"))?;
-    assert!(tauri_win_conf.contains("\"decorations\": false"));
+    assert!(tauri_win_conf.contains("\"decorations\": true"));
     assert!(tauri_win_conf.contains("\"shadow\": true"));
     assert!(tauri_win_conf.contains("\"visible\": false"));
     assert!(tauri_win_conf.contains("\"backgroundColor\": \"#07090f\""));
@@ -790,7 +790,8 @@ fn packaging_upgrade_hooks_preserve_userdata_and_forbid_pattern_kills() -> TestR
     assert!(!lib_rs.contains("StateFlags::VISIBLE"));
     assert!(!lib_rs.contains("StateFlags::DECORATIONS"));
     assert!(lib_rs.contains("#[cfg(target_os = \"macos\")]"));
-    assert!(lib_rs.contains("window.set_decorations(false)"));
+    assert!(lib_rs.contains("windows_frame::install_borderless_native_frame"));
+    assert!(lib_rs.contains("desktop_start_window_drag"));
     assert!(lib_rs.contains("window.set_background_color"));
     assert!(lib_rs.contains("fallback_window"));
     assert!(manifest_dir.join("nsis").join("sidebar.bmp").is_file());

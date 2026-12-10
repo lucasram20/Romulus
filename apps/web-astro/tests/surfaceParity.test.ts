@@ -24,7 +24,7 @@ function collectFiles(dir: string, exts: ReadonlySet<string>): string[] {
 }
 
 describe("Milestone 2 cross-surface parity guards", () => {
-  it("keeps 120/120 exact Tauri IPC command parity between web-astro and rom-desktop", () => {
+  it("keeps 121/121 exact Tauri IPC command parity between web-astro and rom-desktop", () => {
     const tsSource = NodeFS.readFileSync(
       NodePath.join(REPO_ROOT, "apps/web-astro/src/bridge/tauriDesktopBridge.ts"),
       "utf8",
@@ -45,9 +45,9 @@ describe("Milestone 2 cross-surface parity guards", () => {
       [...rsHandlerBlock.matchAll(/::([a-z0-9_]+)\s*,/g)].map((m) => m[1]),
     );
 
-    expect(tsCommands.size).toBe(120);
-    expect(rsConstCommands.size).toBe(120);
-    expect(rsHandlerCommands.size).toBe(120);
+    expect(tsCommands.size).toBe(121);
+    expect(rsConstCommands.size).toBe(121);
+    expect(rsHandlerCommands.size).toBe(121);
     expect([...tsCommands].filter((cmd) => !rsConstCommands.has(cmd))).toEqual([]);
     expect([...rsConstCommands].filter((cmd) => !tsCommands.has(cmd))).toEqual([]);
     expect([...rsConstCommands].filter((cmd) => !rsHandlerCommands.has(cmd))).toEqual([]);

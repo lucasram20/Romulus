@@ -2,6 +2,17 @@
 
 All notable changes to **Romulus** (unofficial privacy-first fork of `pingdotgg/t3code`) are documented in this file.
 
+## Romulus `v0.2.7` — Native Borderless Windows Frame & Reliable Multi-Monitor / Maximized Window Dragging
+
+- **Native Decorated Borderless Frame on Windows (`apps/desktop-tauri`):**
+  - Switched Windows desktop windows to a real native `WS_OVERLAPPEDWINDOW` (`decorations: true` in `tauri.windows.conf.json`, starting hidden with dark `#07090f` background) paired with a new `windows_frame.rs` Win32 subclass (`WM_NCCALCSIZE`, `WM_NCHITTEST`, `WM_ERASEBKGND`, and dark DWM attributes + rounded corners + 1px bottom shadow margin).
+  - Visually preserves the exact borderless Romulus UI (0px classic Windows titlebar, zero white flashes on startup/minimize/maximize, untouched Obsidian-Prism backdrop) while restoring native Windows Aero Snap, edge resizing, rounded corners, drop shadows, and multi-monitor DPI handling.
+- **Multi-Monitor & Maximized Tear-Off Window Dragging (`apps/desktop-tauri`, `apps/web`, `apps/web-astro`):**
+  - Added `desktop_start_window_drag` IPC command (`121/121` bridge parity) that checks primary mouse-button state, restores maximized windows proportionally pinned under the real screen cursor (`GetCursorPos`), and posts `WM_NCLBUTTONDOWN(HTCAPTION, MAKELPARAM(pt.x, pt.y))` with signed multi-monitor coordinates so dragging from maximized or normal state across monitors works reliably.
+  - Updated `tauriWindowChrome.tsx` to cover both `.drag-region` and the full top 40px window strip across all views with a crisp 3px drag threshold on Windows so single-click drag, maximized tear-off, and double-click maximize/restore all work smoothly without disturbing interactive titlebar buttons or the Prism theme.
+
+---
+
 ## Romulus `v0.2.6` — Live Provider Usage Limits, Viewport-Safe Chatbox Context Vial, Multi-Monitor Window Dragging, Working Terminal & Full Wire-Contract Parity
 
 - **Live Local Provider Usage Limits Sync (`crates/rom-server`):**

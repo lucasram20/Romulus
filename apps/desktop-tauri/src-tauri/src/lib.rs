@@ -20,6 +20,7 @@ pub mod speech;
 pub mod ssh;
 pub mod state;
 pub mod updater;
+pub mod windows_frame;
 pub mod wsl;
 
 use tauri::Manager;
@@ -52,6 +53,8 @@ pub const ALL_REGISTERED_COMMANDS: &[&str] = &[
     "desktop_cancel_provider_auth_callback",
     "desktop_probe_remote_editors",
     "desktop_open_external",
+    // windows_frame.rs (1)
+    "desktop_start_window_drag",
     // menus.rs (3)
     "desktop_show_context_menu",
     "desktop_paste_as_text",
@@ -169,7 +172,7 @@ pub const ALL_REGISTERED_COMMANDS: &[&str] = &[
     "desktop_restart_audio_service",
 ];
 
-/// Builds and runs the Tauri v2 desktop application with all 120 IPC commands wired.
+/// Builds and runs the Tauri v2 desktop application with all 121 IPC commands wired.
 pub fn run() -> DesktopResult<()> {
     let state = DesktopState::new(DesktopState::default_state_dir(), cfg!(debug_assertions));
 
@@ -227,15 +230,16 @@ pub fn run() -> DesktopResult<()> {
                 });
             }
             if let Some(window) = app.get_webview_window("main") {
-                // Match Electron 0.1.15: keep the native window dark and borderless before
-                // reveal so Windows never flashes a classic Win32 titlebar or white frame on
-                // launch, minimize, or maximize.
+                // Keep the native window dark and install the Win32 borderless-appearance frame
+                // hook (`WS_OVERLAPPEDWINDOW` + `WM_NCCALCSIZE` + DWM) before reveal so Windows
+                // keeps native multi-monitor dragging, Aero Snap, rounded corners, and resize
+                // edges while hiding the classic titlebar with zero white flashes.
                 let _ = window.set_background_color(Some(tauri::window::Color(7, 9, 15, 255)));
                 #[cfg(target_os = "windows")]
                 {
-                    let _ = window.set_decorations(false);
                     let _ = window.set_shadow(true);
                     let _ = window.set_theme(Some(tauri::Theme::Dark));
+                    windows_frame::install_borderless_native_frame(&window);
                 }
                 // The frontend reveals the window via `desktop_reveal_window` after painting
                 // its first themed frame; keep a guaranteed fallback reveal timer so startup
@@ -247,6 +251,7 @@ pub fn run() -> DesktopResult<()> {
                         if fallback_window.is_minimized().unwrap_or(false) {
                             let _ = fallback_window.unminimize();
                         }
+                        windows_frame::refresh_frame(&fallback_window);
                         let _ = fallback_window.show();
                         let _ = fallback_window.set_focus();
                     }
@@ -274,6 +279,8 @@ pub fn run() -> DesktopResult<()> {
             lifecycle::desktop_cancel_provider_auth_callback,
             lifecycle::desktop_probe_remote_editors,
             lifecycle::desktop_open_external,
+            // windows_frame.rs (1)
+            windows_frame::desktop_start_window_drag,
             // menus.rs (3)
             menus::desktop_show_context_menu,
             menus::desktop_paste_as_text,

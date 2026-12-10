@@ -1,12 +1,15 @@
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
 
 import { isWindowsPlatform } from "~/lib/utils";
 
 import { isTauriRuntime } from "./environment";
+import { TAURI_BRIDGE_COMMANDS } from "./tauriDesktopBridge";
 
 const TAURI_WINDOWS_TITLEBAR_HEIGHT = 40;
 const TAURI_WINDOWS_CONTROLS_WIDTH = 138;
+const TAURI_WINDOWS_DRAG_THRESHOLD_PX = 3;
 const TAURI_WCO_CLASS_NAME = "tauri-wco";
 const TAURI_RUNTIME_CLASS_NAME = "tauri-runtime";
 
@@ -20,14 +23,18 @@ const NO_DRAG_SELECTOR = [
   "label",
   "summary",
   "[role='button']",
+  "[role='checkbox']",
+  "[role='combobox']",
   "[role='menuitem']",
   "[role='menuitemcheckbox']",
   "[role='menuitemradio']",
-  "[role='tab']",
   "[role='slider']",
+  "[role='switch']",
+  "[role='tab']",
   "[contenteditable='true']",
   "[data-drag-region-clipped-no-drag]",
   "[data-tauri-no-drag]",
+  "[data-tauri-window-controls]",
   ".no-drag",
 ].join(", ");
 
@@ -46,24 +53,47 @@ function resolveEventElement(target: EventTarget | null): Element | null {
   return null;
 }
 
-function isNoDragTarget(target: EventTarget | null): boolean {
+function findDragRegionAncestor(target: EventTarget | null): Element | null {
+  const element = resolveEventElement(target);
+  if (element === null) return null;
+  return element.closest(".drag-region, [data-tauri-drag-region]");
+}
+
+function isNoDragTarget(target: EventTarget | null, dragRegion: Element | null): boolean {
   const element = resolveEventElement(target);
   if (element === null) return true;
   if (element.closest(NO_DRAG_SELECTOR) !== null) return true;
-  if (typeof window !== "undefined") {
-    const appRegion = window
-      .getComputedStyle(element)
-      .getPropertyValue("-webkit-app-region")
-      .trim();
-    if (appRegion === "no-drag") return true;
+  if (typeof window !== "undefined" && dragRegion !== null) {
+    let cursor: Element | null = element;
+    while (cursor !== null && cursor !== dragRegion) {
+      const appRegion = window
+        .getComputedStyle(cursor)
+        .getPropertyValue("-webkit-app-region")
+        .trim();
+      if (appRegion === "no-drag") return true;
+      cursor = cursor.parentElement;
+    }
   }
   return false;
 }
 
-function isInsideDragRegion(target: EventTarget | null): boolean {
-  const element = resolveEventElement(target);
-  if (element === null) return false;
-  return element.closest(".drag-region, [data-tauri-drag-region]") !== null;
+function isDraggableTitlebarMouseDown(event: MouseEvent, isWindows: boolean): boolean {
+  const dragRegion = findDragRegionAncestor(event.target);
+  const inTopStrip =
+    isWindows && event.clientY >= 0 && event.clientY < TAURI_WINDOWS_TITLEBAR_HEIGHT;
+  if (dragRegion === null && !inTopStrip) return false;
+  return !isNoDragTarget(event.target, dragRegion);
+}
+
+function invokeNativeWindowDrag(anchorRatioX: number, offsetY: number): void {
+  void tauriInvoke(TAURI_BRIDGE_COMMANDS.window.startDrag, {
+    anchorRatioX,
+    offsetY,
+  }).catch(() =>
+    getCurrentWindow()
+      .startDragging()
+      .catch(() => undefined),
+  );
 }
 
 function installWindowsControlsOverlayPolyfill(): void {
@@ -114,28 +144,73 @@ function installWindowsControlsOverlayPolyfill(): void {
 }
 
 function installTauriWindowDragHandler(): void {
-  if (typeof document === "undefined") return;
+  if (typeof document === "undefined" || typeof window === "undefined") return;
 
   document.documentElement.classList.add(TAURI_RUNTIME_CLASS_NAME);
+  const isWindows = typeof navigator !== "undefined" && isWindowsPlatform(navigator.platform);
+  let cancelPendingDrag: (() => void) | null = null;
 
-  // Use capture-phase `mousedown` (matching Tauri v2's built-in `data-tauri-drag-region`
-  // mechanism) so native Win32/macOS/Linux dragging starts cleanly across multi-monitor
-  // setups without interfering with background canvas or interactive titlebar controls.
+  // Use capture-phase `mousedown` on draggable titlebar areas so native Win32/macOS/Linux
+  // dragging works reliably across multi-monitor and maximized states without affecting the
+  // Obsidian-Prism backdrop or interactive titlebar controls.
   document.addEventListener(
     "mousedown",
     (event) => {
+      cancelPendingDrag?.();
+      cancelPendingDrag = null;
+
       if (event.button !== 0 || event.buttons !== 1) return;
-      if (!isInsideDragRegion(event.target) || isNoDragTarget(event.target)) return;
+      if (!isDraggableTitlebarMouseDown(event, isWindows)) return;
+
       event.preventDefault();
       if (event.detail === 2) {
         void getCurrentWindow()
           .toggleMaximize()
           .catch(() => undefined);
-      } else {
+        return;
+      }
+
+      if (!isWindows) {
         void getCurrentWindow()
           .startDragging()
           .catch(() => undefined);
+        return;
       }
+
+      // On Windows, wait for a 3px drag movement before handing off to Win32's native caption
+      // move loop (`desktop_start_window_drag`) so double-click maximize/restore stays crisp
+      // and tearing off a maximized window onto another monitor pins cleanly under the cursor.
+      const startX = event.clientX;
+      const startY = event.clientY;
+      const anchorRatioX = startX / Math.max(1, window.innerWidth);
+      const offsetY = startY;
+
+      function cleanup(): void {
+        window.removeEventListener("mousemove", handleMove, true);
+        window.removeEventListener("mouseup", cleanup, true);
+        window.removeEventListener("blur", cleanup);
+        window.removeEventListener("keydown", cleanup, true);
+        if (cancelPendingDrag === cleanup) {
+          cancelPendingDrag = null;
+        }
+      }
+
+      function handleMove(moveEvent: MouseEvent): void {
+        if ((moveEvent.buttons & 1) === 0) {
+          cleanup();
+          return;
+        }
+        const distance = Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY);
+        if (distance < TAURI_WINDOWS_DRAG_THRESHOLD_PX) return;
+        cleanup();
+        invokeNativeWindowDrag(anchorRatioX, offsetY);
+      }
+
+      cancelPendingDrag = cleanup;
+      window.addEventListener("mousemove", handleMove, true);
+      window.addEventListener("mouseup", cleanup, true);
+      window.addEventListener("blur", cleanup);
+      window.addEventListener("keydown", cleanup, true);
     },
     true,
   );
@@ -145,7 +220,7 @@ function installTauriWindowDragHandler(): void {
  * Installs Tauri v2 desktop window chrome parity before `./main` runs:
  * - Polyfills `navigator.windowControlsOverlay` and applies `.tauri-wco` on Windows so the
  *   0.1.15 integrated 40px borderless titlebar geometry and right caption inset match Electron.
- * - Wires `.drag-region` left-drag and double-click maximize to `getCurrentWindow()`.
+ * - Wires `.drag-region` and top-strip dragging / double-click maximize to native Tauri commands.
  */
 export function installTauriWindowChromeRuntime(): void {
   if (chromeRuntimeInstalled || !isTauriRuntime()) return;

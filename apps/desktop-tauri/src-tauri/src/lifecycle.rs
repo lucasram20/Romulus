@@ -1376,6 +1376,7 @@ pub fn desktop_reveal_window(app: tauri::AppHandle) -> DesktopResult<()> {
     if window.is_minimized().unwrap_or(false) {
         let _ = window.unminimize();
     }
+    crate::windows_frame::refresh_frame(&window);
     window.show()?;
     window.set_focus()?;
     Ok(())
@@ -1402,6 +1403,7 @@ pub fn desktop_set_theme(
             tauri::window::Color(7, 9, 15, 255)
         };
         let _ = window.set_background_color(Some(background));
+        crate::windows_frame::sync_frame_theme(&window, resolved_light);
     }
     Ok(())
 }
